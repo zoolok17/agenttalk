@@ -993,7 +993,7 @@ def test_repeat_requeue_after_its_copy_finished_and_died_gives_the_repeat_refusa
     assert _requeue(store, task) == 2
     err = capsys.readouterr().err
     assert "already requeued" in err and copy.id in err, err
-    assert "fresh request id" not in err, err
+    assert "fresh request id" not in err.split("The copy")[0], err  # only named as why the copy cannot be retried
     assert {m.id for m in store.valid_messages()} == before
     assert store._read_requeue_state("beta", task.id) == record
 

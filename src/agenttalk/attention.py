@@ -752,18 +752,35 @@ def needs_operator_items(pending: list[dict]) -> list[dict]:
     return out
 
 
-def config_blocked_items(holds: list[dict]) -> list[dict]:
+def config_blocked_items(holds: list[dict], protected: set[str] | frozenset[str] = frozenset(),
+                         requester: str | None = None) -> list[dict]:
     """Each hold: {agent, summary, at}. Content-bound on the summary, so a DIFFERENT
-    config fault for the same agent resurfaces despite a prior disposition (gate 1)."""
+    config fault for the same agent resurfaces despite a prior disposition (gate 1). ``protected`` agents (a lead
+    or the operator-facing agent) are restarted only with --force-protected; ``requester`` is the one agent that may
+    ask for a restart (the liaison, else the only lead), or None when there is none."""
     out = []
     for h in holds:
         ag = h.get("agent", "")
+        # #1342: the hold can outlive every question that showed its remedy, so it carries the command itself
+        if h.get("summary") == "owed_action_compliance_breaker":
+            do = (f"{ag}'s compliance breaker is tripped. When its cause is repaired, run "
+                  + pc.cmd("agenttalk commit-gate --for {a} reset --from <lead> --reason <why>", a=ag) + ".")
+        else:
+            flag = " --force-protected" if ag in protected else ""
+            if requester:  # the one agent that may ask for a restart (#1342)
+                restart = "run " + pc.cmd("agenttalk request-restart --for {a} --from {f}" + flag, a=ag, f=requester)
+            else:
+                restart = ("name a liaison, because only a liaison may ask when there is no single lead: "
+                           + pc.cmd("agenttalk roster set-operator-facing <agent>") + ", then run "
+                           + pc.cmd("agenttalk request-restart --for {a} --from <agent>" + flag, a=ag))
+            do = ("Repair what it names, then " + restart + " (a restart request needs a running supervisor; "
+                  f"without one, start {ag} again the way it was started).")
         it = _mk_item(SOURCE_CONFIG_BLOCKED, item_id(SOURCE_CONFIG_BLOCKED, ag),
                       title=f"config-blocked hold: {ag}",
                       ident_content={"agent": ag, "summary": h.get("summary")},
                       human_can_unblock_now=True,
                       fields={"why_it_matters": h.get("summary") or "",
-                              "priority": "high", "risk_severity": "high"},
+                              "priority": "high", "risk_severity": "high", "recommendation": do},
                       source_refs=[{"kind": "config_blocked", "agent": ag}])
         it["dedupe_key"] = dedupe_key(SOURCE_CONFIG_BLOCKED, identity=ag)
         out.append(it)
@@ -779,6 +796,9 @@ def stuck_question_items(rows: list[dict]) -> list[dict]:
         asked = str(row.get("inbound_id"))
         # #1329: after a failed publishing no start clears the question; only a new one does.
         do = f"Put that right and start {ag} again, or {asker} withdraws the question."
+        if reason == "compliance breaker tripped":
+            reset = pc.cmd("agenttalk commit-gate --for {a} reset --from <lead> --reason <why>", a=ag)
+            do = f"First run {reset}; then {ag} gets the question."
         if reason.startswith("operation_infra exhaustion"):
             reset = pc.cmd("agenttalk commit-gate --for {a} reset --from <lead> --reason <why>", a=ag)
             do = (f"If {ag}'s compliance breaker is still tripped, first run {reset}. "

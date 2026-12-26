@@ -1347,14 +1347,15 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         nonlocal last_hb, fail_sleep, unfinished
         rec = store.attempt_record(agent, record.get("id")) or {}
         resolve_note = attention.is_recorded_resolve_note(store, agent, record)
+        kept = []                             # the file it was set aside as: a second copy gets a dated name (#1342)
 
         def _put_aside() -> None:
             if resolve_note:                  # its decision is saved: move past it, never a new dead letter
                 recv_api.commit(store, agent, record)
                 store.clear_attempt(agent, record.get("id"))
             else:
-                store.dead_letter(agent, record, reason=reason, failure_class=failure_class,
-                                  at=now_iso(), child_output_tail=child_output_tail)
+                kept.append(store.dead_letter(agent, record, reason=reason, failure_class=failure_class,
+                                              at=now_iso(), child_output_tail=child_output_tail))
 
         inbox = store.messages_dir / f"{record.get('id')}.json"
         tried = [recovery]
@@ -1457,10 +1458,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             # is stamped above; a raising notice callback must not crash the loop and leave it
             # stuck - doctor surfaces the sink regardless (no-silent-disposal). Swallow + return.
             try:
-                on_dead_letter(_info(
-                    record, rec, failure_class,
-                    infra_exhausted=infra_exhausted, quarantined=True,
-                    summary=summary))
+                on_dead_letter({**_info(record, rec, failure_class, infra_exhausted=infra_exhausted,
+                                        quarantined=True, summary=summary),
+                                **({"dl_id": Path(kept[-1]).stem} if kept and kept[-1] else {})})
             except Exception:  # noqa: BLE001 - a notification must never crash the loop
                 return
 
@@ -1680,11 +1680,11 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         if rec is None:
             store.reconcile_crash_in_progress(agent, head_id, at=now_iso())
             rec = store.attempt_record(agent, head_id) or {}
-        if rec.get("park_state") in usage_park.PARK_STATES and not usage_limit_park:
-            # Stopping retries is switched off but this head carries a park: drive it as
-            # before. The park closes, its time is kept out of every disposal decision.
+        if not usage_limit_park:
+            # Stopping retries is switched off: drive the head as before. A park it carries closes
+            # (its time is kept out of every disposal decision) and no retry stays set aside for later.
             store.close_usage_park(agent, head_id, at=now_iso())
-        elif usage_limit_park and usage_park.is_parked(rec):
+        elif usage_park.is_parked(rec):
             now_e = _now_epoch()
             cooling = usage_park.is_cooldown(rec)
             if cooling:

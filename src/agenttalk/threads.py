@@ -41,6 +41,7 @@ from agenttalk.gates import TERMINAL_RESPONSE_STATUSES, task_response_is_termina
 from agenttalk.store import (
     CONTROL_KINDS,
     Message,
+    NOT_ANSWER_KINDS,
     OPENER_KINDS,
     Store,
     _ID_RE,
@@ -63,12 +64,20 @@ from agenttalk.store import (
 #                                       bounces it back to the reviewer — a
 #                                       ping-pong, not a single response)
 #   proposal       -> proposal-response (accepted/rejected/countered all close)
-#   question       -> message/note      (the first answer closes it)
+#   question       -> message/note      (the first answer closes it; a new
+#                                       request sent back does not)
 #   task           -> task-response     (declined/done or verdict without status close;
 #                                        accepted keeps
 #                                        the ball on the assignee - they still
 #                                        owe the actual completion)
 ACTIONABLE_STATES = ("reply-waiting", "owed-inbound", "open-outbound")
+
+
+def answers_question(kind: str, status: object) -> bool:
+    """Whether a reply of this kind and status answers a question, direct or to a group (#1165). A new request sent back
+    does not; a typed response does only with a final status, so not a task ``accepted`` or a review ``needs-info``."""
+    return kind not in NOT_ANSWER_KINDS and (
+        kind not in TERMINAL_RESPONSE_STATUSES or status in TERMINAL_RESPONSE_STATUSES[kind])
 
 
 def _classify_event(opener_kind: str, m: Message, requester: str, responder: str, ball: str):
@@ -112,17 +121,20 @@ def _classify_event(opener_kind: str, m: Message, requester: str, responder: str
                 return ("terminal", None)    # declined / done or answered, including FIX
         return None
     if opener_kind == "question":
-        # A question is open-ended: ANY non-control response from the asked
-        # party closes it, regardless of kind. (0.12.0 — fixes the
+        # A question is open-ended: any response from the asked party closes
+        # it, except a new request sent back (#1165). (0.12.0 — fixes the
         # production case where a `review-result` was the real answer to a
         # broadcast question but a strict message/note check left it owed.)
-        if (
-            m.kind in TERMINAL_RESPONSE_STATUSES
-            and meta.get("status") not in TERMINAL_RESPONSE_STATUSES[m.kind]
-        ):
-            return None
-        if m.kind not in CONTROL_KINDS and m.sender == responder and m.recipient == requester:
+        answers = answers_question(m.kind, meta.get("status"))
+        if answers and m.sender == responder and m.recipient == requester:
             return ("terminal", None)
+        # A question sent back hands the move to the asker, as a review's needs-info does; the asker's reply, also a
+        # new question, hands it back (#1165).
+        if m.kind == "question" and ball and m.sender == responder and m.recipient == requester:
+            return ("ball", requester)
+        replies = answers or m.kind == "question"
+        if replies and ball == requester and m.sender == requester and m.recipient == responder:
+            return ("ball", responder)
         return None
     return None
 
@@ -611,12 +623,12 @@ def _broadcast_responses(group: list[Message], openers: list[Message]) -> tuple[
     for m in group:  # id-sorted (chronological): a later reply overwrites earlier
         if m.id <= latest_openers.get(m.sender, first_opener_id):
             continue
-        # A broadcast question is open-ended: any non-control reply from a
-        # member counts as that member responding (e.g. a review-result).
+        # A broadcast question is open-ended: any reply from a member counts as
+        # that member responding (e.g. a final review-result), as for a direct question (#1165).
         # A rescind is an event ABOUT the thread, not a response on it —
         # without this exclusion a (forged/odd) member rescind would count
         # as that member answering.
-        if (m.kind not in CONTROL_KINDS and m.kind != "rescind"
+        if (answers_question(m.kind, (m.meta or {}).get("status")) and m.kind != "rescind"
                 and m.sender in audience and m.recipient == sender):
             responded.add(m.sender)
             # NA closes like any answer; the label (#15) lets the broadcaster
@@ -689,13 +701,14 @@ def _derive_broadcast(
     forced_closed: bool = False,
     retired: set[str] | None = None,
     task_replay: tuple | None = None,
+    sent_back: tuple[Message, ...] | list[Message] = (),
 ) -> Thread | None:
     """Derive the multi-party thread for a broadcast (fan-out) correlation.
 
     ``openers`` are the per-recipient copies the broadcaster fanned out
     (same sender, distinct recipients, all carrying ``meta.audience``).
-    A response is any non-control message from an audience member back to
-    the broadcaster echoing ``rid``. ``forced_closed`` (the agent
+    A response is any message from an audience member back to the broadcaster
+    echoing ``rid`` that ``answers_question``. ``forced_closed`` (the agent
     explicitly ack'd the thread) overrides the computed state to
     ``closed``. Returns ``None`` if ``agent`` is neither the broadcaster
     nor an audience member. ``task_replay`` (a task broadcast's sender row,
@@ -734,7 +747,8 @@ def _derive_broadcast(
 
     if agent == sender:
         role, peer = "opener", f"@{audience_label}"
-        unconsumed = any(m.recipient == sender and m.id > cursor for m in responses)
+        # what a member sent back is no answer, but the sender reads it first (#1165), as for a direct question
+        unconsumed = any(m.recipient == sender and m.id > cursor for m in (*responses, *sent_back))
         if unconsumed:
             state = "reply-waiting"
             last = group[-1]
@@ -848,7 +862,9 @@ def _replay_step(opener: Message, m: Message, requester: str, responder: str, ba
     the responder's again and the earlier terminal response no longer stands. The one place this rule lives,
     for ``derive_threads`` and ``terminal_responses`` alike."""
     ev = _classify_event(opener.kind, m, requester, responder, ball)
-    if ev is not None:
+    # A group's question keeps every member's own move; its reviews, tasks and proposals hand over as before.
+    grouped = opener.kind == "question" and (opener.meta or {}).get("broadcast_id")
+    if ev is not None and not (ev[0] == "ball" and grouped):
         kind_, who = ev
         return (True, None, True) if kind_ == "terminal" else (True, who, False)
     if terminal and m.kind == opener.kind and m.sender == requester and m.recipient == responder:
@@ -910,12 +926,18 @@ def reply_anchor(messages: list[Message], agent: str, request_id: str, *, kind: 
     requester, responder = opener.sender, opener.recipient
     anchor = opener if responder == agent else None
     ball, terminal = responder, False
+    asked_back = {m.id for m in group if m.sender == agent and m.kind == "question"}
     for m in group:
         if m.id <= opener.id or m.kind in CONTROL_KINDS or m.kind == "rescind":
             continue
         old_ball, old_terminal = ball, terminal
         moved, ball, terminal = _replay_step(opener, m, requester, responder, ball, terminal)
         if moved and m.recipient == agent and ball == agent and (old_terminal or old_ball != agent):
+            anchor = m
+        # a question that answers this seat's question takes the place of the one before it, as in 0.109.0 (#1165);
+        # an answer to work stays with the sender of that work
+        elif (m.kind == "question" and m.recipient == agent and (m.meta or {}).get("in_reply_to") in asked_back
+              and (work_opener is None or m.sender == requester)):
             anchor = m
     return anchor or fallback
 
@@ -1027,6 +1049,12 @@ def _question_events(group: list[Message], sender: str) -> list[Message]:
     return [m for m in group if m.sender == sender or (
         m.recipient == sender and m.kind not in OPENER_KINDS and m.kind != "rescind"
     )]
+
+
+def _came_back(m: Message) -> bool:
+    """Whether a message an asked agent sent back on the request is one its asker reads first: not a control kind, not
+    a rescind, and not a group question of the agent's own (that has its own row)."""
+    return m.kind not in CONTROL_KINDS and m.kind != "rescind" and not (m.meta or {}).get("broadcast_id")
 
 
 def _split_by_asker(group: list[Message]) -> dict[str | None, list[Message]]:
@@ -1205,10 +1233,13 @@ def derive_threads(
                 if not isinstance(border, str):
                     border = None
                 relevant = [m for m in copies if agent == sender or m.recipient == agent]
+                audience = {m.recipient for m in copies}
                 t = _derive_broadcast(
                     rid, events, copies, agent=agent, cursor=cursor, now=now,
                     forced_closed=(rid in closed_rids and (border is None or
                                    all(m.id <= border for m in relevant))), retired=retired,
+                    sent_back=[m for m in group if m.recipient == sender and m.sender in audience
+                               and m.id > copies[0].id and _came_back(m)],
                 )
                 if t is not None:
                     threads.append(t)
@@ -1261,9 +1292,13 @@ def derive_threads(
         # reply-waiting: an unconsumed thread *event* addressed to me (a
         # response, a needs-info answer, or a re-ask). The opener itself is
         # NOT an event — an unread opener is owed-inbound, not reply-waiting.
+        # A question's asker also reads first what the asked agent sent back without answering (#1165): it waits again
+        # only after that.
         unconsumed_to_me = any(
             m.recipient == agent and m.id > cursor for m in events
-        )
+        ) or (opener.kind == "question" and agent == requester and any(
+            m.sender == responder and m.recipient == agent and m.id > max(opener.id, cursor) and _came_back(m)
+            for m in group))
 
         if unconsumed_to_me:
             state = "reply-waiting"

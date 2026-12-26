@@ -34,9 +34,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import sys
 import time
 from typing import Callable
 
+from agenttalk import printed_commands as pc
 from agenttalk import threads as th
 from agenttalk.store import LockContention, Store, _new_id, fresh_request_id
 
@@ -1167,8 +1169,8 @@ def drain_intents(store: Store, *, pid: int, pid_start: object = None,
     """One executor pass: claim up to ``max_per_tick`` oldest actionable
     intents (queued, or claimed by a CONFIRMED-DEAD owner), execute each to a
     terminal state, then rotate settled terminals into the control-audit sink.
-    Per-intent failures are contained (terminal state=failed), never abort the
-    pass. Returns a summary dict."""
+    Per-intent failures are contained and never abort the pass; a claim that
+    cannot be written is skipped. Returns a summary dict."""
     summary = {"examined": 0, "claimed": 0, "applied": 0, "denied": 0,
                "failed": 0, "skipped": 0, "quarantined_invalid": 0}
     kill = store.supervisor_kill_switch()
@@ -1181,6 +1183,12 @@ def drain_intents(store: Store, *, pid: int, pid_start: object = None,
     now = now_epoch if now_epoch is not None else time.time()
     quarantine = store.quarantine_invalid_intents(now_epoch=now)
     summary["quarantined_invalid"] = int(quarantine.get("quarantined") or 0)
+    if quarantine.get("failed"):
+        summary["quarantine_failed_count"] = len(quarantine["failed"])
+        summary["quarantine_failed_files"] = quarantine["failed"]
+    if quarantine.get("unreadable"):
+        summary["unreadable_intent_count"] = len(quarantine["unreadable"])
+        summary["unreadable_intent_files"] = quarantine["unreadable"]
     candidates = [r for r in store.list_intents(limit=100000)
                   if r.get("state") not in Store.INTENT_TERMINAL_STATES]
     candidates.sort(key=lambda r: str(r.get("created_at") or ""))
@@ -1189,6 +1197,11 @@ def drain_intents(store: Store, *, pid: int, pid_start: object = None,
         try:
             claimed = store.claim_intent(rec["intent_id"], pid=pid,
                                          pid_start=pid_start, now_epoch=now)
+        except PermissionError:
+            sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(store._intent_path(rec['intent_id'])))} "
+                             "may be in use by another program; agenttalk will try again on its next pass.\n")
+            summary["skipped"] += 1
+            continue
         except (TypeError, ValueError, OverflowError) as e:
             store.mark_intent_terminal(
                 rec["intent_id"],

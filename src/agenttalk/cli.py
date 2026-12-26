@@ -339,6 +339,22 @@ def _partial_send_failure(exc: Exception) -> str:
     return str(exc)
 
 
+def _shell_word(value: str) -> str | None:
+    """``value`` as one quoted word that PowerShell and bash read alike, or None (the ``requeue`` retry's rule)."""
+    ok = re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", value) and not value.startswith("-")
+    return shlex.quote(value) if ok else None
+
+
+def _cmd_here(args: argparse.Namespace, template: str, **values: str) -> str:
+    """``pc.cmd`` for an ``agenttalk`` command, carrying ``--root`` when this one was given it (#1358)."""
+    if args.root:
+        root = str(Path(args.root).resolve())
+        word = _shell_word(root)
+        template = template.replace("agenttalk", f"agenttalk --root {word or '{root}'}", 1)
+        values |= {} if word else {"root": root}
+    return pc.cmd(template, shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS, **values)
+
+
 def _refuse_bad_new_request_id(
     command: str, kind: str, meta: dict, raw_items: list[str] | None = None
 ) -> int | None:
@@ -1841,10 +1857,24 @@ def _clear_compact_wait(store: Store) -> None:
         pass
 
 
+_COMPACT_WAIT_UNSET = "agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n"
+
+
+def _restart_compact_wait(stamp_path: Path) -> bool:
+    """Start the automatic cleanup wait now. A failed attempt can take longer than the interval itself, so its
+    wait counts from when the failure is recorded, not from when the attempt began."""
+    try:
+        os.utime(stamp_path)
+    except OSError:
+        return False
+    return True
+
+
 def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
     """Opportunistic compaction at wait-arm: OFF by default, only above the
     threshold, throttled, and totally fail-safe — it must NEVER raise into the
     wait loop."""
+    claimed = False
     try:
         cfg = store.load_config()
         cc = _compact_config(cfg)
@@ -1864,18 +1894,33 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
         if keep_count is None:  # an unusable saved count keeps everything
             return
         try:
+            if not stamp_path.exists():
+                store.write_compact_stamp({})
+            os.utime(stamp_path)
+            claimed = True
+        except OSError:
+            try:
+                sys.stderr.write(_COMPACT_WAIT_UNSET)
+            except Exception:  # noqa: BLE001, S110  # nosec B110 - stderr itself can be unavailable
+                pass
+        try:
             res = _run_compaction(store, cfg, keep_count=keep_count,
                                   keep_age_days=float(cc["keep_age_days"]),
                                   dry_run=False)
+        except store_mod.LockContention:
+            if claimed and _restart_compact_wait(stamp_path):
+                next_time = datetime.fromtimestamp(time.time() + float(cc["min_interval_seconds"]), timezone.utc)
+                # #1166: it runs only when an agent starts to wait, so this is the earliest time, not a promise
+                detail = f"it runs again when an agent waits, not before {next_time:%Y-%m-%d %H:%M:%S} UTC"
+            else:
+                detail = "it may retry immediately"
+            sys.stderr.write(f"agenttalk: automatic cleanup is busy; {detail}.\n")
+            return
         except store_mod.CompactMoveError as exc:
             res = {"archived": exc.records, "reason": str(exc)}
+        if claimed and not _restart_compact_wait(stamp_path):
+            sys.stderr.write(_COMPACT_WAIT_UNSET)
         if res["reason"]:
-            try:
-                if not stamp_path.exists():
-                    store.write_compact_stamp({})
-                os.utime(stamp_path)
-            except OSError:
-                sys.stderr.write("agenttalk: could not set the automatic cleanup wait; it may retry immediately.\n")
             why = res['reason'].replace("\n", " ")  # an automatic warning is one line
             sys.stderr.write(f"agenttalk: auto-compacted {len(res['archived'])} message(s); {why}\n")
         elif res["archived"]:
@@ -1883,8 +1928,13 @@ def _maybe_auto_compact(store: Store, *, now_epoch: float) -> None:
                 f"agenttalk: auto-compacted {len(res['archived'])} message(s) "
                 f"to archived/compacted/ (capped by {res['capped_by']}).\n")
     except Exception as exc:  # noqa: BLE001 — compaction must never break a wait
+        restarted = not claimed or _restart_compact_wait(stamp_path)
         try:
-            sys.stderr.write(f"agenttalk: automatic cleanup failed unexpectedly ({type(exc).__name__}).\n")
+            if not restarted:
+                sys.stderr.write(_COMPACT_WAIT_UNSET)
+            detail = pc.line(str(exc) or type(exc).__name__)
+            sys.stderr.write(f"agenttalk: automatic cleanup failed ({type(exc).__name__}: {detail}); "
+                             "check the archive and run agenttalk compact.\n")
         except Exception:  # noqa: BLE001, S110  # nosec B110 - stderr itself can be unavailable
             pass
 
@@ -1911,6 +1961,8 @@ def cmd_compact(args: argparse.Namespace) -> int:
         res = _run_compaction(store, cfg, keep_count=keep_count,
                               keep_age_days=keep_age, dry_run=args.dry_run)
     except store_mod.CompactMoveError as exc:
+        if not args.dry_run:
+            _clear_compact_wait(store)
         sys.stderr.write(f"agenttalk compact: {exc}\n")
         return 2
     # A stopped manual run permits retry; a completed one starts the interval.
@@ -3094,6 +3146,9 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     # one opener copy per member; the rescind mirrors that so every
     # waiter wakes). NOT a broadcast itself — no broadcast_id.
     recipients = list(dict.fromkeys(m.recipient for m in openers))
+    have = {m.recipient for m in store.valid_messages() if m.kind == "rescind" and m.sender == sender
+            and (m.meta or {}).get("request_id") == rid and (m.meta or {}).get("target_msg_id") in (None, args.to_id)}
+    missing = [r for r in recipients if r not in have]
     for index, r in enumerate(recipients):
         try:
             msg = store.send(
@@ -3115,7 +3170,9 @@ def cmd_rescind(args: argparse.Namespace) -> int:
             return 2
         if not args.quiet:
             print(render(msg, header=f"AGENTTALK :: RESCIND  {sender} -> {r}"))
-    if already:
+    if already and missing:
+        sys.stderr.write(f"agenttalk rescind: note — delivered the missing copies to [{', '.join(missing)}].\n")
+    elif already:
         sys.stderr.write(
             f"agenttalk rescind: note — thread {pc.meta_text(rid)} was already superseded; "
             f"state unchanged (this rescind is recorded for audit only).\n"
@@ -10966,7 +11023,8 @@ def _collect_attention_items(store: Store, *, for_agent: str | None, roster: lis
     # config_blocked holds (per roster agent)
     try:
         holds = [h for a in roster if (h := store.read_config_blocked_hold(a))]
-        items += A.config_blocked_items(holds)
+        items += A.config_blocked_items(holds, store.protected_agents(),
+                                        store.operator_facing() or store.sole_lead())
     except Exception as e:  # noqa: BLE001
         items.append(A.source_error_item("config_blocked", str(e)))
     # questions an agent is stopped at (#1314)
@@ -13756,7 +13814,19 @@ def cmd_ack(args: argparse.Namespace) -> int:
         matches = [m for m in store.messages_for(agent)
                    if (m.meta or {}).get("request_id") == rid]
         seen = matches[-1].id if matches else None
-        store.close_thread(agent, rid, seen_msg_id=seen, reason="manual")
+        try:
+            unread = store.close_thread(agent, rid, seen_msg_id=seen, reason="manual")
+        except (OSError, ValueError, RuntimeError) as e:
+            from agenttalk.wrapper.obligations import LedgerContended, LedgerUnreadable, damaged_records
+
+            where = f"agenttalk ack: could not record the close of thread[{agent}:{pc.meta_text(rid)}]"
+            if isinstance(e, LedgerUnreadable) and not isinstance(e, LedgerContended):  # #1165: again never helps
+                sys.stderr.write(f"{where}: {pc.line(damaged_records(store, e))} ({pc.line(str(e))}); nothing was "
+                                 "closed. Running the command again does not help until that is repaired; "
+                                 "`agenttalk doctor` names the file.\n")
+            else:
+                sys.stderr.write(f"{where} ({pc.line(str(e))}); nothing was closed. Run the same command again.\n")
+            return 2
         if matches:
             print(f"thread[{agent}:{pc.meta_text(rid)}] closed")
         else:
@@ -13764,6 +13834,9 @@ def cmd_ack(args: argparse.Namespace) -> int:
                 f"thread[{agent}:{pc.meta_text(rid)}] closed (note: no messages found for "
                 f"request_id {pc.meta_text(rid)} — recorded closure anyway)"
             )
+        for message_id in unread:
+            print(f"note: could not read {pc.meta_text(message_id)}.json while closing; it does not count as an "
+                  "answer sent after the close. If it was your answer, send it again.")
         return 0
     if args.id is not None:
         store.advance_cursor(agent, args.id)
@@ -13838,11 +13911,9 @@ def cmd_sync(args: argparse.Namespace) -> int:
         is_notice = opener is not None and str((opener.meta or {}).get("dead_letter", "")).lower() == "true"
         if t.needs_operator and t.operator_state == "pending" and t.role == "responder" and not is_notice:
             question = th._open_operator_question(th.asker_part(by_rid[t.request_id], t.opener_sender), agent)
-            command = (pc.cmd("agenttalk relay operator-answer --to-request {r} --to-id {m} --file <answer-file>",
-                              r=t.request_id, m=question.id, lookup=_THREAD_LOOKUP)
-                       if question else
-                       pc.cmd("agenttalk relay operator-answer --to-request {r} --file <answer-file>",
-                              r=t.request_id, lookup=_THREAD_LOOKUP))
+            to_id, values = (" --to-id {m}", {"m": question.id}) if question else ("", {})
+            template = f"agenttalk relay operator-answer --to-request {{r}}{to_id} --from {{f}} --file <answer-file>"
+            command = _cmd_here(args, template, r=t.request_id, f=agent, lookup=_THREAD_LOOKUP, **values)
             return (command
                     + "   # OPERATOR INPUT NEEDED — ask your human, then "
                       "replace <answer-file> with the answer file path")
@@ -14420,6 +14491,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
             "hardlink_used": result.hardlink_used,
             "sequence_at_snapshot": result.sequence_at_snapshot,
             "fence_seconds": result.fence_seconds,
+            "secret_files_left_out": result.secrets_left_out,
         }, ensure_ascii=False))
         return 0
     print(f"agenttalk: backup written to {result.destination}")
@@ -14427,6 +14499,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
     print(f"  hash:       {result.manifest_hash}")
     print(f"  files:      {result.file_count} ({result.total_bytes} bytes)")
     print(f"  mode:       {recovery_mod.mode_summary(result)}")
+    print(f"  left out:   {result.secrets_left_out} Codex sign-in and secret item(s); a linked folder is one")
     print(f"  sequence:   {result.sequence_at_snapshot}")
     print(f"  fence:      {result.fence_seconds:.3f}s")
     return 0
@@ -15659,10 +15732,12 @@ def cmd_release(args: argparse.Namespace) -> int:
         action = "Re-run to retry the missed recipients."
         if delivered:
             mode = "relay-human" if relay_human else "emergency"
-            commands = "\n".join(f"  agenttalk release --from {sender} --to {r} --{mode} -m REASON" for r in missed)
-            action = ("For each missed recipient, run the command below, "
-                      "replacing REASON with the quoted original reason:\n"
-                      f"{commands}")
+            word = _shell_word(reason)
+            commands = "\n".join("  " + _cmd_here(args, f"agenttalk release --from {{f}} --to {{t}} --{mode} -m "
+                                                  f"{word or 'REASON'}", f=sender, t=r) for r in missed)
+            again = ("run the command below" if word else
+                     "type the reason again in place of REASON, in quotes, then run the command below")
+            action = f"For each missed recipient, {again}:\n{commands}"
         sys.stderr.write(
             f"agenttalk release: partial — copy for {missed[0]!r} failed: "
             f"{detail.rstrip('.')}. {action}\n")
@@ -15999,6 +16074,17 @@ def cmd_request_restart(args: argparse.Namespace) -> int:
         sys.stderr.write("agenttalk request-restart: requester is not authorized "
                          f"({authority.get('authority_reason')}).\n")
         return 2
+    if agent in store.protected_agents() and not args.force_protected and not clear_budget:
+        # #1342: the supervisor refuses such a request on every poll, so it is never stored
+        live = bool(getattr(args, "acknowledge_live_protected_kill", False))
+        kept = (" --acknowledge-live-protected-kill" if live else "") + (" --reason {reason}" if args.reason else "")
+        again = pc.cmd("agenttalk request-restart --for {a} --from {f} --force-protected" + kept,
+                       a=agent, f=requested_by, **({"reason": args.reason} if args.reason else {}))
+        sys.stderr.write(f"agenttalk request-restart: {pc.line(agent)} is protected (a lead or the operator-facing "
+                         f"agent), and the supervisor restarts it only with --force-protected; nothing was queued. "
+                         + ("" if live else "While it still runs, the operator-facing agent also adds "
+                            "--acknowledge-live-protected-kill. ") + f"Run: {again}\n")
+        return 2
     rid = "rr-" + uuid.uuid4().hex[:12]
     marker = {
         "agent": agent,
@@ -16244,7 +16330,8 @@ def _dead_letter_notifier(store, agent: str):
                     f"attempts={info.get('attempts')}). Cursor is unchanged; the message "
                     "was NOT committed or disposed. "
                     f"Command/error/remediation: {pc.line(summary)}. After repairing the child "
-                    f"bus invocation/config, run: {pc.cmd('agenttalk request-restart --for {n}', n=ag)}"
+                    "bus invocation/config, run: "
+                    + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=ag, f=target)
                 )
                 store.send(sender=agent, recipient=target, kind="question",
                            subject="wrapper config-blocked", body=body, _single_wait=True,
@@ -16274,17 +16361,50 @@ def _dead_letter_notifier(store, agent: str):
             body = (f"[dead-letter] agent {ag} {verb} message {pc.meta_text(mid)} from "
                     f"{info.get('from')} (kind={info.get('kind')}, "
                     f"attempts={info.get('attempts')}, class={info.get('failure_class')}). "
-                    + (f"Reason: {pc.line(reason)}  " if reason else "")
-                    + "Inspect: " + pc.cmd("agenttalk dead-letter show --agent {a} --id {i}", a=ag, i=mid))
+                    + (f"Reason: {pc.line(reason)}  " if reason else ""))
+            kept = (info.get("dl_id") if disposed else None) or mid    # #1342: a second copy has a dated name
             if disposed:
+                body += "Inspect: " + pc.cmd("agenttalk dead-letter show --agent {a} --id {i}", a=ag, i=kept)
+            unchecked = None
+            try:  # a withdrawn request is closed, never requeued (#1354)
+                problem = _retry_problem(store, str(ag), str(kept)) if disposed else None
+            except Exception as e:  # a failed check costs the advice, never the notice
+                problem, unchecked = None, e
+            if isinstance(problem, store_mod.PreparedMessageRefused):  # its withdrawal cannot be read (#1354)
+                unchecked = problem
+            if unchecked is not None:
+                body += (f"  Whether it can be sent again could not be checked ({pc.line(str(unchecked))}). "
+                         "Inspect it with the command above before you decide.")
+            elif isinstance(problem, store_mod.RescindedResponseRefused):
+                body += (f"  It cannot be sent again as it is ({pc.line(str(problem))}). If it is no longer needed, "
+                         "close it: "
+                         + pc.cmd("agenttalk dead-letter resolve --agent {a} --id {i} --reason TEXT --from {t}",
+                                  a=ag, i=kept, t=target)
+                         + ". Work that is still wanted goes out as new work under a new request id.")
+            elif disposed:
                 body += ("  If it still makes sense to send it again (the requeue command refuses, and says why, "
                          "when the message cannot be retried), requeue it once: "
-                         + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=ag, i=mid)
+                         + pc.cmd("agenttalk dead-letter requeue --agent {a} --id {i}", a=ag, i=kept)
                          + ". To resend it deliberately when allowed, add --again --reason TEXT.")
+            else:
+                # #1342: not set aside yet, so `dead-letter show` finds nothing. `recv` is refused for a managed lead.
+                # Only the file is sure: sync lists the newest unread messages, and either command reads from the
+                # read position as it is when the person runs it.
+                shown = pc.line((store.messages_dir / f"{mid}.json").relative_to(store.root).as_posix())
+                body += (f"To read exactly this message, open its file {shown} in the project folder (opening it "
+                         "moves nothing). Quicker, but it shows the first unread message, which can be another one "
+                         "by now: ")
+                if store.is_managed_lead_loop(str(ag)):
+                    body += pc.cmd("agenttalk sync --for {a}", a=ag)
+                else:
+                    body += ("do not run the ack command it suggests, that would skip it: "
+                             + pc.cmd("agenttalk recv --for {a} --limit 1", a=ag))
+                body += ("  Do not send it again: repair what makes it fail, and if a later notice says "
+                         "DEAD-LETTERED, follow that one.")
             store.send(sender=agent, recipient=target, kind="question",
                        subject="dead-letter notice", body=body, _single_wait=True,
                        meta={"needs_operator": "true", "dead_letter": "true",
-                             "dl_msg_id": str(mid),
+                             "dl_msg_id": str(kept),
                              "dl_disposed": "true" if disposed else "false",
                              "request_id": request_id})
             with contextlib.suppress(Exception):
@@ -16356,7 +16476,7 @@ def _launch_config_blocked_notifier(store, agent: str):
             # the agent, so without one it would do nothing.
             if _supervisor_running(store):
                 next_step = ("After repairing the launch config, run: "
-                             + pc.cmd("agenttalk request-restart --for {n}", n=agent))
+                             + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=agent, f=target))
             else:
                 next_step = (
                     "No supervisor is running, so agenttalk request-restart would "
@@ -18169,6 +18289,10 @@ def _pending_dead_letter_notices(
     retired = set(store.retired_agents())
     rows_by_recipient = {}
     notices = {}
+    # #1342: a copy set aside a second time has a dated name; a notice sent before it was set aside names the original
+    from agenttalk.attention import parse_iso_dt
+    entry = next((d for d in store.list_dead_letters(agent) if d.get("message_id") == msg_id), {})
+    original, set_aside = entry.get("original_message_id"), parse_iso_dt(entry.get("deadlettered_at"))
     for m in msgs:
         meta = m.meta or {}
         rid = meta.get("request_id")
@@ -18180,7 +18304,12 @@ def _pending_dead_letter_notices(
             continue
         if str(meta.get("dead_letter", "")).lower() != "true":
             continue
-        if str(meta.get("dl_msg_id") or "") != msg_id:
+        named = str(meta.get("dl_msg_id") or "")
+        if meta.get("config_blocked") == "true":  # a held-back agent's question: resolving a copy never closes it
+            continue
+        sent = parse_iso_dt(m.ts)  # a notice sent after this copy was set aside is about a later failure
+        failing = meta.get("dl_disposed") == "false" and set_aside and sent and sent < set_aside
+        if named != msg_id and not (original and named == original and failing):
             continue
         if m.recipient not in rows_by_recipient:
             rows_by_recipient[m.recipient] = {
@@ -18473,9 +18602,11 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
         # A `requeue` re-injects a FRESH copy but PRESERVES the original here, so a handled
         # dead-letter keeps showing until you `resolve` it. We deliberately do NOT auto-quiet
         # (that could hide a real unhandled poison) - we point at the flow instead (fable-max #2).
-        if not show_resolved:
+        if not show_resolved:   # #1342: only the liaison or the sole lead may resolve, so the tip names who
+            actor = store.operator_facing() or store.sole_lead()
+            actor = pc.meta_text(actor) if actor else "<liaison>"
             print("  tip: `requeue` leaves the original listed; run `agenttalk dead-letter "
-                  "resolve --agent A --id ID --reason ...` once handled to quiet it.")
+                  f"resolve --from {actor} --agent A --id ID --reason ...` once handled to quiet it.")
         return 0
     if action == "show":
         if not (getattr(args, "agent", None) and getattr(args, "id", None)):
@@ -18671,7 +18802,7 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))} {advice}\n")
             return 2
         except store_mod.RescindedResponseRefused as e:
-            sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}\n")
+            sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}. {_requeue_route(args, orig)}\n")
             return 3
         except (ValueError, FileNotFoundError) as e:
             sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))}\n")
@@ -18747,8 +18878,9 @@ def _requeue_send_args(orig: dict, dead_letter_id: str) -> tuple[dict, bool]:
     }, shape_ok
 
 
-def _retry_problem(store: Store, agent: str, copy_id: str) -> str | None:
-    """Why `dead-letter requeue` on this copy would stop before publishing, or None when it would get that far."""
+def _retry_problem(store: Store, agent: str, copy_id: str) -> str | Exception | None:
+    """Why `dead-letter requeue` on this copy would stop before publishing (the send's own refusal when its checks
+    refuse), or None when it would get that far."""
     raw = store.read_dead_letter_payload(agent, copy_id) if _is_listed_dead_letter(store, agent, copy_id) else None
     if raw is None:
         return "its stored message cannot be read"
@@ -18759,9 +18891,9 @@ def _retry_problem(store: Store, agent: str, copy_id: str) -> str | None:
     if not shape_ok:
         return "its vendor stamp or frozen audience has an unsupported shape"
     try:  # the real checks (roster, kind, vendor map against the audience, work metadata), without publishing
-        store.send(**sendargs, _validate_only=True)
+        store.send(**sendargs, _validate_only=True, _requeue_source=(agent, copy_id))
     except (ValueError, FileNotFoundError) as e:
-        return str(e)
+        return e
     return None
 
 
@@ -20246,6 +20378,39 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
 
 # --------------------------------------------------------------------- parser
 
+_TO_ADVICE = {  # #1324: commands where the general group or individual advice is wrong or incomplete
+    "send": "For message, note or question, use a group "
+            "(agenttalk broadcast --to-group NAME) with the same --kind; otherwise run one command for each receiver.",
+    "task": "To reach several agents, use a group (agenttalk broadcast --to-group NAME --kind task) "
+            "or run one command for each receiver.",
+    "forward": "A request can be forwarded only once: choose one receiver.",
+    "composing": "Composing is shown to the one agent you are answering: name that agent.",
+    "operator-command": "To relay the operator's words to several agents, run one command for each receiver.",
+    "result": "A result goes to the one seat that waits for it: choose that seat.",
+    "escalate": "An escalation goes to one target: choose one, or leave --to out to reach the liaison.",
+    "propose": "A proposal goes to one agent: run one command for each receiver.",
+}
+
+
+class _OneReceiver(argparse.Action):
+    """``--to`` names one receiver. A second one used to replace the first without a word (#1324): refuse it, with
+    ``advice`` where the general group or individual advice is wrong or incomplete for this command."""
+
+    def __init__(self, *args, advice: str | None = None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.advice = advice
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        first = getattr(namespace, self.dest, self.default)
+        if first is not self.default:   # parsing comes first, so nothing has been sent yet
+            group = "--to-group NAME" if "--to-group" in parser._option_string_actions else (
+                "agenttalk broadcast --to-group NAME")
+            parser.error(f"--to was given twice ({pc.meta_text(first, source=pc.SUPPLIED_SOURCE)} and "
+                         f"{pc.meta_text(values, source=pc.SUPPLIED_SOURCE)}); nothing was sent. " + (self.advice or (
+                             f"To reach several agents, use a group ({group}) or run one command for each receiver.")))
+        setattr(namespace, self.dest, values)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="agenttalk",
@@ -20423,7 +20588,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Forward a specific owed request from a retired identity to a live "
              "agent (single hop; transcript-visible).")
     r_fwd.add_argument("name", help="The retired identity to forward from.")
-    r_fwd.add_argument("--to", required=True, help="The live agent to forward to.")
+    r_fwd.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["forward"], required=True,
+                       help="The live agent to forward to.")
     r_fwd.add_argument("--to-request", required=True,
                        help="The request_id owed to/from the retired identity.")
     r_fwd.add_argument("--from", dest="from_agent",
@@ -20530,7 +20696,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     pse = sub.add_parser("send", help="Send a message from one agent to another.")
     pse.add_argument("--from", dest="sender", help="Sender agent name (default: $AGENTTALK_SELF)")
-    pse.add_argument("--to", dest="recipient",
+    pse.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["send"], dest="recipient",
                      help="Recipient agent name "
                           "(default: $AGENTTALK_PEER, or the single other agent in the roster)")
     pse.add_argument("--kind", default="message",
@@ -20578,7 +20744,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pcomp.add_argument("--from", dest="sender",
                        help="Sender agent name (default: $AGENTTALK_SELF)")
-    pcomp.add_argument("--to", dest="recipient",
+    pcomp.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["composing"], dest="recipient",
                        help="Recipient agent name (default: $AGENTTALK_PEER, "
                             "or the single other agent in the roster)")
     pcomp.add_argument("--to-request", dest="to_request",
@@ -21250,7 +21416,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Relay a SPONTANEOUS operator instruction to a managed lead-loop "
              "(fail-closed to the operator-facing liaison).")
     roc.add_argument("--from", dest="sender", help="Relaying liaison (default: resolved self).")
-    roc.add_argument("--to", dest="to",
+    roc.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["operator-command"], dest="to",
                      help="Target agent: an EXPLICIT --to may be ANY roster agent; --to is "
                           "INFERRED only when exactly one MANAGED lead-loop exists, else required.")
     roc.add_argument("--kind", choices=["question", "message"], default=None,
@@ -21272,7 +21438,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Hand a finished result's decision to a seat that waits for it, exactly once (or record that "
              "nothing is needed, or that the request is no longer in live history).")
     rrs.add_argument("--from", dest="sender", help="The lead handing over (default: resolved self).")
-    rrs.add_argument("--to", dest="to", required=True, help="The waiting seat.")
+    rrs.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["result"], dest="to", required=True,
+                     help="The waiting seat.")
     rrs.add_argument("--result-id", dest="result_id",
                      help="Id of the finished result message (the owed-relay block names it).")
     rrs.add_argument("--request-id", dest="request_id", help="With --unresolved: the request id the seat declared.")
@@ -21640,6 +21807,7 @@ def build_parser() -> argparse.ArgumentParser:
     pesc.add_argument("--from", dest="sender",
                       help="Sender agent name (default: $AGENTTALK_SELF)")
     pesc.add_argument("--to",
+                      action=_OneReceiver, advice=_TO_ADVICE["escalate"],
                       help="Explicit target override (default resolution: the "
                            "operator-facing liaison, else the single role=lead "
                            "agent as a fallback).")
@@ -21742,7 +21910,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ppro.add_argument("--from", dest="sender",
                       help="Sender agent name (default: $AGENTTALK_SELF)")
-    ppro.add_argument("--to", dest="recipient",
+    ppro.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["propose"], dest="recipient",
                       help="Recipient agent name (default: $AGENTTALK_PEER, "
                            "or the single other agent in the roster)")
     ppro.add_argument("--subject", help="One-line summary")
@@ -21775,7 +21943,7 @@ def build_parser() -> argparse.ArgumentParser:
     ptask.add_argument("--from", dest="sender",
                        help="Sender agent name (default: $AGENTTALK_SELF) — "
                             "must resolve to the lead or liaison.")
-    ptask.add_argument("--to", dest="recipient",
+    ptask.add_argument("--to", action=_OneReceiver, advice=_TO_ADVICE["task"], dest="recipient",
                        help="Recipient agent name (default: $AGENTTALK_PEER, "
                             "or the single other agent in the roster)")
     ptask.add_argument("--subject", help="One-line summary")
@@ -22013,7 +22181,7 @@ def build_parser() -> argparse.ArgumentParser:
              "authorized (fail-closed). Target exactly one of --to/--to-group/--all.",
     )
     prel.add_argument("--from", dest="sender", help="Sender agent name (default: $AGENTTALK_SELF)")
-    prel.add_argument("--to", dest="recipient", help="Release ONE agent (point-to-point).")
+    prel.add_argument("--to", action=_OneReceiver, dest="recipient", help="Release ONE agent (point-to-point).")
     prel.add_argument("--to-group", dest="to_group", help="Release every member of this group.")
     prel.add_argument("--all", action="store_true", help="Release all other active agents.")
     rel_mode = prel.add_mutually_exclusive_group()

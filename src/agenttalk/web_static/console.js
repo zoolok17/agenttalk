@@ -1287,8 +1287,10 @@
     banner.textContent = note.text;
   }
   // "Refresh live data": the same read-only GETs the poll makes, on demand, plus the live feeds of
-  // the view on screen (each fetcher has its own in-flight guard, so a click during a poll is a no-op).
+  // the view on screen. A click during a feed's request gives one more request when it ends (#370).
+  var clicked = false;
   function refreshNow() {
+    clicked = true;
     fetchState();
     fetchAttention();
     // Each view lists the live feeds it draws from; the button asks for all of them. Overview,
@@ -1305,6 +1307,7 @@
       case 'onboarding': fetchOnboarding(); break;
       default: break;
     }
+    clicked = false;
   }
   function serverClockText() {
     var now = serverNow();
@@ -4925,7 +4928,7 @@
     if (learningPending === requestKey) return;
     var url = rootUrl('/api/learning?status=active&limit=100', projectId);
     learningPending = requestKey;
-    fetch(url).then(function (r) {
+    return fetch(url).then(function (r) {
       if (!r.ok) return null;
       return r.json();
     }).then(function (data) {
@@ -4947,7 +4950,7 @@
     if (onboardingPending === requestKey) return;
     var url = rootUrl('/api/onboarding?limit=50', projectId);
     onboardingPending = requestKey;
-    fetch(url).then(function (r) {
+    return fetch(url).then(function (r) {
       if (!r.ok) return null;
       return r.json();
     }).then(function (data) {
@@ -5025,7 +5028,7 @@
     var requestKey = rootRequestKey(projectId, generation);
     if (ownershipPending === requestKey) return;
     ownershipPending = requestKey;
-    fetch(rootUrl('/api/ownership', projectId)).then(function (r) {
+    return fetch(rootUrl('/api/ownership', projectId)).then(function (r) {
       if (!r.ok) return null;
       return r.json();
     }).then(function (data) {
@@ -5178,6 +5181,37 @@
     // the verdict actually changed.
     refreshHealthIfChanged();
   }
+
+  // One request at a time for each feed and project, whoever starts it. Nobody waits for one that a project switch
+  // replaced. /api/state covers every project, so it is never keyed by one.
+  function tracked(fetcher, anyProject) {
+    var flight = null;
+    function screen() { return anyProject ? '' : rootRequestKey(currentRootId(), rootGeneration); }
+    function call() {
+      if (flight && flight.key === screen()) { flight.again = flight.again || clicked; return flight.done; }
+      if (flight) flight.release();
+      var mine = flight = { key: screen(), again: false };
+      mine.done = new Promise(function (release) {
+        function end() {
+          if (flight === mine) flight = null;
+          release(mine.again && mine.key === screen() ? call() : null);
+        }
+        mine.release = release;
+        new Promise(function (resolve) { resolve(fetcher()); }).then(end, end);
+      });
+      return mine.done;
+    }
+    return call;
+  }
+  fetchState = tracked(fetchState, true);
+  fetchAttention = tracked(fetchAttention);
+  fetchLeadChat = tracked(fetchLeadChat);
+  fetchIntents = tracked(fetchIntents);
+  fetchGates = tracked(fetchGates);
+  fetchRiskRegister = tracked(fetchRiskRegister);
+  fetchLearning = tracked(fetchLearning);
+  fetchOnboarding = tracked(fetchOnboarding);
+  fetchOwnership = tracked(fetchOwnership);
 
   function startEndpointPoll(fetcher) {
     // One independent completion-driven loop per endpoint. A 9-second scan

@@ -1,0 +1,4 @@
+- **When an agent asks back, the one who asked now sees that it owes the answer.** One agent asked a question and got a
+  question back. Before, that closed the first question for both, and no list said that somebody had to go on. Now
+  `sync`, `threads` and the dashboard show that the asker moves next. `sync` also shows the command that answers the new
+  question; add your text to it. Questions sent to a group work as before. (Refs #1165)

@@ -27,7 +27,10 @@ agenttalk backup [--json]
 Prints the destination directory, the manifest path, and the manifest
 hash. `--json` emits a machine-readable equivalent (`project_id`,
 `destination`, `manifest_path`, `manifest_hash`, `file_count`,
-`total_bytes`, `hardlink_used`, `sequence_at_snapshot`, `fence_seconds`).
+`total_bytes`, `hardlink_used`, `sequence_at_snapshot`, `fence_seconds`, `secret_files_left_out`).
+The `left out:` line, and `secret_files_left_out`, count the Codex sign-in and secret items that were not copied:
+each file, each further name of such a file, and each linked `.sandbox-secrets` folder (one item, however many
+files it holds).
 
 The `mode:` line says how the files were made. Only the messages are linked; every other
 file is always copied (see below), so a usual store shows something like
@@ -38,9 +41,51 @@ line says `copy (every link failed: ...)`, not "no hardlink support"). In `--jso
 only when every file in the snapshot was linked; copying the other files on purpose makes it
 false, so in practice it is false.
 
+## Codex sign-ins and secrets are left out
+
+An agent can have its own Codex settings folder, `.agenttalk/codex-home/<agent>/`. These are never put in a backup,
+not copied, not linked and not in the manifest:
+
+| Left out | What it holds |
+|---|---|
+| `auth.json` | the Codex sign-in |
+| `.credentials.json` | sign-ins to connected tool servers (MCP servers) |
+| `.sandbox-secrets/`, with everything in it | the secrets of the Windows sandbox |
+
+This also holds when one of them is a link, even a broken one, and for a second name (a hard link or a link) of
+the same file anywhere in the store. If agenttalk cannot check a possible second name, it stops the backup and names
+the file; do not delete it. On a drive that gives no file numbers, closing programs does not help: there only a drive
+that gives them does. A **copy** is a file of its own and is not recognised. An older second name of a sign-in that was
+later replaced or removed (a hard link to the old file) is not recognised either and is copied. Every other file is
+still copied.
+A secret folder such as `.sandbox-secrets/` may itself be a link. Inside it, agenttalk follows no further link to a
+folder: the backup stops when it finds one (a Windows junction too), and when it finds a folder it may not read. It
+names the place (for a folder it may not read, sometimes only as the system's "Permission denied" line). Put the
+folder itself where the link is, or allow reading it, and run the backup again; do not delete any secret.
+**Other files can hold secrets too, so a backup stays private:** settings such as `config.toml`, the
+full conversations of agents with their own Codex folder, and copies of the `skills`, `plugins` and `rules` folders
+that are only linked there.
+
+A backup made by an older agenttalk can contain all three. Protect it like a password, or delete it. If you restore
+one, remove them before anything starts ([Restore manually](OPERATIONS.md#restore-manually), step 3).
+
+After restoring a new backup:
+
+- **Codex sign-in, with the supervisor:** you do nothing if you are signed in to Codex on this machine. At the
+  agent's next start the supervisor makes `auth.json` again, as a link or a copy of the one in its own Codex folder
+  (`CODEX_HOME`, or `%USERPROFILE%\.codex` when that is not set). If there is no file there, the supervisor does not
+  start the agent and warns that the folder is missing auth: run `codex login`, and it tries again.
+- **Codex sign-in, if the agent used another account than yours,** or you start it without the supervisor: before it
+  starts, set `CODEX_HOME` to the agent's folder and run `codex login`.
+- **Connected tool servers:** nothing makes `.credentials.json` again. Set `CODEX_HOME` to the agent's folder and run
+  `codex mcp login <server name>` for each server that needs a sign-in.
+- **Windows sandbox:** agenttalk never makes or copies `.sandbox-secrets`; that is left to Codex. With the usual
+  setting (`windows_sandbox` is `unelevated`) there is nothing to do. With `elevated`, expect to do the sandbox's
+  administrator setup again for that agent.
+
 ## Where backups live
 
-**A backup can contain an agent's Codex sign-in** (when the agent runs Codex with its own settings folder inside `.agenttalk`), so protect a backup like a password; the repair comes in the next version ([#1347](https://github.com/zoolok17/agenttalk/issues/1347)).
+**A backup made with 0.109.0 or older can contain an agent's Codex sign-in** (when the agent runs Codex with its own settings folder inside `.agenttalk`). Protect such a backup like a password, or delete it ([#1347](https://github.com/zoolok17/agenttalk/issues/1347)).
 
 `%LOCALAPPDATA%\agenttalk\recovery\<project_id>\<timestamp>\` on Windows,
 `$XDG_CONFIG_HOME/agenttalk/recovery/<project_id>/<timestamp>/` (default

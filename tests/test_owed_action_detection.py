@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
 import threading
+import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from agenttalk import cli, doctor, signing, threads
-from agenttalk.store import Store
+from agenttalk.store import CONTROL_KINDS, LockContention, Store
 from agenttalk.wrapper import loop, obligations, recv_api
 from agenttalk.wrapper.obligations import (
     COMPLIANCE_BREAKER_TRIP,
@@ -3448,6 +3450,551 @@ def test_any_broadcast_policy_closes_member_and_records_late_reply(
         and row["source_id"] is not None
         for row in ledger["transitions"]
     )
+
+
+class _GroupOfThree:
+    """A gated group question to beta, gamma and lead; two answers are enough unless a test says otherwise."""
+
+    members = ("beta", "gamma", "lead")
+
+    def __init__(self, root: Path, policy: str = "quorum", quorum: int | None = 2) -> None:
+        self.root, self.store = root, _store(root)
+        for member in self.members:
+            _broadcast_question(
+                self.store, member, broadcast_id="b-back", members=list(self.members), policy=policy, quorum=quorum)
+        self.gates = {
+            member: _gate(self.store, agent=member, fence=f"wrapper-{member}", policy_agents=(member, *self.members))
+            for member in self.members
+        }
+        self.records = {member: _record(self.store, agent=member) for member in self.members}
+
+    def answer(self, member: str, kind: str = "message", status: str | None = None):
+        gate, options = self.gates[member], [] if kind == "message" else ["--kind", kind, "--meta", "request_id=b-back"]
+        permit = gate.reserve_dispatch(gate.admit_or_finalize(self.records[member]), purpose="initial")
+        owed = gate.dispatch_record(self.records[member], permit)["owed_action"]
+        Path(owed["draft_path"]).write_text("text", encoding="utf-8")
+        options += ["--meta", f"status={status}"] if status else []
+        assert cli.main(["--root", str(self.root), *owed["argv"][3:], *options, "--quiet"]) == 0
+        sent = self.store.valid_messages()[-1]
+        assert (sent.sender, sent.kind) == (member, kind)
+        return sent
+
+    def state(self, member: str) -> ResolverState:
+        return self.gates[member].resolve(self.records[member]).state
+
+    def finalize(self, member: str) -> None:
+        gate, record = self.gates[member], self.records[member]
+        resolution = gate.resolve(record)
+        done = gate.finalize(record, resolution, expected_revision=resolution.ledger_revision)
+        assert done.state == ResolverState.SATISFIED
+
+    def group(self) -> dict:
+        return _ledger(self.gates["lead"])["broadcasts"]["b-back"]
+
+    def finish_beta_under_the_old_rule(
+        self, monkeypatch, kind: str, status: str | None = None, *, admitted: bool = False,
+    ) -> None:
+        """An earlier version finished beta's turn on what it sent, before or after the gate admitted the question."""
+        inbound = self.records["beta"]["id"]
+        with monkeypatch.context() as earlier:
+            earlier.setattr("agenttalk.threads.answers_question", lambda kind, status: kind not in CONTROL_KINDS)
+            sent = self.answer("beta", kind, status) if admitted else self.store.send(
+                sender="beta", recipient="alpha", kind=kind, body="text",
+                meta={"request_id": "b-back", "in_reply_to": inbound, **({"status": status} if status else {})},
+            )
+            self.finalize("beta")
+        ledger = _ledger(self.gates["beta"])
+        turn = (ledger["obligations"][ledger["inbound_index"][inbound]] if admitted
+                else ledger["no_admission_claims"][inbound])
+        assert (turn["state"], turn["terminal_evidence_id"]) == ("finalized", sent.id)
+        assert self.group()["state"] == "open"
+
+
+@contextlib.contextmanager
+def _unreadable(store: Store, message_id: str):
+    """The file of one message cannot be opened for a while, as when another program holds it."""
+    target, read_text = store.messages_dir / f"{message_id}.json", Path.read_text
+
+    def refuse(self, *args, **kwargs):
+        if self == target:
+            raise PermissionError(13, "in use")
+        return read_text(self, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "read_text", refuse)
+        yield
+
+
+ANSWER_CASES = [
+    ("question", None, False),
+    ("proposal", None, False),
+    ("task-response", "accepted", False),
+    ("review-result", "needs-info", False),
+    ("task-response", "done", True),
+    ("review-result", "rejected", True),
+    ("message", None, True),
+]
+
+
+@pytest.mark.parametrize(("kind", "status", "answers"), ANSWER_CASES)
+def test_only_an_answer_counts_for_the_quorum_of_a_gated_group_question(
+    tmp_path: Path, kind: str, status: str | None, answers: bool,
+) -> None:
+    """#1165: what is no final answer leaves its member owing one, and does not excuse another member."""
+    three = _GroupOfThree(tmp_path)
+    waiting = three.gates["lead"].admit_or_finalize(three.records["lead"]).state
+    three.answer("beta", kind, status)
+    three.answer("gamma")
+    three.finalize("gamma")
+    assert (three.state("beta") == ResolverState.SATISFIED) is answers
+    assert three.state("lead") == (ResolverState.BROADCAST_POLICY_SATISFIED if answers else waiting)
+
+
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+@pytest.mark.parametrize(("kind", "status", "answers"), ANSWER_CASES)
+def test_a_response_finished_under_the_old_rule_counts_only_if_it_is_an_answer(
+    tmp_path: Path, monkeypatch, kind: str, status: str | None, answers: bool, admitted: bool,
+) -> None:
+    three = _GroupOfThree(tmp_path)
+    waiting = three.gates["lead"].admit_or_finalize(three.records["lead"]).state
+    three.finish_beta_under_the_old_rule(monkeypatch, kind, status, admitted=admitted)
+    three.answer("gamma")
+    three.finalize("gamma")
+    assert three.state("lead") == (ResolverState.BROADCAST_POLICY_SATISFIED if answers else waiting)
+
+
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+@pytest.mark.parametrize(("kind", "status", "answers"), ANSWER_CASES)
+def test_a_later_answer_counts_after_an_older_version_finished_on_a_question_back(
+    tmp_path: Path, monkeypatch, kind: str, status: str | None, answers: bool, admitted: bool,
+) -> None:
+    """#1165: the finished turn still names the question sent back; what beta sends later decides."""
+    three = _GroupOfThree(tmp_path)
+    lead, record = three.gates["lead"], three.records["lead"]
+    waiting = lead.admit_or_finalize(record).state
+    three.finish_beta_under_the_old_rule(monkeypatch, "question", admitted=admitted)
+    three.answer("gamma")
+    three.finalize("gamma")
+    assert three.state("lead") == waiting
+    assert cli.main([
+        "--root", str(tmp_path), "reply", "--from", "beta", "--to-id", three.records["beta"]["id"], "--kind", kind,
+        *(["--meta", f"status={status}"] if status else []), "-m", "later", "--quiet",
+    ]) == 0
+    later = three.store.valid_messages()[-1]
+    assert (later.sender, later.kind) == ("beta", kind)
+    assert three.state("lead") == (ResolverState.BROADCAST_POLICY_SATISFIED if answers else waiting)
+    assert (later.id in three.group()["winning_ids"]) is answers
+
+
+@pytest.mark.parametrize(("policy", "quorum"), [("quorum", 3), ("each", None)])
+def test_the_asker_sees_a_complete_group_when_the_last_answer_can_be_read_again(
+    tmp_path: Path, monkeypatch, policy: str, quorum: int | None,
+) -> None:
+    """#1165: every member finished while beta's answer was unreadable, so no member is checked again."""
+    three = _GroupOfThree(tmp_path, policy, quorum)
+    sent = [three.answer("beta", "task-response", "done")]
+    three.finalize("beta")
+    sent += [three.answer("gamma"), three.answer("lead")]
+    with _unreadable(three.store, sent[0].id):
+        three.finalize("gamma")
+        three.finalize("lead")
+        before = three.gates["lead"].path.read_bytes()
+        assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert obligations.requester_terminal_for(three.store, "b-back", "gamma") is None  # not the asker
+    with monkeypatch.context() as busy:
+        def refuse(*args, **kwargs):
+            raise LockContention("busy")
+
+        busy.setattr(Store, "_exclusive_lock", refuse)
+        assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert three.gates["lead"].path.read_bytes() == before
+    seen = obligations.requester_terminal_for(three.store, "b-back", "alpha")
+    assert seen is not None and (seen["state"], seen["aggregate"]) == ("broadcast_policy_satisfied", True)
+    assert seen["winning_ids"] == [message.id for message in sent]
+    assert (three.group()["state"], three.group()["transaction_id"]) == ("policy_satisfied", seen["transaction_id"])
+    after = three.gates["lead"].path.read_bytes()
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha") == seen
+    assert three.gates["lead"].path.read_bytes() == after
+
+
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+@pytest.mark.parametrize("lead_finished", [False, True])
+def test_a_late_answer_does_not_count_a_member_that_has_not_finished(
+    tmp_path: Path, monkeypatch, lead_finished: bool, admitted: bool,
+) -> None:
+    """#1165: an older version finished beta on a question back. Beta's later answer has no finish of its own, so it
+    counts at once, but it must not close the group on gamma's answer while gamma is still working."""
+    three = _GroupOfThree(tmp_path, quorum=3 if lead_finished else 2)
+    three.finish_beta_under_the_old_rule(monkeypatch, "question", admitted=admitted)
+    sent = [three.answer("gamma")]
+    if lead_finished:
+        sent.append(three.answer("lead"))
+        three.finalize("lead")
+    assert cli.main([
+        "--root", str(tmp_path), "reply", "--from", "beta", "--to-id", three.records["beta"]["id"], "-m", "later",
+        "--quiet",
+    ]) == 0
+    sent.append(three.store.valid_messages()[-1])
+    three.gates["lead"]._index_messages(three.store.valid_messages())
+    before = three.gates["lead"].path.read_bytes()
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert three.gates["lead"].path.read_bytes() == before
+    if not lead_finished:
+        three.gates["lead"].admit_or_finalize(three.records["lead"])
+        assert three.state("lead") == ResolverState.OWED_UNSATISFIED
+    assert three.group()["state"] == "open"
+    three.finalize("gamma")
+    seen = obligations.requester_terminal_for(three.store, "b-back", "alpha")
+    assert seen is not None and seen["winning_ids"] == [message.id for message in sent]
+
+
+def test_asking_a_complete_group_again_starts_a_new_round_after_an_unreadable_answer(tmp_path: Path) -> None:
+    """#1165: otherwise the old answers excuse the members from the new question."""
+    three = _GroupOfThree(tmp_path, quorum=3)
+    sent = three.answer("beta", "task-response", "done")
+    three.finalize("beta")
+    three.answer("gamma")
+    three.answer("lead")
+    with _unreadable(three.store, sent.id):
+        three.finalize("gamma")
+        three.finalize("lead")
+    _broadcast_question(
+        three.store, "beta", broadcast_id="b-back", members=list(three.members), policy="quorum", quorum=3)
+    assert (three.group()["generation"], three.group()["state"]) == (2, "open")
+    three.records["beta"] = _record(three.store, agent="beta")
+    three.gates["beta"].admit_or_finalize(three.records["beta"])
+    assert three.state("beta") == ResolverState.OWED_UNSATISFIED
+
+
+def test_reading_an_open_group_does_not_close_it_before_the_last_sender_has_finished(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    three = _GroupOfThree(tmp_path)
+    three.answer("beta")
+    three.finalize("beta")
+    three.answer("gamma")
+    before = three.gates["lead"].path.read_bytes()
+    locks = []
+    with monkeypatch.context() as watched:
+        watched.setattr(Store, "_exclusive_lock", lambda *args, **kwargs: locks.append(args))
+        assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert locks == []  # the asker looks again and again while it waits
+    assert three.gates["lead"].path.read_bytes() == before
+
+
+@pytest.mark.parametrize("lead_was_asked", ["before", "after"])
+@pytest.mark.parametrize("beta_finished", [True, False])
+@pytest.mark.parametrize(("status", "answers"), [("done", True), ("accepted", False)])
+def test_a_quorum_is_counted_again_when_an_answer_can_be_read_again(
+    tmp_path: Path, status: str, answers: bool, beta_finished: bool, lead_was_asked: str,
+) -> None:
+    """#1165: beta's answer could not be read while gamma's was counted. No further answer comes to count it."""
+    if beta_finished and not answers:
+        pytest.skip("beta cannot finish on a response that is no answer")
+    three = _GroupOfThree(tmp_path)
+    lead, record = three.gates["lead"], three.records["lead"]
+    if lead_was_asked == "before":
+        lead.admit_or_finalize(record)
+    sent = three.answer("beta", "task-response", status)
+    if beta_finished:
+        three.finalize("beta")
+    three.answer("gamma")
+    with _unreadable(three.store, sent.id):
+        three.finalize("gamma")
+        assert three.group()["state"] == "open"
+        if lead_was_asked == "before":
+            assert three.state("lead") == ResolverState.OWED_UNSATISFIED
+    three.gates["lead"].admit_or_finalize(record)
+    now = three.state("lead")
+    assert now == (ResolverState.BROADCAST_POLICY_SATISFIED if answers else ResolverState.OWED_UNSATISFIED)
+    assert three.group()["state"] == ("policy_satisfied" if answers else "open")
+    assert three.state("lead") == now
+
+
+@pytest.mark.parametrize("beta_finished", [True, False])
+def test_the_last_answer_excuses_a_member_only_when_its_sender_has_finished(
+    tmp_path: Path, beta_finished: bool,
+) -> None:
+    """#1165: checking the waiting member again does not close the group earlier than before."""
+    three = _GroupOfThree(tmp_path)
+    three.gates["lead"].admit_or_finalize(three.records["lead"])
+    three.answer("beta")
+    if beta_finished:
+        three.finalize("beta")
+    three.answer("gamma")
+    assert three.state("lead") == ResolverState.OWED_UNSATISFIED
+    three.finalize("gamma")
+    assert three.state("lead") == ResolverState.BROADCAST_POLICY_SATISFIED
+
+
+def test_an_answer_that_cannot_be_read_is_not_reported_as_a_failed_group(tmp_path: Path) -> None:
+    """#1165: gamma failed, beta answered, the lead can still answer: two of three stay possible."""
+    three = _GroupOfThree(tmp_path)
+    three.gates["lead"].admit_or_finalize(three.records["lead"])
+    sent = three.answer("beta", "task-response", "done")
+    three.finalize("beta")
+    gamma, record = three.gates["gamma"], three.records["gamma"]
+    opened = gamma.admit_or_finalize(record)
+    gamma.delivery_failed(record, opened.key, reason="exhausted", expected_revision=opened.scoped_revision)
+    assert gamma.delivery_status("b-back", "alpha") is None
+    with _unreadable(three.store, sent.id):
+        assert gamma.delivery_status("b-back", "alpha") is None
+
+
+def test_an_unreserved_message_before_the_finish_is_not_the_answer_of_an_admitted_turn(tmp_path: Path) -> None:
+    """#1165: the reserved answer that finished the turn stays the one that counts."""
+    three = _GroupOfThree(tmp_path)
+    three.gates["beta"].admit_or_finalize(three.records["beta"])
+    meta = {"request_id": "b-back", "in_reply_to": three.records["beta"]["id"]}
+    three.store.send(sender="beta", recipient="alpha", kind="message", body="on it", meta=meta)
+    sent = [three.answer("beta")]
+    three.finalize("beta")
+    sent.append(three.answer("gamma"))
+    three.finalize("gamma")
+    assert three.group()["winning_ids"] == [message.id for message in sent]
+
+
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+def test_a_member_finished_on_a_question_back_can_still_complete_the_group(
+    tmp_path: Path, monkeypatch, admitted: bool,
+) -> None:
+    """#1165: gamma failed, but beta and the lead can still answer: the asker is not told that the group failed."""
+    three = _GroupOfThree(tmp_path)
+    three.gates["lead"].admit_or_finalize(three.records["lead"])
+    three.finish_beta_under_the_old_rule(monkeypatch, "question", admitted=admitted)
+    gamma, record = three.gates["gamma"], three.records["gamma"]
+    opened = gamma.admit_or_finalize(record)
+    gamma.delivery_failed(record, opened.key, reason="exhausted", expected_revision=opened.scoped_revision)
+    assert gamma.delivery_status("b-back", "alpha") is None
+
+
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+def test_an_answer_after_a_turn_was_closed_by_hand_counts(tmp_path: Path, admitted: bool) -> None:
+    three = _GroupOfThree(tmp_path)
+    beta, record = three.gates["beta"], three.records["beta"]
+    if admitted:
+        beta.admit_or_finalize(record)
+    note_manual_close(three.store, "beta", "b-back")
+    three.finalize("beta")
+    meta = {"request_id": "b-back", "in_reply_to": record["id"]}
+    later = three.store.send(sender="beta", recipient="alpha", kind="message", body="answer", meta=meta)
+    sent = three.answer("gamma")
+    three.finalize("gamma")
+    assert three.group()["winning_ids"] == [later.id, sent.id]
+
+
+@pytest.mark.parametrize("policy", ["quorum", "each"])
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+def test_a_message_sent_before_a_turn_was_closed_by_hand_is_not_a_later_answer(
+    tmp_path: Path, admitted: bool, policy: str,
+) -> None:
+    """#1165: a close by hand names the question as its evidence, but only what beta sends after the close counts."""
+    three = _GroupOfThree(tmp_path, policy=policy, quorum=2 if policy == "quorum" else None)
+    record = three.records["beta"]
+    if admitted:
+        three.gates["beta"].admit_or_finalize(record)
+    meta = {"request_id": "b-back", "in_reply_to": record["id"]}
+    three.store.send(sender="beta", recipient="alpha", kind="message", body="on it", meta=meta)
+    three.store.close_thread("beta", "b-back")
+    three.finalize("beta")
+    sent = []
+    for member in ("gamma",) if policy == "quorum" else ("gamma", "lead"):
+        sent.append(three.answer(member))
+        three.finalize(member)
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert three.group()["state"] == "open"
+
+    sent.append(three.store.send(sender="beta", recipient="alpha", kind="message", body="answer", meta=meta))
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha")["state"] == "broadcast_policy_satisfied"
+    assert three.group()["winning_ids"] == [message.id for message in sent]
+
+
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+def test_a_message_that_could_not_be_read_at_a_close_by_hand_is_not_a_later_answer(
+    tmp_path: Path, monkeypatch, capsys, admitted: bool,
+) -> None:
+    """#1165: the ledger numbers such a message after the close, but it was sent before; the close names its file."""
+    three = _GroupOfThree(tmp_path)
+    record = three.records["beta"]
+    if admitted:
+        three.gates["beta"].admit_or_finalize(record)
+    meta = {"request_id": "b-back", "in_reply_to": record["id"]}
+    with monkeypatch.context() as unindexed:
+        unindexed.setattr(obligations, "note_bus_message", lambda *args, **kwargs: None)
+        early = three.store.send(sender="beta", recipient="alpha", kind="message", body="on it", meta=meta)
+    close = ["--root", str(tmp_path), "ack", "--for", "beta", "--to-request", "b-back"]
+    (three.store.messages_dir / "20200101-000000-000000-old1.json").write_text("{", encoding="utf-8")
+    capsys.readouterr()
+    with _unreadable(three.store, early.id):
+        assert (cli.main(close), cli.main(close)) == (0, 0)
+    shown = capsys.readouterr().out
+    three.finalize("beta")
+    sent = [three.answer("gamma")]
+    three.finalize("gamma")
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert three.group()["state"] == "open"
+    assert early.id in _ledger(three.gates["beta"])["messages"]  # the file could be read again since then
+    # Named once: not again by the second close, and not the broken file from before the question.
+    assert [line.split(".json")[0] for line in shown.splitlines() if "could not read" in line] == [
+        f"note: could not read {early.id}"]
+
+    sent.append(three.store.send(sender="beta", recipient="alpha", kind="message", body="answer", meta=meta))
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha")["state"] == "broadcast_policy_satisfied"
+    assert three.group()["winning_ids"] == [message.id for message in sent]
+
+
+def test_a_message_sent_while_a_turn_is_closed_by_hand_is_before_or_after_it(tmp_path: Path, monkeypatch) -> None:
+    """#1165: the close lists the messages it has not read; none may be published between that list and its record."""
+    three = _GroupOfThree(tmp_path)
+    meta = {"request_id": "b-back", "in_reply_to": three.records["beta"]["id"]}
+    sent, published_before = [], []
+    sender = threading.Thread(target=lambda: sent.append(
+        three.store.send(sender="beta", recipient="alpha", kind="message", body="on it", meta=meta)))
+    files, append = set(three.store.messages_dir.glob("*.json")), obligations.DetectionCommitGate._append
+
+    def send_before_the_record(gate, ledger, transition, **kwargs):
+        if transition == "MANUAL_CLOSE":
+            sender.start()
+            deadline = time.monotonic() + 3
+            while not published_before and time.monotonic() < deadline:
+                published_before.extend(set(three.store.messages_dir.glob("*.json")) - files)
+                time.sleep(0.01)
+        return append(gate, ledger, transition, **kwargs)
+
+    with monkeypatch.context() as closing:
+        closing.setattr(obligations.DetectionCommitGate, "_append", send_before_the_record)
+        three.store.close_thread("beta", "b-back")
+    sender.join(timeout=30)
+    assert len(sent) == 1
+    three.finalize("beta")
+    three.answer("gamma")
+    three.finalize("gamma")
+    obligations.requester_terminal_for(three.store, "b-back", "alpha")
+    assert three.group()["state"] == ("open" if published_before else "policy_satisfied")
+
+
+@pytest.mark.parametrize("lock", ["publication", "ledger"])
+def test_a_close_by_hand_that_cannot_be_recorded_closes_nothing(tmp_path: Path, capsys, lock: str) -> None:
+    """#1165: while another holder keeps a lock the close needs, the close fails and closes nothing; run again, it
+    counts. Before, the thread was closed without its record, and beta's message from before the close counted."""
+    three = _GroupOfThree(tmp_path)
+    meta = {"request_id": "b-back", "in_reply_to": three.records["beta"]["id"]}
+    three.store.send(sender="beta", recipient="alpha", kind="message", body="on it", meta=meta)
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        taken = (three.store._message_publication_lock() if lock == "publication"
+                 else three.store._exclusive_lock(three.gates["beta"].path.with_suffix(".lock")))
+        with taken:
+            held.set()
+            release.wait(60)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(10)
+    close = ["--root", str(tmp_path), "ack", "--for", "beta", "--to-request", "b-back"]
+    capsys.readouterr()
+    try:
+        refused = cli.main(close)
+    finally:
+        release.set()
+        holder.join(30)
+    assert not holder.is_alive()
+    assert refused == 2
+    assert "nothing was closed" in capsys.readouterr().err
+    assert not three.store.thread_closed("beta", "b-back")
+    ledger_made = three.gates["beta"].path.exists()  # with the ledger lock held, the close stops before making it
+    assert not ledger_made or not [
+        event for event in _ledger(three.gates["beta"])["transitions"] if event["transition"] == "MANUAL_CLOSE"]
+
+    assert cli.main(close) == 0
+    assert three.store.thread_closed("beta", "b-back")
+    three.finalize("beta")
+    three.answer("gamma")
+    three.finalize("gamma")
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert three.group()["state"] == "open"
+
+
+def test_a_close_by_hand_that_stopped_after_its_record_is_finished_by_running_it_again(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """#1165: the record of the close is written first; if marking the thread closed then fails, the thread stays
+    open (the safe side) and the same command run again closes it, with one record."""
+    three = _GroupOfThree(tmp_path)
+    meta = {"request_id": "b-back", "in_reply_to": three.records["beta"]["id"]}
+    three.store.send(sender="beta", recipient="alpha", kind="message", body="on it", meta=meta)
+    close = ["--root", str(tmp_path), "ack", "--for", "beta", "--to-request", "b-back"]
+    with monkeypatch.context() as failing:
+        failing.setattr(Store, "_write_threadstate", lambda *args: (_ for _ in ()).throw(PermissionError(13, "in use")))
+        assert cli.main(close) == 2
+    assert not three.store.thread_closed("beta", "b-back")
+    assert cli.main(close) == 0
+    assert three.store.thread_closed("beta", "b-back")
+    events = _ledger(three.gates["beta"])["transitions"]
+    # The run that closed the thread records its own close; the newest record is the one that counts.
+    assert len([event for event in events if event["transition"] == "MANUAL_CLOSE"]) == 2
+    assert cli.main(close) == 0  # closed already: running it once more adds no record
+    events = _ledger(three.gates["beta"])["transitions"]
+    assert len([event for event in events if event["transition"] == "MANUAL_CLOSE"]) == 2
+    three.finalize("beta")
+    three.answer("gamma")
+    three.finalize("gamma")
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert three.group()["state"] == "open"
+
+
+@pytest.mark.parametrize("admitted", [False, True], ids=["not-admitted", "admitted"])
+def test_a_message_sent_between_a_failed_close_and_its_retry_is_before_the_close(
+    tmp_path: Path, monkeypatch, admitted: bool,
+) -> None:
+    """#1165: ack fails after the gate's record, so nothing is closed; beta then sends a message and runs ack again.
+    The close is the run that closed the thread, so that message is from before it and does not count. Before, the
+    record of the failed run stayed the boundary, and the message counted. (The failed run cannot end beta's turn:
+    see test_1165_answer_kinds.py.)"""
+    three = _GroupOfThree(tmp_path)
+    if admitted:
+        three.gates["beta"].admit_or_finalize(three.records["beta"])
+    close = ["--root", str(tmp_path), "ack", "--for", "beta", "--to-request", "b-back"]
+    with monkeypatch.context() as failing:
+        failing.setattr(Store, "_write_threadstate", lambda *args: (_ for _ in ()).throw(PermissionError(13, "in use")))
+        assert cli.main(close) == 2
+    assert not three.store.thread_closed("beta", "b-back")
+    meta = {"request_id": "b-back", "in_reply_to": three.records["beta"]["id"]}
+    three.store.send(sender="beta", recipient="alpha", kind="message", body="before the close", meta=meta)
+    assert cli.main(close) == 0
+    three.finalize("beta")
+    three.answer("gamma")
+    three.finalize("gamma")
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert three.group()["state"] == "open"
+
+
+def test_a_turn_closed_by_hand_without_its_record_counts_no_answer(tmp_path: Path, monkeypatch) -> None:
+    """#1165: if the record of a close by hand cannot be found, no message of that member counts, not from sequence
+    zero. (A ledger edited by hand is refused as a whole; this is the last line of defence.)"""
+    three = _GroupOfThree(tmp_path)
+    meta = {"request_id": "b-back", "in_reply_to": three.records["beta"]["id"]}
+    three.store.send(sender="beta", recipient="alpha", kind="message", body="on it", meta=meta)
+    three.store.close_thread("beta", "b-back")
+    three.finalize("beta")
+    monkeypatch.setattr(obligations.DetectionCommitGate, "_manual_close", staticmethod(lambda ledger, inbound_id: {}))
+    three.answer("gamma")
+    three.finalize("gamma")
+    assert obligations.requester_terminal_for(three.store, "b-back", "alpha") is None
+    assert three.group()["state"] == "open"
+
+
+def test_the_ledger_does_not_store_the_status_of_a_response(tmp_path: Path) -> None:
+    """#1165: the saved record keeps its format; the status is read from the message."""
+    store = _store(tmp_path)
+    meta = {"request_id": "q-1", "status": "accepted"}
+    sent = store.send(sender="beta", recipient="alpha", kind="task-response", body="on it", meta=meta)
+    assert set(_gate(store)._index_messages(store.valid_messages())["messages"][sent.id]) == {
+        "sequence", "correlation_id", "kind", "sender", "recipient", "in_reply_to", "request_id", "broadcast_id",
+        "membership_snapshot", "response_policy", "response_quorum", "broadcast_policy_version", "roster_revision",
+        "authorized_liaisons", "operation_nonce", "operation_payload_valid",
+    }
 
 
 def test_quorum_closes_all_nonresponders_and_excludes_delivery_failed(
@@ -8678,7 +9225,6 @@ def test_landed_response_closes_review_needs_info_continuation(
         ("review-request", "review-result", "approved"),
         ("proposal", "proposal-response", "accepted"),
         ("question", "message", None),
-        ("question", "question", None),
     ],
 )
 def test_landed_response_uses_protocol_terminal_transition(
@@ -8713,6 +9259,43 @@ def test_landed_response_uses_protocol_terminal_transition(
     assert result.proof is not None
     assert result.proof.evidence_id == response.id
     assert result.proof.response_kind == response_kind
+
+
+@pytest.mark.parametrize(
+    ("sent", "clean", "finished"),
+    [
+        ("message", True, True),
+        ("message", False, True),
+        ("question", True, True),
+        # the asker moves next after a question back, so running the turn again would only ask twice
+        ("question", False, True),
+    ],
+)
+def test_a_question_sent_back_finishes_the_turn_even_when_it_failed_after_sending(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sent: str,
+    clean: bool,
+    finished: bool,
+) -> None:
+    """#1165: an answer proves that a failed turn did its work, and so does a question back: the asker moves next."""
+    store = _store(tmp_path)
+    monkeypatch.delenv("AGENTTALK_COMMIT_GATE_POLICY", raising=False)
+    gate = DetectionCommitGate.from_environment(store, "beta", fence="wrapper-1")
+    inbound = _question(store)
+
+    def drive(record: dict) -> loop.DriveOutcome:
+        meta = {"request_id": "q-1", "in_reply_to": record["id"]}
+        store.send(sender="beta", recipient="alpha", kind=sent, body="text", meta=meta)
+        if clean:
+            return loop.DriveOutcome(ok=True)
+        return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_CONFIG_BLOCKED, summary="failed")
+
+    loop.run_loop(
+        store, "beta", drive, commit_gate=gate, clock=lambda: 0.0, sleep=lambda _delay: None, max_polls=1,
+        on_escalate=lambda _info: True,
+    )
+    assert store.cursor("beta") == (inbound.id if finished else "")
 
 
 @pytest.mark.parametrize("inbound_kind", ["message", "note"])

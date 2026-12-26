@@ -17,6 +17,7 @@ the invariant ``messages_for`` / dashboard rendering relies on.
 from __future__ import annotations
 
 import contextlib
+import copy as _copy
 import errno
 import hashlib
 import json
@@ -694,7 +695,19 @@ def _validate_lock_file_stat(
         raise OSError(
             f"unsafe lock path {path}: hardlink count is {info.st_nlink}, "
             f"expected {expected_links}"
+            + _leftover_advice(path, info)
         )
+
+
+def _leftover_advice(path: Path, info: os.stat_result) -> str:
+    """#1342: name a helper copy that is a second name of this lock file, and when a person may delete it."""
+    with contextlib.suppress(OSError):
+        for other in path.parent.iterdir():
+            if _LOCK_HELPER_NAME.fullmatch(other.name) and _same_file(os.lstat(other), info):
+                return (f". {other} is a leftover second name of this file. To go on: stop all agenttalk programs of "
+                        "this project (agents, supervisor, dashboard), delete only that leftover, "
+                        "then start them again")
+    return ""
 
 
 def _same_file(left: os.stat_result, right: os.stat_result) -> bool:
@@ -728,6 +741,7 @@ _LEGACY_BARE_LOCK_ARTIFACT_NAMES = frozenset({"retirement", "message-publication
 # name without the leading dot are not helpers. A displaced copy kept under an unlink name (see
 # `_unlink_if_same_file`) has the same form and is left out too; nothing deletes it here.
 _LOCK_HELPER_NAME = re.compile(r"\.(?:.+\.)?[0-9a-f]{32}\.(?:prepare|unlink)")
+_LINK_PROBE_NAME = re.compile(r"\.[0-9a-f]{32}\.link-probe2?")   # the two files of `hard_link_refusal` (#1346)
 
 
 def is_lock_or_guard_artifact(name: str) -> bool:
@@ -1037,6 +1051,60 @@ def _write_text_exclusive(path: Path, text: str) -> os.stat_result:
     return identity
 
 
+class NoHardLinks(OSError):
+    """The drive cannot give a file a second name, as exFAT and FAT cannot, so nothing can be saved there (#1346)."""
+
+
+def _refuse_without_hard_links(path: Path, exc: OSError) -> None:
+    """Raise NoHardLinks when a failed link to ``path`` says the drive has none; else return.
+
+    A missing permission is another error: "access denied" on Windows and EACCES elsewhere are not in these lists.
+    Linux answers EPERM for a drive without hard links; its other EPERM is for a file of another user, not ours.
+    """
+    unsupported = (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS)
+    # Windows: 1 is "invalid function", 50 "not supported".
+    if getattr(exc, "winerror", None) in (1, 50) if os.name == "nt" else exc.errno in unsupported:
+        raise NoHardLinks(
+            f"the drive of {path.parent} has no hard links, and agenttalk needs them. exFAT and FAT have none. Keep "
+            "the team folder on a drive with hard links (NTFS on Windows) and pass that folder with --root. "
+            f"System error: {exc}") from exc
+
+
+def _link_new_name(source: Path, path: Path) -> None:
+    """Give a file this process has just written a second name, never replacing one."""
+    try:
+        os.link(source, path, follow_symlinks=False)
+    except OSError as exc:
+        _refuse_without_hard_links(path, exc)
+        raise
+
+
+def is_link_probe(path: Path) -> bool:
+    """True for a file of `hard_link_refusal`. It lies directly in the store folder, so ask only about files there."""
+    with contextlib.suppress(OSError):
+        return _LINK_PROBE_NAME.fullmatch(path.name) is not None and stat.S_ISREG(path.lstat().st_mode)
+    return False
+
+
+def hard_link_refusal(folder: Path) -> NoHardLinks | None:
+    """Try a second name for a throwaway file in ``folder``. Any other failure says nothing about hard links."""
+    probe = folder / f".{uuid.uuid4().hex}.link-probe"
+    second = probe.with_suffix(".link-probe2")
+    for old in folder.glob(".*.link-probe*"):   # what a stopped check left; the hour keeps a running one safe
+        with contextlib.suppress(OSError):
+            if is_link_probe(old) and time.time() - old.lstat().st_mtime > 3600:
+                old.unlink()
+    try:
+        probe.touch(exist_ok=False)
+        _link_new_name(probe, second)
+    except OSError as exc:
+        return exc if isinstance(exc, NoHardLinks) else None
+    finally:
+        for name in (second, probe):
+            with contextlib.suppress(OSError):
+                name.unlink()
+
+
 def _publish_text_no_replace(
     path: Path,
     text: str,
@@ -1058,7 +1126,7 @@ def _publish_text_no_replace(
     identity = _write_text_exclusive(prepared, text)
     published = False
     try:
-        os.link(prepared, path, follow_symlinks=False)
+        _link_new_name(prepared, path)
         published = True
         if not _unlink_if_same_file(prepared, identity):
             raise OSError(f"prepared publication generation changed at {prepared}")
@@ -1068,6 +1136,12 @@ def _publish_text_no_replace(
             raise OSError("ownership marker generation changed during publish")
         _fsync_directory(path.parent)
         return current
+    except NoHardLinks:
+        # A plain delete: on such a drive the file's identity number changes when it is moved aside, so
+        # `_unlink_if_same_file` cannot remove it. The private name is ours alone.
+        with contextlib.suppress(OSError):
+            prepared.unlink()
+        raise
     except BaseException:
         cleanup_error: OSError | None = None
         if published:
@@ -1206,8 +1280,8 @@ KIND_SUPPORT_FLOOR = {
 # can show them for audit), but `agenttalk wait` does not return them
 # as a reply and `agenttalk recv` filters them out of the default view.
 # #164: `progress` joins `composing` here for the SAME structural reason
-# (threads.py's question-opener rule closes a thread on ANY non-control
-# response) — a progress note addressed back to a question's asker must
+# (threads.py's question-opener rule closes a thread on almost any
+# response, see NOT_ANSWER_KINDS) — a progress note addressed back to a question's asker must
 # never be misread as the terminal answer.
 CONTROL_KINDS = frozenset({"composing", "progress"})
 
@@ -1216,6 +1290,9 @@ CONTROL_KINDS = frozenset({"composing", "progress"})
 # (`validate_rescind`) — store.py cannot import threads.py (threads
 # imports store), so the constant lives here and threads re-exports it.
 OPENER_KINDS = frozenset({"review-request", "question", "proposal", "task"})
+
+# Kinds that never answer a question: a new request sent back leaves its asker waiting (#1165).
+NOT_ANSWER_KINDS = CONTROL_KINDS | OPENER_KINDS
 
 # Reply-in-flight marker entries older than this are ignored by readers.
 # Deliberately equal to the wait loop's cumulative composing-extension cap
@@ -1804,13 +1881,29 @@ def _damaged_after_opener(history, rid, sender, *, opener_id=None, kind=None, br
     return [name for name in names if name[:22] > first[:22]], idless
 
 
+def _with_dead_letter(history, msg: Message, requeue_source: tuple[str, str] | None):
+    """#1354: the dead letter a requeue sends again has left the store; it stands in for itself (under its own id) in
+    the history every withdrawal check reads, so a requeue is checked like an ordinary send of the same request."""
+    if requeue_source is None:
+        return history
+    known = _copy.copy(history)  # keeps what the scan could not read
+    known[:] = sorted([*history, replace(msg, id=requeue_source[1])], key=lambda m: m.id)
+    return known
+
+
 def _damaged_advice(names, idless, *, warning=False, broadcast=False):
     files = ", ".join(f"{name}.json" + (" (valid rescind)" if name in idless else "") for name in names[-5:])
     files += f" and {len(names) - 5} older" if len(names) > 5 else ""
     prefix = ("agenttalk: warning: answer was sent; " if warning else
               "Cannot check cancellation history; copy not sent: " if broadcast else
               "Cannot check cancellation history; nothing was published: ")
-    invalid = " For damaged files, run agenttalk prune --invalid." if set(names) - idless else ""
+    invalid = ""
+    if set(names) - idless:  # prune moves EVERY damaged file, so another request's withdrawal would be lost too (#1354)
+        invalid = (" Each damaged file may be a withdrawal (rescind), of this request or of another one: "
+                   "agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders.")
+        if not warning:
+            invalid += " If one is a withdrawal, leave the files and send work that is still wanted as a new request."
+        invalid += " Only when none is, set them aside with agenttalk prune --invalid."
     valid = ""
     if idless.intersection(names):
         valid = " A valid rescind (cancellation) has no request id; "
@@ -4554,6 +4647,26 @@ class Store:
             raise PreparedMessageRefused(_unread_refusal(
                 "cancellation history", unread, "nothing was published", answer=answer)) from None
 
+    def _refuse_withdrawn(self, history, msg: Message, before: set[str], broadcast_copy: bool,
+                          original_request: Message | None = None, *, checked: bool = False) -> None:
+        """The withdrawal checks of every request, a requeue too (#1104, #1354): it was not withdrawn (unless the
+        caller ``checked`` that already), and no message that cannot be read or is damaged may have withdrawn it."""
+        rid, meta = msg.meta.get("request_id"), msg.meta
+        if not checked:
+            self._refuse_rescinded_task(history, msg, before, broadcast_copy)
+        if rid not in _fresh_request_ids:
+            self._refuse_unread(
+                history, msg.kind, msg.sender, msg.recipient, rid,
+                lambda messages: self._refuse_rescinded_task(messages, msg, before, broadcast_copy),
+                batch=meta.get("broadcast_id"),
+            )
+        damaged, idless = _damaged_after_opener(
+            history, meta.get("supersedes") or rid, original_request.sender if original_request else msg.sender,
+            opener_id=original_request.id if original_request else None,
+            kind=msg.kind, broadcast_id=meta.get("broadcast_id"))
+        if damaged:
+            raise PreparedMessageRefused(_damaged_advice(damaged, idless))
+
     def send(
         self,
         *,
@@ -4766,6 +4879,14 @@ class Store:
             meta=meta or {},
         )
         if _validate_only:  # every check so far is static: what a requeue would be refused for before it publishes
+            if _requeue_source is not None and kind in OPENER_KINDS:  # ...and the checks of its history (#706, #1354)
+                from agenttalk import tagged_reask
+
+                history = self.valid_messages()
+                if kind == "task":
+                    tagged_reask.refuse(self, cfg, sender, {recipient}, meta, history=history)
+                self._refuse_withdrawn(_with_dead_letter(history, msg, _requeue_source), msg,
+                                       {f"{m.id}.json" for m in history}, False)
             return msg
         # Resolve signing policy: explicit kwarg > "key file exists"
         # rule. Default (sign=None + no key file) = no signature.
@@ -4904,7 +5025,7 @@ class Store:
                         refreshed[0] if refreshed is not None and (kind != "task" or self._known_roster(cfg))
                         else self._live_history(prelock, prelock_names, cfg)
                     )
-                if kind in ("task-response", "review-result"):
+                if kind in ("task-response", "review-result", "proposal-response"):
                     from agenttalk import threads as _threads
 
                     history = self.valid_messages()
@@ -4915,7 +5036,8 @@ class Store:
 
                         if tagged_reask.ambiguous(tagged_reask.grouped_history(history).get(response_rid, [])):
                             raise tagged_reask.TaggedReaskRefused(tagged_reask.WARNING)
-                    opener_kind = {"task-response": "task", "review-result": "review-request"}[kind]
+                    opener_kind = {"task-response": "task", "review-result": "review-request",
+                                   "proposal-response": "proposal"}[kind]
 
                     def refuse_cancelled(messages: list[Message]) -> None:
                         cancelled = _threads.cancelled_request(messages, opener_kind, recipient, sender, response_rid)
@@ -4988,6 +5110,7 @@ class Store:
                         "The prepared message is missing or has changed while waiting to be published; "
                         f"nothing was published. {cause}; send it again."
                     )
+                known = _with_dead_letter(opener_history, msg, _requeue_source) if kind in OPENER_KINDS else None
                 if kind in work_tags.OPENERS:
                     from agenttalk import tagged_reask
 
@@ -5001,7 +5124,7 @@ class Store:
                             tagged_reask.refuse(self, cfg, sender, audience, meta, history=opener_history)
                         # #1102: a broadcast's first copy answers for its whole audience
                         work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
-                        self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy)
+                        self._refuse_rescinded_task(known, msg, before, _broadcast_copy)
                     except (
                         tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused, RescindedResponseRefused,
                     ) as refusal:
@@ -5015,23 +5138,9 @@ class Store:
                             # Before #1102 and #1104 a failed order write stopped this send: let it fail as itself.
                             self._reserve_message_publication_sequence(None, opener_history)
                         raise
-                elif kind in OPENER_KINDS:
-                    self._refuse_rescinded_task(opener_history, msg, before, _broadcast_copy)
-                if kind in OPENER_KINDS and rid not in _fresh_request_ids:
-                    self._refuse_unread(
-                        opener_history, kind, sender, recipient, rid,
-                        lambda messages: self._refuse_rescinded_task(messages, msg, before, _broadcast_copy),
-                        batch=meta.get("broadcast_id"),
-                    )
-                if kind in OPENER_KINDS:
-                    target = meta.get("supersedes") or rid
-                    target_sender = original_request.sender if original_request is not None else sender
-                    damaged, idless = _damaged_after_opener(
-                        opener_history, target, target_sender,
-                        opener_id=original_request.id if original_request else None,
-                        kind=kind, broadcast_id=meta.get("broadcast_id"))
-                    if damaged:
-                        raise PreparedMessageRefused(_damaged_advice(damaged, idless))
+                if kind in OPENER_KINDS:  # the dead letter of a requeue is known to every check (#1354)
+                    self._refuse_withdrawn(known, msg, before, _broadcast_copy, original_request,
+                                           checked=kind in work_tags.OPENERS)
                 if refreshed is None:
                     try:
                         refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None)
@@ -6123,17 +6232,20 @@ class Store:
         return out
 
     def close_usage_park(self, agent: str, msg_id: str, *, at: str) -> bool:
-        """End a head's usage-limit park without a result (the switch is off and the head
-        is driven): add the parked time to the total and drop the park fields. Returns
-        True if there was a park to close."""
+        """The switch is off and the head is driven. A park ends without a result (its time is added
+        to the total, the park fields go), and no retry stays set aside, park or none (#351). Returns
+        True if there was anything to drop."""
         from agenttalk.wrapper import usage_park
 
         data = self.dead_letter_attempts(agent)
         rec = data["messages"].get(msg_id)
-        if not isinstance(rec, dict) or rec.get("park_state") not in usage_park.PARK_STATES:
+        parked = isinstance(rec, dict) and rec.get("park_state") in usage_park.PARK_STATES
+        if not parked and not (isinstance(rec, dict) and "quota_wake_epoch" in rec):
             return False
-        usage_park.apply_park_close(rec, at_epoch=usage_park.iso_epoch(at))
-        rec["probe_marker"] = False
+        if parked:
+            usage_park.apply_park_close(rec, at_epoch=usage_park.iso_epoch(at))
+            rec["probe_marker"] = False
+        rec.pop("quota_wake_epoch", None)        # switched off: no retry is kept for later
         data["messages"][msg_id] = rec
         self._write_attempts(agent, data)
         return True
@@ -9438,7 +9550,7 @@ class Store:
 
     def quarantine_invalid_intents(self, *, now_epoch: float | None = None,
                                    reason: str = "invalid_active_intent") -> dict:
-        """Move unreadable/corrupt active intent JSON into reset-preserved audit.
+        """Move corrupt active intent JSON into reset-preserved audit; report unreadable files.
 
         The scan is intentionally limited to ``state/intents/active/*.json`` and
         runs only under the executor path, never from dashboard GET/POST routes.
@@ -9450,6 +9562,8 @@ class Store:
         else:
             quarantined_at = _now_iso()
         moved = 0
+        failed = []
+        unreadable = []
         with self._config_lock():
             d = self.intents_active_dir
             if not d.is_dir():
@@ -9478,15 +9592,23 @@ class Store:
                         elif not invalid and data.get("intent_id") != p.stem:
                             invalid = True
                             parse_error = "intent_id does not match active filename"
-                except OSError as e:
-                    invalid = True
-                    parse_error = f"{type(e).__name__}: {e}"
-                if invalid and self._quarantine_active_intent_locked(
-                    p, reason=reason, quarantined_at=quarantined_at,
-                    parse_error=parse_error,
-                ):
-                    moved += 1
-        return {"quarantined": moved}
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    if not invalid:
+                        sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(p))} may be in use "
+                                         "by another program; agenttalk will try again on its next pass.\n")
+                        unreadable.append(p.name)
+                        continue
+                if invalid:
+                    if self._quarantine_active_intent_locked(
+                        p, reason=reason, quarantined_at=quarantined_at, parse_error=parse_error,
+                    ):
+                        moved += 1
+                    else:
+                        failed.append(p.name)
+        return {"quarantined": moved, **({"failed": failed} if failed else {}),
+                **({"unreadable": unreadable} if unreadable else {})}
 
     def list_intents(self, *, limit: int = 100,
                      include_terminal: bool = True) -> list[dict]:
@@ -10064,20 +10186,23 @@ class Store:
         Never raises — a missing/corrupt/partially-written file reads as
         ``{}`` (degrade to "no scoped state", same as a fresh agent).
         """
+        return self._threadstate_or_none(agent) or {}
+
+    def _threadstate_or_none(self, agent: str) -> dict | None:
+        """``read_threadstate``, but None when the file is there and cannot be read whole: unreadable, not UTF-8, or
+        not a JSON object, as while another process is still writing it. A missing file is no scoped state (``{}``)."""
         p = self.state_dir / f"{agent}.threadstate.json"
-        if not p.exists():
-            return {}
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
+        except FileNotFoundError:
             return {}
-        if not raw:
-            return {}
+        except (OSError, UnicodeDecodeError):
+            return None
         try:
-            data = json.loads(raw)
-        except (json.JSONDecodeError, ValueError, RecursionError):
-            return {}
-        return data if isinstance(data, dict) else {}
+            data = json.loads(raw) if raw else None
+        except (ValueError, RecursionError):
+            return None
+        return data if isinstance(data, dict) else None
 
     def _write_threadstate(self, agent: str, data: dict) -> None:
         p = self.state_dir / f"{agent}.threadstate.json"
@@ -10108,13 +10233,27 @@ class Store:
 
     def close_thread(self, agent: str, request_id: str, *,
                      seen_msg_id: str | None = None,
-                     reason: str = "manual") -> None:
-        """Explicitly close a thread for ``agent`` (`ack --to-request`).
+                     reason: str = "manual") -> list[str]:
+        """Explicitly close a thread for ``agent`` (`ack --to-request`). Returns the messages it could not read.
 
         Sets ``closed=true`` — the only thing that clears an owed/
         actionable thread in derivation — and advances ``seen_msg_id`` to
         ``seen_msg_id`` (the latest matching id at ack time) if newer.
+
+        The gate's record of the close is written first. If it cannot be written (for example while another
+        process holds a lock it needs), the error goes to the caller and nothing is closed: a closed thread
+        without that record would let a message sent before the close count as an answer (#1165). If that run
+        failed after the record, the thread is still open, and running it again records the close anew.
         """
+        from agenttalk.wrapper.obligations import note_manual_close
+
+        closed_through = max(
+            (m.id for m in self.valid_messages() if (agent in (m.sender, m.recipient)
+                                                    and (m.meta or {}).get("request_id") == request_id)),
+            default="",
+        )
+        unread = note_manual_close(self, agent, request_id, closed_through=closed_through,
+                                   thread_closed=self.thread_closed(agent, request_id))
         data = self.read_threadstate(agent)
         entry = data.get(request_id)
         if not isinstance(entry, dict):
@@ -10123,22 +10262,13 @@ class Store:
             cur = entry.get("seen_msg_id")
             if not isinstance(cur, str) or seen_msg_id > cur:
                 entry["seen_msg_id"] = seen_msg_id
-        entry["closed_through"] = max(
-            (m.id for m in self.valid_messages() if (agent in (m.sender, m.recipient)
-                                                    and (m.meta or {}).get("request_id") == request_id)),
-            default="",
-        )
+        entry["closed_through"] = closed_through
         entry["closed"] = True
         entry["closed_at"] = _now_iso()
         entry["closed_reason"] = reason
         data[request_id] = entry
         self._write_threadstate(agent, data)
-        try:
-            from agenttalk.wrapper.obligations import note_manual_close
-
-            note_manual_close(self, agent, request_id, closed_through=entry["closed_through"])
-        except (OSError, ValueError, RuntimeError):
-            pass
+        return unread
 
     def thread_closed(self, agent: str, request_id: str) -> bool:
         """True iff ``agent`` has explicitly closed this thread.
@@ -10147,6 +10277,22 @@ class Store:
         value in a hand-edited threadstate can't accidentally close a
         thread."""
         entry = self.read_threadstate(agent).get(request_id)
+        return isinstance(entry, dict) and entry.get("closed") is True
+
+    def threadstate_shown_path(self, agent: str) -> str:
+        """Where ``agent``'s thread state is kept, relative to the project folder, for messages (#1165)."""
+        path = self.state_dir / f"{agent}.threadstate.json"
+        try:
+            return path.relative_to(self.root).as_posix()
+        except ValueError:  # a name that leaves the project folder: shown as it is, never raised
+            return str(path)
+
+    def thread_closed_or_unknown(self, agent: str, request_id: str) -> bool | None:
+        """``thread_closed``, but None when ``agent``'s thread state cannot be read whole right now (#1165)."""
+        data = self._threadstate_or_none(agent)
+        if data is None:
+            return None
+        entry = data.get(request_id)
         return isinstance(entry, dict) and entry.get("closed") is True
 
 

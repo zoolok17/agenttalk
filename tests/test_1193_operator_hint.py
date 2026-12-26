@@ -31,7 +31,7 @@ def test_sync_operator_hint_text_and_json(tmp_path, capsys):
     assert "replace <answer-file>" in result["threads"][0]["hint"]
     hint = result["threads"][0]["hint"].split("   #")[0]
     args = shlex.split(hint.removeprefix("agenttalk "))
-    args[2:2] = ["--from", "lead"]
+    assert args[:2] == ["--root", str(store.root.resolve())]
     assert args[-2:] == ["--file", "<answer-file>"]
     assert cli.main(["--root", str(store.root), *args]) == 2
     capsys.readouterr()
@@ -50,10 +50,10 @@ def test_sync_hints_relay_to_asked_agent_without_contact(tmp_path, capsys, conta
     assert cli.main(["--root", str(tmp_path), "sync", "--for", "asked", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     hint = next(row["hint"] for row in result["threads"] if row["request_id"] == "esc-other")
-    args = shlex.split(hint.split("   #")[0].removeprefix("agenttalk "))
+    args = shlex.split(hint.split("   #")[0].removeprefix("agenttalk "))[2:]  # after --root <folder>
     assert args[:2] == ["relay", "operator-answer"]
     assert args[args.index("--to-id") + 1] == question.id
-    args[2:2] = ["--from", "asked"]
+    assert args[args.index("--from") + 1] == "asked"
     answer = tmp_path / "answer.txt"
     answer.write_text("yes", encoding="utf-8")
     args[-1] = str(answer)
@@ -136,7 +136,7 @@ def test_wrapper_notice_printed_answer_command_works(tmp_path, capsys, notice, s
         )
     args = shlex.split(command)
     if "--from" not in args:
-        index = 2 if args[0] == "relay" else 1
+        index = 2 if args[0] == "relay" else 1  # a sync hint already names its sender
         args[index:index] = ["--from", "lead"]
     if "-m" not in args and "--file" not in args:
         args += ["-m", "seen"]
@@ -218,7 +218,7 @@ def _sync_hint_args(tmp_path, capsys, pick):
 
 def _sync_text_args(tmp_path, capsys):
     assert cli.main(["--root", str(tmp_path), "sync", "--for", "liaison"]) == 0
-    line = next(line for line in capsys.readouterr().out.splitlines() if "agenttalk relay operator-answer" in line)
+    line = next(line for line in capsys.readouterr().out.splitlines() if "relay operator-answer --to-request" in line)
     return shlex.split(line.split("agenttalk ", 1)[1].split("   #")[0])
 
 
@@ -302,10 +302,10 @@ def test_relay_command_places_are_all_listed():
         for line in path.read_text(encoding="utf-8").splitlines()
         if printed.search(line)
     )
-    # One sync hint with a question, one without (no open question: nothing to name), the bare-number refusal (#1319),
+    # One sync hint (with or without a question to name), the bare-number refusal (#1319),
     # one wrapped-turn command.
     # A new printer must be added to RELAY_COMMAND_PLACES above.
-    assert printers == ["cli.py", "cli.py", "cli.py", "store.py", "threads.py", "wrapper/prompt.py"]
+    assert printers == ["cli.py", "cli.py", "store.py", "threads.py", "wrapper/prompt.py"]
 
 
 @pytest.mark.parametrize("place", sorted(RELAY_COMMAND_PLACES))
@@ -315,7 +315,7 @@ def test_every_printed_relay_command_answers_the_question_it_is_about(tmp_path, 
     open_before = open_question_ids(store)
     assert "--to-id" in args and args[args.index("--to-id") + 1] == question.id
     if "--from" not in args:
-        args[2:2] = ["--from", "liaison"]
+        args[args.index("operator-answer") + 1:args.index("operator-answer") + 1] = ["--from", "liaison"]
     answer_file = tmp_path / "answer.txt"
     answer_file.write_text("yes", encoding="utf-8")
     body = "--file" if "--file" in args else "-m"
@@ -351,7 +351,10 @@ def test_bare_reply_refuses_multiple_operator_questions_without_plain_waiter(tmp
         store._write_threadstate("liaison", {"esc-many": {"closed": True, "seen_msg_id": questions[-1].id}})
     from agenttalk import threads as th
     history_messages = store.valid_messages()
-    assert not th.waiting_answers(history_messages, "liaison", "esc-many", cli._closed_rids(store, "liaison"))
+    # #1165: after "contact-asked" the move is the worker's, so the liaison has no waiting answer to hand over; the
+    # bare reply is refused all the same, because several operator questions are open
+    waiting = th.waiting_answers(history_messages, "liaison", "esc-many", cli._closed_rids(store, "liaison"))
+    assert not waiting
     group = th.group_messages_by_request_id(history_messages)["esc-many"]
     owed = [q.id for q in th._open_operator_questions(group, "liaison")]
     assert len(owed) >= 2
