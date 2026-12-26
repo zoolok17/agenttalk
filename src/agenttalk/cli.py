@@ -430,8 +430,10 @@ def _after_durable_write(written: bool, id_value: str | None = None,
     return id_value
 
 
-def _replacement_notice(rid: str | None) -> str | None:
-    if not rid:
+def _replacement_notice(kind: str, meta: dict) -> str | None:
+    """The one not-cancelled sentence that task and broadcast print once a replacement task is stored (#1036)."""
+    rid = meta.get("supersedes")
+    if kind != "task" or not rid:
         return None
     command = pc.cmd("agenttalk rescind --to-request {r}", r=rid)
     return f"Replacing a request does not cancel it. If the old work must stop, its requester should run `{command}`.\n"
@@ -11970,7 +11972,7 @@ def cmd_task(args: argparse.Namespace) -> int:
         subject=args.subject or "",
         meta=meta,
     )
-    replacement_notice = _replacement_notice(meta.get("supersedes"))
+    replacement_notice = _replacement_notice("task", meta)
     minted_id = _after_durable_write(True, minted_id, force_notice, replacement_notice)
     _print_autogen_request_id("task", minted_id, quiet=args.quiet)
     if not args.quiet:
@@ -12287,7 +12289,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
     # recast) - it is deferred through `_after_durable_write`, below, once
     # the fan-out this notice describes has actually written at least one copy.
     force_notice = check_task_dispatch(args.kind, audience=recipients)
-    replacement_notice = _replacement_notice(meta_base.get("supersedes")) if args.kind == "task" else None
+    replacement_notice = _replacement_notice(args.kind, meta_base)
     # broadcast OWNS the correlation id: request_id and broadcast_id are
     # always the SAME value, so the id we print is exactly what recipients
     # echo with `reply --to-request`. Pop any user-supplied keys (a stale

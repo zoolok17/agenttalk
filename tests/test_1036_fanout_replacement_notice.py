@@ -118,6 +118,21 @@ def test_printed_rescind_command_can_cancel_old_request(bus, capsys, monkeypatch
     assert json.loads(capsys.readouterr().out)["state"] == "superseded"
 
 
+def test_task_and_broadcast_print_one_sentence_from_one_helper(bus, capsys):
+    assert task(bus, "old-a") == 0 and task(bus, "old-b") == 0
+    capsys.readouterr()
+    assert task(bus, "new-a", "worker", "--supersedes", "old-a") == 0
+    by_task = [line for line in capsys.readouterr().err.splitlines(keepends=True) if "does not cancel" in line]
+    assert fanout(bus, "new-b", "--meta", "supersedes=old-b", "--to-role", "worker") == 0
+    by_broadcast = [line for line in capsys.readouterr().err.splitlines(keepends=True) if "does not cancel" in line]
+    assert by_task == [cli._replacement_notice("task", {"supersedes": "old-a"})]
+    assert by_broadcast == [cli._replacement_notice("task", {"supersedes": "old-b"})]
+    by_task, by_broadcast = by_task[0], by_broadcast[0]
+    assert by_task.replace("old-a", "old") == by_broadcast.replace("old-b", "old")
+    assert cli._replacement_notice("question", {"supersedes": "old"}) is None
+    assert cli._replacement_notice("task", {}) is None
+
+
 def test_replaced_fanout_reminder_for_each_member_and_requester(bus, capsys):
     assert fanout(bus, "old", "--all") == 0
     copies = [m for m in bus.valid_messages() if m.meta.get("request_id") == "old"]
