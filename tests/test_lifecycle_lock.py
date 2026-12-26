@@ -1034,8 +1034,8 @@ def test_986_unavailable_parent_keeps_reason_not_exception(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("error, hint", [
     (PermissionError, "access was refused"),
-    (FileNotFoundError, "a file or folder was not found"),
-    (OSError, "the operating system reported an error"),
+    (FileNotFoundError, "not found"),
+    (OSError, "system error"),
 ])
 def test_986_operating_system_cause_keeps_a_fixed_hint(tmp_path, monkeypatch, error, hint):
     from agenttalk import lifecycle_lock as module

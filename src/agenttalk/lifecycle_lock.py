@@ -126,19 +126,13 @@ class LifecycleLockUnknown(LifecycleLockError):
 
 
 # A fixed phrase per operating-system error class keeps a hint without the error's own text (#986).
-_OS_ERROR_HINTS = (
-    (PermissionError, "access was refused"),
-    (FileNotFoundError, "a file or folder was not found"),
-    (OSError, "the operating system reported an error"),
-)
+_OS_HINTS = ((PermissionError, "access was refused"), (FileNotFoundError, "not found"), (OSError, "system error"))
 
 
 def _safe_exception_detail(exc: Exception) -> str:
     detail = str(exc)
-    if detail in _SAFE_UNKNOWN_DETAILS:
-        return detail
-    hint = next((phrase for kind, phrase in _OS_ERROR_HINTS if isinstance(exc, kind)), None)
-    return f"the lifecycle lock could not be checked ({hint})" if hint else "the lifecycle lock could not be checked"
+    hint = next((f" ({text})" for kind, text in _OS_HINTS if isinstance(exc, kind)), "")
+    return detail if detail in _SAFE_UNKNOWN_DETAILS else f"the lifecycle lock could not be checked{hint}"
 
 
 def _utc_now() -> str:
