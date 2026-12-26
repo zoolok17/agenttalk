@@ -69,15 +69,16 @@ def test_a_hold_naming_no_commit_stays_apart_from_the_commit_its_reviewer_names_
 
 
 def test_a_hold_naming_no_commit_on_a_request_that_named_one_stays_under_the_request_commit():
-    # publication copies the request's commit onto a reply; one stored without it (raw, as from an older version)
-    # still stands under the commit its request named, as before
+    # Every agenttalk version with a work board (0.94.0 on; work tags came in 0.93.0) copies the request's commit
+    # onto each reply. A HOLD file without it (raw here: written by hand or by another program) is read like that
+    # same reply and stands under the request's commit, as before #415, and as a GO answered the same way does.
     bus = Bus()
     _built(bus)
     first, second = (
         bus.task("tk-read", who, "read", kind="review-request", work_head=HEAD) for who in (REVIEWER, REVIEWER2)
     )
     hold = _answer(bus, first, None, "needs-info", "HOLD", raw=True)
-    go = _answer(bus, second, None, "approved", "GO")
+    go = _answer(bus, second, None, "approved", "GO", raw=True)
     item = card(bus)
     assert _filed(item) == {HEAD: [(REVIEWER, "HOLD", hold.id), (REVIEWER2, "GO", go.id)]}
     assert item["candidate"] == HEAD and item["workflow_column"] != "ready"
