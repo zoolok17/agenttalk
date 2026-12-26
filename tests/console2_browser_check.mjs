@@ -65,6 +65,11 @@ export function withNoAnswerLimit(promise, ms, what, { setT = setTimeout, clearT
   });
   return Promise.race([promise, limit]).finally(() => clearT(timer));
 }
+// #229: a browser that was killed from outside, or missed the start budget, never started: like a silent one.
+export function noStartReason(e, budgetSpent) {
+  if (e instanceof FatalExitError) return e.exitInfo.signal === 'SIGKILL' ? 'the browser was killed before it was ready' : undefined;
+  return budgetSpent ? `the browser was not ready within ${STARTUP_BUDGET_MS / 1000} s` : undefined;
+}
 // #315: how long to wait for the page's first draw (thread and watched label) after the fixed settle sleep.
 export const FIRST_DRAW_BUDGET_MS = 60000;
 // How long a list of open pages that cannot be read yet (or is still empty) is asked for again.
@@ -426,6 +431,7 @@ const problems = [];
 const openTargets = { atStart: [], afterLoad: [] };
 let ws;
 let browserEnded = false;
+let killedBeforeReady = false;   // #229: then it has ended, though nothing asked it to
 
 function send(method, params = {}) {
   return new Promise((resolve, reject) => {
@@ -532,11 +538,17 @@ try {
     return `DevToolsActivePort: ${activePort}; stderr: ${redactedOutput(childStderr)}`;
   };
   // File discovery, version and page readiness all draw from this one budget.
+  const startDeadline = makeDeadline(STARTUP_BUDGET_MS);
   session = await withNoAnswerLimit(startDevToolsSession({
     readActivePort: makeReadActivePort(fs.promises, profile), fetchJson: makeFetchJson(fetch),
     fetchText: makeFetchText(fetch), checkExited: checkChildExited,
-    deadline: makeDeadline(STARTUP_BUDGET_MS), sleep, getDiagnostics,
-  }), STARTUP_BUDGET_MS + NO_ANSWER_LIMIT_MS, 'finding the DevTools endpoint');
+    deadline: startDeadline, sleep, getDiagnostics,
+  }), STARTUP_BUDGET_MS + NO_ANSWER_LIMIT_MS, 'finding the DevTools endpoint').catch((e) => {
+    const why = noStartReason(e, startDeadline.expired());
+    if (why) { e.noAnswer = true; process.stderr.write(`console2 browser check: no start: ${why}\n`); }
+    killedBeforeReady = childExit?.signal === 'SIGKILL';
+    throw e;
+  });
   const { page } = session;
   keepAliveTargetId = page.id;
   ws = new WebSocket(page.webSocketDebuggerUrl);
@@ -959,7 +971,7 @@ try {
     const sock = new WebSocket(`ws://127.0.0.1:${session.info.port}${session.info.browserPath}`);
     return sendBrowserClose(sock, hasExited);
   };
-  browserEnded = await stopBrowser(child, hasExited, { askToQuit });
+  browserEnded = await stopBrowser(child, hasExited, { askToQuit }) || killedBeforeReady;
   if (browserEnded) process.stdout.write(`\n${ENDED_LINE}\n`);
   else process.stderr.write('the test browser is not confirmed ended (it did not end after being asked, or it had ended before)\n');
   process.exitCode = finishCode(browserEnded);   // an error, also for the phone case, when the end is not confirmed

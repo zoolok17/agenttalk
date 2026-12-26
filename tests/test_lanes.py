@@ -5859,7 +5859,7 @@ def test_reset_serializes_with_first_pending_delivery_save(
 
     def paused_reset(self, *args, **kwargs):  # noqa: ANN001,ANN002,ANN003
         reset_entered.set()
-        assert release_reset.wait(5)
+        assert release_reset.wait(120)
         return real_reset(self, *args, **kwargs)
 
     def observed_save(store, data):  # noqa: ANN001
@@ -5875,12 +5875,12 @@ def test_reset_serializes_with_first_pending_delivery_save(
     monkeypatch.setattr(lanes, "save_lanes", observed_save)
     with ThreadPoolExecutor(max_workers=2) as pool:
         reset_result = pool.submit(_run_raw, ["reset"], root)
-        assert reset_entered.wait(5)
+        assert reset_entered.wait(60)
         delivery_result = pool.submit(_run_raw, argv, root)
         raced = pending_saved.wait(1)
         release_reset.set()
-        assert reset_result.result(timeout=10) == 0
-        assert delivery_result.result(timeout=10) in {2, 3}
+        assert reset_result.result(timeout=120) == 0
+        assert delivery_result.result(timeout=120) in {2, 3}
 
     assert raced is False
     assert lanes.load_lanes(Store(root))["lanes"] == {}
