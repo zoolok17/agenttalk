@@ -1848,7 +1848,7 @@ def _check_reply_refused(store) -> Check | None:
     target = store.operator_facing() or store.sole_lead()
     details = f"{n} unsent answer(s). The saved copies are available for review."
     data = {"count": n, "messages": unresolved}
-    if target is None or any(m.get("_agent") == target for m in unresolved):
+    if any(not store.stopped_agent_notice_recipient(m.get("_agent")) for m in unresolved):  # the sender's rule
         why = ("No liaison or sole lead is set to receive the notice." if target is None
                else f"{target} cannot notify itself. No other recipient is set.")
         return Check(

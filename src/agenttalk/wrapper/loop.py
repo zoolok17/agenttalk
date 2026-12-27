@@ -354,19 +354,23 @@ def _with_reply_draft(store, agent: str, record: dict) -> dict:
     return decorated
 
 
-def _record_unsent_reply(store, agent, record, saved, reason, kind="message"):
+def _record_unsent_reply(store, agent, record, saved, reason):
     from agenttalk import reply_refusals
 
     meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
     correlation = {k: meta[k] for k in ("request_id", "broadcast_id") if isinstance(meta.get(k), str)}
-    path = reply_refusals.record_reply_refusal(
-        store, agent=agent, original_message_id=record["id"], original_from=str(record.get("from") or ""),
-        intended_kind=kind, reason=reason, draft_path=str(saved), correlation=correlation, at=_iso_now())
+    path, kind = "", reply_transport.draft_reply_kind_for(record.get("kind"))
+    try:
+        path = reply_refusals.record_reply_refusal(
+            store, agent=agent, original_message_id=record["id"], original_from=str(record.get("from") or ""),
+            intended_kind=kind, reason=reason, draft_path=str(saved), correlation=correlation, at=_iso_now())
+    except Exception as exc:  # noqa: BLE001 - the lead is still told
+        print(f"Could not record the unsent answer. {pc.line(str(exc))}", file=sys.stderr)
     return path, correlation
 
 
 def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
-                          reason_path: Path) -> None:
+                          reason_path: Path, saved=None, unsent=False, reason="(no reason could be read)") -> None:
     """#162: record + escalate one refused reply draft. Best-effort, never raises
     (the caller's own refusal-preservation contract must not depend on this).
 
@@ -382,23 +386,24 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
         inbound_id = record.get("id")
         if not isinstance(inbound_id, str) or not inbound_id:
             return
-        target = store.operator_facing() or store.sole_lead()
-        if not target or target == agent:
-            return  # unroutable - doctor's _check_reply_refused surfaces this LOUD
         try:
             reason = reason_path.read_text(encoding="utf-8")
         except OSError:
-            reason = "(refusal reason unavailable - the sidecar itself could not be read)"
+            pass
         original_from = record.get("from")
-        refused_draft_path = draft.with_suffix(".refused.md")
+        refused_draft_path = saved or draft.with_suffix(".refused.md")
         recorded_path, correlation = _record_unsent_reply(store, agent, record, refused_draft_path, reason)
+        what, why = (("send its finished answer", " in five minutes") if unsent else
+                     ("publish its reply", " - the draft was written but the wrapper's publish step refused it"))
         body = (
-            f"[reply-refusal] agent {agent} could not publish its reply to message "
-            f"{pc.meta_text(inbound_id)} from {original_from} - the draft was written but the "
-            f"wrapper's publish step refused it. Reason: {pc.line(reason)}  "
+            f"[reply-refusal] agent {agent} could not {what} to message "
+            f"{pc.meta_text(inbound_id)} from {original_from}{why}. Reason: {pc.line(reason)}  "
             f"Draft: {pc.line(str(refused_draft_path))}  "
             "Inspect: " + pc.cmd("agenttalk reply-refusal show --agent {a} --id {i}", a=agent, i=inbound_id)
         )
+        print(pc.line(body), file=sys.stderr)
+        if not (target := store.stopped_agent_notice_recipient(agent)):
+            return  # nobody else to tell - doctor's _check_reply_refused surfaces this LOUD
         meta = {
             "needs_operator": "true",
             "reply_refusal": "true",
@@ -414,8 +419,8 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
         store.send(sender=agent, recipient=target, kind="question",
                    subject="reply-refusal notice", body=body, meta=meta, _single_wait=True)
         record["warned"] = target  # only once it is delivered
-    except Exception:  # noqa: BLE001 - a notification must never crash the loop
-        return
+    except Exception as exc:  # noqa: BLE001 - a notification must never crash the loop
+        print(f"Could not notify the lead: {pc.line(str(exc))}", file=sys.stderr)
 
 
 def _notify_stray_reply_draft(store, *, agent: str, draft: Path,
@@ -546,7 +551,8 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
         def settled():
             if not reply_transport.landed_reply_exists(store, agent=agent, record=record):
                 return False
-            if record.get("kind") == "task":
+            if record.get("kind") == "task" and not any(m.meta.get("operation_nonce") == nonce  # sent by this draft
+                    for m in store.messages_for(record.get("from"), since_id=record.get("id"))):
                 # #wrapper-reply-channels increment A: a task-response draft
                 # racing an already-landed CLI reply on the same thread must
                 # not double-post — but silently deleting it (like the
@@ -609,20 +615,11 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
             if not isinstance(published, OSError) or ((expired := clock() >= deadline) and settled()):
                 break
             if expired:
-                saved = reply_transport.keep_earlier_draft(draft) or draft
-                body = pc.line(f"{agent} could not send the finished answer in five minutes. {published}. See {saved}")
-                print(body, file=sys.stderr)
-                try:
-                    kind = reply_transport.draft_reply_kind_for(record.get("kind"))
-                    _record_unsent_reply(store, agent, record, saved, str(published), kind)
-                except Exception as exc:
-                    print(f"Could not record the unsent answer. {pc.line(str(exc))}", file=sys.stderr)
-                try:
-                    if target := store.stopped_agent_notice_recipient(agent):
-                        store.send(sender=agent, recipient=target, kind="note", body=body, _single_wait=True)
-                        record["warned"] = target
-                except Exception as exc:
-                    print(f"Could not notify the lead: {pc.line(str(exc))}", file=sys.stderr)
+                reason = f"{type(published).__name__}: {published}"
+                reply_transport.write_refused_reason(draft, reason)
+                _notify_reply_refusal(store, agent=agent, record=record, draft=draft, reason=reason, unsent=True,
+                                      reason_path=reply_transport.refused_reason_path(draft),
+                                      saved=reply_transport.keep_earlier_draft(draft) or draft)
                 return "reply_unsent"
         if published is None and draft.exists():
             # The child wrote an answer the wrapper refused (oversize, bad
@@ -630,7 +627,7 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
             # a trace the answer would vanish exactly like the dead-letter
             # dotfiles #201 exists to fix. Preserve the bytes observably.
             reason_path = reply_transport.refused_reason_path(draft)
-            reply_transport.preserve_refused_draft(draft)
+            saved = reply_transport.preserve_refused_draft(draft) or draft
             # #162: beyond preserving the bytes, make the refusal ACTIONABLE -
             # a queryable sink record plus a real notice to the lead, since a
             # silent-but-preserved file still requires the lead to "detect it
@@ -638,7 +635,7 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
             # failure change this function's own never-raise contract - the
             # whole block is already inside this function's outer try/except.
             _notify_reply_refusal(store, agent=agent, record=record, draft=draft,
-                                   reason_path=reason_path)
+                                  reason_path=reason_path, saved=saved)
             return "reply_refused"
         if published is not None:
             # cold-review FIX 6: a real reply just landed for this head, so any

@@ -692,7 +692,7 @@ def _reason_path_for(s, agent, inbound_id) -> Path:
         ".refused.reason.txt")
 
 
-def test_timeout_names_the_problem_in_the_log_without_a_refusal(tmp_path, monkeypatch, capsys) -> None:
+def test_refusal_reason_sidecar_for_operational_exception(tmp_path, monkeypatch, capsys) -> None:
     s = _store(tmp_path)
     q = s.send(sender="alpha", recipient="beta", kind="question", body="q?")
 
@@ -706,7 +706,9 @@ def test_timeout_names_the_problem_in_the_log_without_a_refusal(tmp_path, monkey
         return True
 
     _wait_out_busy_file(s, drive)
-    assert not _reason_path_for(s, "beta", q.id).exists()
+    text = _reason_path_for(s, "beta", q.id).read_text(encoding="utf-8")
+    assert "TimeoutError" in text
+    assert "lock timed out" in text
     assert "lock timed out" in capsys.readouterr().err
 
 
@@ -832,6 +834,7 @@ def test_lock_timeout_during_publish_leaves_no_partial_message(tmp_path, monkeyp
     assert list(s.messages_dir.glob("*.json")) == [
         p for p in s.messages_dir.glob("*.json") if p.stem == q.id
     ]
+    assert "TimeoutError" in _reason_path_for(s, "beta", q.id).read_text(encoding="utf-8")
     assert "operation-publication.lock" in capsys.readouterr().err
 
 
