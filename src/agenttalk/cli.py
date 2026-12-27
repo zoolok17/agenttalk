@@ -6269,8 +6269,8 @@ def _lane_checkout_outside_store(store, *folders: str) -> str | None:
 def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
     """What inside a checkout would make removing it delete something that is not the checkout's own, as
     `(kind, path)`, or None. Two kinds, found in one walk (links are not descended into; only the checkout root's own
-    `.git` entry is skipped, by its exact place: any other folder named `.git`, such as a nested repository's, is
-    walked like every other folder, because it can hold anything, a store included, and the removal deletes it):
+    `.git` FILE is skipped, by its exact place; anything else there raises OSError. Any other folder named `.git`, as
+    a nested repository has, is walked like every folder: it can hold a store, and the removal deletes it):
 
     - "store": an `.agenttalk` folder (any letter case) at the checkout's root or anywhere below it. A store made inside
       a lane checkout (agenttalk was initialised there, by hand or by a hook) is store data, which Git ignores, so the
@@ -6290,6 +6290,8 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
         with os.scandir(current) as entries:
             for entry in entries:
                 if current == folder and os.path.normcase(entry.name) == os.path.normcase(".git"):
+                    if not entry.is_file(follow_symlinks=False):  # a folder or a link there can hide anything
+                        raise OSError(f"{entry.path} is not an ordinary file, so it was not looked into")
                     continue  # the checkout's own Git metadata only (a file in a linked checkout), see the docstring
                 info = entry.stat(follow_symlinks=False)
                 attributes = getattr(info, "st_file_attributes", 0)

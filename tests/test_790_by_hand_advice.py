@@ -22,7 +22,8 @@ from test_lanes import _assign_worktree, _branch, _commit, _repo, _run_raw
 
 # A command or a sentence that has a person remove the lane folder. "Remove the store folder yourself" is not one.
 ADVICE = re.compile(r"worktree remove|worktree prune|remove it yourself|remove that worktree", re.IGNORECASE)
-STATES = ("unsaved", "unsaved+store", "unsaved+link-out", "link-in-place", "unlookable", "status", "status+store")
+STATES = ("unsaved", "unsaved+store", "unsaved+link-out", "link-in-place", "unlookable", "status", "status+store",
+          "git-folder", "git-folder+store", "git-link", "git-junction", "git-unreadable")  # what `.git` is (#790)
 NOTHING_DANGEROUS = ("unsaved", "status")
 # The rows that keep giving today's advice for a folder with nothing dangerous in it, and for which of the two.
 ADVISED = {
@@ -61,9 +62,11 @@ def _put(folder: Path, state: str, tmp_path: Path, monkeypatch) -> None:
         os.rename(folder, moved)
         _link(folder, moved)
         return
-    if state.startswith("unsaved"):
+    if state.startswith("git-"):
+        _replace_git(folder, state, tmp_path, monkeypatch)
+    if state.startswith(("unsaved", "git-")):
         (folder / "unsaved.txt").write_text("work\n", encoding="utf-8")
-    if state.endswith("+store"):
+    if state.endswith("+store") and not state.startswith("git-"):  # the `.git` store column has its store in `.git`
         (folder / "nested" / ".agenttalk").mkdir(parents=True)
     if state.endswith("link-out"):
         _link(folder / "out", tmp_path / "outside")
@@ -80,6 +83,54 @@ def _put(folder: Path, state: str, tmp_path: Path, monkeypatch) -> None:
             return real(path)
 
         monkeypatch.setattr(os, "scandir", scandir)
+
+
+def _replace_git(folder: Path, state: str, tmp_path: Path, monkeypatch) -> None:
+    """Make `.git` something other than the ordinary file that a linked checkout has (or one nobody can look at)."""
+    dot_git = folder / ".git"
+    if state == "git-unreadable":
+        real = os.scandir
+        closed = os.path.normcase(os.path.realpath(folder))
+
+        class Closed:
+            def __init__(self, entry):
+                self.name, self.path = entry.name, entry.path
+
+            def is_file(self, **kwargs):
+                raise PermissionError(13, "access is denied", self.path)
+
+            stat = is_dir = is_symlink = is_file
+
+        class Listing(list):  # read like the real one: iterated, and used in a `with`
+            def __enter__(self):
+                return iter(self)
+
+            def __exit__(self, *error):
+                return None
+
+        def scandir(path="."):
+            if not isinstance(path, (str, os.PathLike)) or os.path.normcase(os.path.realpath(path)) != closed:
+                return real(path)
+            with real(path) as entries:
+                return Listing(Closed(e) if e.name == ".git" else e for e in entries)
+
+        monkeypatch.setattr(os, "scandir", scandir)
+        return
+    dot_git.unlink()
+    if state.startswith("git-folder"):
+        dot_git.mkdir()
+        if state.endswith("+store"):
+            (dot_git / ".agenttalk").mkdir()
+    elif state == "git-junction":
+        if os.name != "nt":
+            pytest.skip("a junction is a Windows thing")
+        _link(dot_git, tmp_path / "other-git")
+    else:
+        (tmp_path / "other-git").mkdir()
+        try:
+            os.symlink(tmp_path / "other-git", dot_git, target_is_directory=True)
+        except OSError:
+            pytest.skip("this account may not make symbolic links")
 
 
 def _lane(root: Path, base: str) -> Path:
