@@ -10,6 +10,7 @@ summary, same convention as dead-letter's own resolved-awareness).
 """
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import shutil
@@ -18,6 +19,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_1227_busy_files import held
 
 from agenttalk import cli, doctor, health as hm, reply_refusals
 from agenttalk.store import Store
@@ -316,3 +318,63 @@ def test_the_printed_commands_for_a_withdrawn_task_publish_nothing(tmp_path, cap
 
     assert sent.returncode != 0 and "nothing was published" in sent.stderr
     assert store.messages_for("lead") == []
+
+
+HIDDEN = ("A file that another program holds can hide an answer from this list. "
+          "If delivery was not confirmed, ask {who} before you send.")
+UNNUMBERED = ("This message has no request number, so no list shows it. "
+              "Ask {who} whether message {mid} still needs an answer.")
+WANTED = "Send this text only when the request has no answer yet and still wants one."
+
+
+def _show_changed_record(tmp_path, capsys, kind, **change):
+    """What `show` prints after the saved record was changed; a value of ... removes the field."""
+    store = Store(tmp_path)
+    store.init(["lead", "worker"])
+    store.set_role("lead", "lead")
+    msg = store.send(sender="lead", recipient="worker", kind=kind, body="work", meta={"request_id": "trial"})
+    path = reply_refusals.record_reply_refusal(
+        store, agent="worker", original_message_id=msg.id, original_from="lead", intended_kind="message",
+        reason="r", draft_path=str(tmp_path / "a.md"), correlation={"request_id": "trial"}, at="2099-01-01T00:00:00Z")
+    record = {**json.loads(path.read_text(encoding="utf-8")), **change}
+    path.write_text(json.dumps({k: v for k, v in record.items() if v is not ...}), encoding="utf-8")
+    assert _run(tmp_path, "reply-refusal", "show", "--agent", "worker", "--id", msg.id) == 0
+    return msg, capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.parametrize("correlation", [{}, "trial", ["trial"], ..., {"request_id": ""}, {"request_id": 7}],
+                         ids=["none", "string", "list", "missing", "empty", "number"])
+def test_without_a_request_number_the_sender_is_named_instead_of_a_list(tmp_path, capsys, correlation):
+    msg, lines = _show_changed_record(tmp_path, capsys, "question", correlation=correlation)
+    at = lines.index(UNNUMBERED.format(who="lead", mid=msg.id))
+    assert lines[at + 1] == WANTED and lines[at + 2].startswith("agenttalk reply --from worker ")
+    assert not [ln for ln in lines if ln.startswith(("First look", "A file that"))]
+
+
+@pytest.mark.parametrize("sender", ["", ...], ids=["empty", "missing"])
+@pytest.mark.parametrize("correlation", [{}, {"request_id": "trial"}], ids=["unnumbered", "numbered"])
+def test_a_missing_sender_is_called_the_sender(tmp_path, capsys, sender, correlation):
+    msg, lines = _show_changed_record(tmp_path, capsys, "question", original_from=sender, correlation=correlation)
+    expected = HIDDEN.format(who="the sender") if correlation else UNNUMBERED.format(who="the sender", mid=msg.id)
+    assert expected in lines
+
+
+def test_a_held_answer_leaves_the_task_listed_as_owed_and_the_text_says_so(tmp_path, capsys):
+    store = Store(tmp_path)
+    store.init(["lead", "worker"])
+    store.set_role("lead", "lead")
+    msg = store.send(sender="lead", recipient="worker", kind="task", body="work", meta={"request_id": "trial"})
+    stored = store.send(sender="worker", recipient="lead", kind="task-response", body="finished",
+                        meta={"in_reply_to": msg.id, "request_id": "trial", "status": "done"})
+    reply_refusals.record_reply_refusal(
+        store, agent="worker", original_message_id=msg.id, original_from="lead", intended_kind="task-response",
+        reason="r", draft_path=str(tmp_path / "a.md"), correlation={"request_id": "trial"}, at="2099-01-01T00:00:00Z")
+    path, = store.messages_dir.glob(f"*{stored.id}*")
+    with held(store, path):
+        assert _run(tmp_path, "reply-refusal", "show", "--agent", "worker", "--id", msg.id) == 0
+        shown = capsys.readouterr().out.splitlines()
+        assert _run(tmp_path, "threads", "--for", "worker", "--all") == 0
+        listed = capsys.readouterr().out
+    assert "[OWED-INBOUND ] trial" in listed
+    at = shown.index("First look at request trial: agenttalk threads --for worker --all")
+    assert shown[at + 1:at + 3] == [WANTED, HIDDEN.format(who="lead")]
