@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import errno
-import hashlib
 import json
 import os
 import sys
@@ -53,8 +52,7 @@ def hold(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
 def _run(root: Path, *argv: str) -> int:
     if argv[:1] == ("reset",):  # #1215: these resets go on after the list of open work, with its mark
         lines, ids, _ = cli._reset_open_work(Store(root))  # the mark covers the lines and the open messages' ids
-        work = "\n".join(lines + ids)
-        argv = (*argv, "--seen-list", hashlib.sha256(work.encode()).hexdigest()[:8])
+        argv = (*argv, "--seen-list", cli._reset_mark(lines, ids))
     try:
         return cli.main(["--root", str(root), *argv])
     except SystemExit as exc:
@@ -181,7 +179,7 @@ def test_a_wrapper_start_finishes_a_stopped_reset(tmp_path: Path, capsys: pytest
     old = store.load_config()["session_id"]
     assert _reset_and_die_at(store, 1, True) and _asides(store) == [f"messages.reset-keep.{old}"]
     advice = _checks(tmp_path, "reset")[0].fix
-    assert advice.startswith("Start an agent") and "also ends the session that runs now" in advice
+    assert advice.startswith("Start an agent") and "before the next `agenttalk reset`" in advice
     with pytest.raises(ValueError, match="cut short.*start an agent: that finishes it"):   # nothing gets in meanwhile
         store.send(sender="alpha", recipient="beta", kind="message", body="between")
 
@@ -355,7 +353,7 @@ def test_a_reset_that_cannot_clear_away_everything_says_partly(
     old = store.load_config()["session_id"]
     _refuse_renames(monkeypatch, lambda source, target: source.name.startswith("messages.reset-"))
 
-    assert _run(tmp_path, "reset", *mode) == 0
+    assert _run(tmp_path, "reset", *mode) == 1  # #1381: done, but not all of it archived
 
     said = capsys.readouterr()
     assert "only partly archived" in said.out and "nothing was deleted" in said.out and _asides(store)[0] in said.out

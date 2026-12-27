@@ -15817,12 +15817,27 @@ def _reset_open_work(store: Store) -> tuple[list[str], list[str], list | None]:
         lines.append(f"{gone[1]} agent(s) no longer on the team also have open work: {len(gone[0])} request(s), "
                      f"{gone[2]} unread message(s), {gone[3]} unsent reply draft(s), {gone[4]} saved conversation "
                      "state(s)")
-    if aside := ", ".join(pc.line(p.name) for p, *_ in store._reset_asides()):  # cut short: power, window, held file
-        lines.append(f"a reset was interrupted ({aside} lie aside): starting an agent finishes it; so does this reset")
+    asides, current = store._reset_asides(), store.load_config().get("session_id")
+    if aside := ", ".join(pc.line(p.name) for p, *_ in asides):  # cut short: power, window, held file
+        now = any(of == current for *_, of in asides)  # #1381: going on finishes it and then resets once more
+        advice = (
+            "start an agent before you go on, it finishes that reset alone; going on now finishes it and resets once "
+            "more, and a new message under one of its request numbers can then be refused"
+            if now
+            else "starting an agent finishes it; so does this reset"
+        )
+        lines.append(f"a reset was interrupted ({aside} lie aside): {advice}")
     with contextlib.suppress(lane_mod.LaneError):  # a damaged lanes.json is refused later, under the lane lock
         lane_lines, lane_records = _reset_lanes(lane_mod.load_lanes(store))
         lines, ids = lines + lane_lines, ids + lane_records
     return sorted(set(lines), key=lines.index), sorted(set(ids) | {_reset_sum(f[0]) for f in failures}), msgs
+
+
+def _reset_mark(lines: list[str], ids: list[str]) -> str:
+    """#1215: the mark of the list shown. #1381: then four characters for its lines alone, so that a list that changed
+    while its lines look the same can say that what changed lies behind them."""
+    whole, alone = ("\n".join(part).encode() for part in (lines + ids, lines))
+    return hashlib.sha256(whole).hexdigest()[:8] + hashlib.sha256(alone).hexdigest()[:4]
 
 
 def _reset_sum(path: Path) -> str:
@@ -15876,10 +15891,17 @@ def cmd_reset(args: argparse.Namespace) -> int:
     store = _get_store(args)
     names = store._reset_names()  # before the list: under the lock the reset looks at what is new since
     open_work, ids, msgs = _reset_open_work(store)
-    if open_work and args.seen_list != (mark := hashlib.sha256("\n".join(open_work + ids).encode()).hexdigest()[:8]):
+    if open_work and args.seen_list != (mark := _reset_mark(open_work, ids)):
         ready = re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", root := str(store.root)) and not root.startswith("-")
+        changed = "the list has changed since; " if args.seen_list else ""
+        if args.seen_list and args.seen_list[8:] == mark[8:]:  # #1381: the same lines; what changed lies behind them
+            changed = (
+                "the list has changed since, but its lines look the same: a file behind them is new or has "
+                "other content, for example a second message under a listed request number, or an unsent "
+                "reply draft or saved conversation state written again; "
+            )
         sys.stderr.write(
-            f"agenttalk reset: {'the list has changed since; ' if args.seen_list else ''}nothing was moved. "
+            f"agenttalk reset: {changed}nothing was moved. "
             "This open work would drop out of every list:\n"
             + "".join(f"  - {line}\n" for line in open_work)
             + "Finish it first, or send it again after the reset under a new request id. To reset anyway, run:\n  "
@@ -15929,7 +15951,7 @@ def cmd_reset(args: argparse.Namespace) -> int:
         print(f"not on the list you confirmed, kept in {archive_path}: {', '.join(map(pc.line, late))}")
     print(f"new session_id: {cfg['session_id']}")
     print(f"roster:         {', '.join(cfg.get('agents', []))}")
-    return 0
+    return 1 if left else 0  # #1381: done, but not all of it archived: a script must notice
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -23503,7 +23525,7 @@ def build_parser() -> argparse.ArgumentParser:
                    "messages drop out of every list; reset lists them first and stops (--seen-list).")
     prst = sub.add_parser(
         "reset",
-        description=reset_about + " Stop the agents first: while reset holds publication, "
+        description="Stop the agents first. " + reset_about + " While reset holds publication, "
                     "a send waiting there fails after 10 seconds. "
                     "Before that, a send may wait for retirement for up to 60 seconds while other turns finish, "
                     "or stop after two quiet 10-second waits; a send already holding a store lock keeps one wait.",

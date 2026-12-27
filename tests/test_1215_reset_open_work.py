@@ -20,7 +20,7 @@ from agenttalk import checkpoint, cli, reply_transport
 from agenttalk import lanes as lane_mod
 from agenttalk.store import Store
 
-GO_ON = re.compile(r"agenttalk --root \S+ reset(?P<archive> --archive)? --seen-list (?P<mark>[0-9a-f]{8})")
+GO_ON = re.compile(r"agenttalk --root \S+ reset(?P<archive> --archive)? --seen-list (?P<mark>[0-9a-f]{12})")
 
 
 def _team(root: Path) -> Store:
@@ -312,7 +312,7 @@ def test_after_a_reset_that_stopped_half_way_the_list_says_so_and_what_to_do(tmp
     assert aside and all(name.startswith(("messages.", "state.", "sessions.")) for name in aside), aside
     rc, out, err = _run(capsys, store, "reset", *archive)
     assert rc == 2, (out, err)
-    assert "a reset was interrupted" in err and aside[0] in err and "starting an agent finishes it" in err, err
+    assert "a reset was interrupted" in err and aside[0] in err and "start an agent before you go on" in err, err
     assert sorted(p.name for p in store.dir.glob("*.reset-*")) == aside  # nothing moved
     rc, out, err = _run(capsys, store, *_go_on(err)[0])
     assert rc == 0 and not list(store.dir.glob("*.reset-*")), (out, err)

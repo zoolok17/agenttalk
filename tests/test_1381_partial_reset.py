@@ -1,0 +1,137 @@
+"""#1381: what agenttalk says and returns after a reset that was only partly done.
+
+A reset that is refused puts the folders it set aside back. When one of them cannot be put back (another program holds
+it), it lies aside. Going on with a new reset then finishes that reset and starts one more: the open requests are
+listed under two old sessions, and a new question under one of their numbers is refused. Starting an agent first
+finishes the stopped reset alone, so the list now says to do that before going on (the maintainers' second way).
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from agenttalk import cli
+from agenttalk import store as store_mod
+from agenttalk.store import Store
+
+GO_ON = re.compile(r"agenttalk --root \S+ reset(?: --archive)? --seen-list (?P<mark>[0-9a-f]+)")
+
+
+def _team(root: Path) -> Store:
+    store = Store(root)
+    store.init(["lead", "alpha", "beta"])
+    store.set_role("lead", "lead")
+    return store
+
+
+def _run(capsys, store: Store, *argv: str) -> tuple[int, str, str]:
+    capsys.readouterr()
+    try:
+        rc = cli.main(["--root", str(store.root), *argv])
+    except SystemExit as exc:
+        rc = 0 if exc.code is None else exc.code
+    out = capsys.readouterr()
+    return int(rc or 0), out.out, out.err
+
+
+def _mark(err: str) -> str:
+    found = GO_ON.search(err)
+    assert found, err
+    return found["mark"]
+
+
+def _read_all(store: Store) -> None:
+    for agent in store.load_config()["agents"]:
+        if mine := store.messages_for(agent):
+            store.advance_cursor(agent, mine[-1].id)
+
+
+def _ask(store: Store, body: str = "?"):
+    return store.send(sender="lead", recipient="alpha", kind="question", body=body, meta={"request_id": "r-1"})
+
+
+def _refuse(monkeypatch, refused) -> None:
+    real = store_mod.os.rename
+
+    def rename(source, target, *args, **kwargs):
+        if refused(Path(source), Path(target)):
+            raise PermissionError(13, "refused [by the test]", str(source))
+        return real(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(store_mod.os, "rename", rename)
+
+
+def test_main_after_a_reset_left_state_aside_the_list_says_to_start_an_agent_first(tmp_path, capsys, monkeypatch):
+    """The issue: checkpoints/ cannot be moved, so the reset is refused, and state/ cannot be put back. The messages are
+    back. The next reset names the folder that lies aside and says to start an agent before going on; done so, a new
+    question under the same number goes through."""
+    store = _team(tmp_path)
+    _ask(store)
+    (store.dir / "checkpoints").mkdir()
+    session = store.load_config()["session_id"]
+    mark = _mark(_run(capsys, store, "reset")[2])
+    with monkeypatch.context() as patch:
+        _refuse(patch, lambda source, target: source.name == "checkpoints" or target.name == "state")
+        rc, _, err = _run(capsys, store, "reset", "--seen-list", mark)
+    assert rc == 2 and "could not be put back" in err, err
+    aside = f"state.reset-drop.{session}"
+    assert sorted(p.name for p in store.dir.glob("*.reset-*")) == [aside] and store.messages_dir.is_dir()
+    rc, _, err = _run(capsys, store, "reset")
+    text = " ".join(err.split())
+    assert rc == 2 and aside in text, text
+    assert "start an agent before you go on" in text and "refused" in text, text
+    store.finish_stopped_reset()  # what an agent does when it starts
+    assert not list(store.dir.glob("*.reset-*")) and store.load_config()["session_id"] != session
+    rc, out, err = _run(capsys, store, "reset")  # nothing open any more: it goes through
+    assert rc == 0, (out, err)
+    _ask(store, "again")  # accepted: no PreparedMessageRefused
+
+
+@pytest.mark.parametrize("mode", [[], ["--archive"]], ids=["plain", "archive"])
+def test_exit_a_folder_that_cannot_go_into_the_archive_gives_exit_code_1(tmp_path, capsys, monkeypatch, mode):
+    """codex-rev on 10c19ccf: the reset is done, but a folder set aside could not be moved into the archive. It said
+    so, and ended with 0 ("everything went well"); a script would not notice. Now it ends with 1."""
+    store = _team(tmp_path)
+    store.send(sender="lead", recipient="alpha", kind="message", body="hello")
+    _read_all(store)  # nothing open: the reset goes straight on
+    _refuse(monkeypatch, lambda source, target: source.name.startswith("messages.reset-"))
+    rc, out, err = _run(capsys, store, "reset", *mode)
+    assert rc == 1, (out, err)
+    assert "only partly archived" in out and "nothing was deleted" in out, out
+
+
+def test_help_the_reset_help_begins_with_stop_the_agents_first(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["reset", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    about = text[text.index("Stop the agents first") :]
+    assert text.index("Stop the agents first") < text.index("Start a fresh session"), text
+    assert about.index("Start a fresh session") < about.index("10 seconds"), text
+
+
+def test_same_lines_a_second_question_under_the_same_number_is_named(tmp_path, capsys):
+    """Our trial: a second question under the same number leaves every line as it was. The reset rightly stops again,
+    and now says that the lines are the same and what changed behind them."""
+    store = _team(tmp_path)
+    _ask(store)
+    _read_all(store)
+    rc, _, err = _run(capsys, store, "reset")
+    lines, mark = err.split("To reset anyway")[0], _mark(err)
+    _ask(store, "a second question")
+    _read_all(store)
+    rc, _, err = _run(capsys, store, "reset", "--seen-list", mark)
+    assert rc == 2 and err.split("To reset anyway")[0].split("\n")[1:] == lines.split("\n")[1:], err
+    text = " ".join(err.split())
+    assert "its lines look the same" in text and "a second message under a listed request number" in text, text
+
+
+def test_same_lines_a_list_that_really_changed_does_not_say_its_lines_look_the_same(tmp_path, capsys):
+    store = _team(tmp_path)
+    _ask(store)
+    mark = _mark(_run(capsys, store, "reset")[2])
+    store.send(sender="lead", recipient="beta", kind="question", body="?", meta={"request_id": "r-2"})
+    rc, _, err = _run(capsys, store, "reset", "--seen-list", mark)
+    assert rc == 2 and "the list has changed since" in err and "look the same" not in err, err

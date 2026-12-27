@@ -395,7 +395,8 @@ class ResetRefused(OSError):
         aside = ", ".join(pc.line(str(p)) for p in self.left)
         return (f"refused. {used} These folders could not be put back and still lie aside: {aside}. Nothing was "
                 f"deleted. {remedy}, then start an agent: it finishes the reset and keeps the old session "
-                "under archived/. `agenttalk reset` finishes it too, but also ends the session that runs then.")
+                "under archived/. Do that before the next `agenttalk reset`: a reset finishes it too, then resets once "
+                "more, and a new message under one of its request numbers can then be refused (#1381).")
 
 
 def _held_file(folder: Path) -> Path:
