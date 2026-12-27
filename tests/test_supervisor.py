@@ -5252,8 +5252,11 @@ def _stop_live_supervisor(proc: subprocess.Popen, job: git_job.GitJob | None = N
                 proc.kill()
             proc.wait(timeout=10)
             left = job.count_after_stop(git_job.Deadline())
-        finally:
-            closed = job.close() or job.close()  # one more try: close keeps the handle when it fails
+        except BaseException as exc:
+            if not (job.close() or job.close()) and isinstance(exc, Exception):  # keep this error, say what stays open
+                raise AssertionError(f"the live supervisor's job could not be closed either, after {exc!r}") from exc
+            raise
+        closed = job.close() or job.close()  # one more try: close keeps the handle when it fails
         assert left == 0 and closed, f"the live supervisor's job after its stop: running {left}, closed {closed}"
         return
     if proc.poll() is not None:
