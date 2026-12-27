@@ -2,7 +2,7 @@
 
 import os
 import stat
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -90,13 +90,15 @@ def test_abandon_names_the_folder_and_keeps_the_checkout_and_store(tmp_path, mon
     cli.main(["--root", str(root), "lane", "abandon", "--id", "lwt"])
 
     shown = capsys.readouterr()
-    assert "inside of this checkout could not be read" in shown.err
+    assert "inside of this checkout could not be fully checked" in shown.err
     assert child.name in shown.err
+    assert "is a cloud folder or another special folder and was therefore not looked into" in shown.err
     assert (checkout / ".git").is_file() and sentinel.read_bytes() == b"keep"
 
 
-@pytest.mark.skipif(os.name != "nt", reason="requires Windows Cloud Files")
-def test_real_cloud_folder_below_a_plain_parent_keeps_the_checkout(tmp_path):
+@contextmanager
+def _temporary_cloud_folders(root, *folders):
+    """Register the new folder `root` as a cloud root, make `folders` inside it cloud folders, then unregister."""
     import ctypes as ct
 
     try:
@@ -114,10 +116,6 @@ def test_real_cloud_folder_below_a_plain_parent_keeps_the_checkout(tmp_path):
     class Policies(ct.Structure):
         _fields_ = [(name, ct.c_ulong) for name in ("size", "hydration", "population", "sync", "links", "management")]
 
-    root = tmp_path / "sync"
-    checkout = root / "checkout"
-    child = checkout / "project"
-    (child / ".agenttalk").mkdir(parents=True)
     registration = Registration(ct.sizeof(Registration), "Temporary checkout test", "1")
     policies = Policies(ct.sizeof(Policies), 2, 2)  # full file reads and full directory listings on demand
     # Register a fresh, fully populated root in sync. Never update an existing registration.
@@ -128,22 +126,59 @@ def test_real_cloud_folder_below_a_plain_parent_keeps_the_checkout(tmp_path):
     try:
         kernel = ct.WinDLL("kernel32", use_last_error=True)
         kernel.CreateFileW.restype = ct.c_void_p
-        # Open the existing folder for reading and writing with FILE_FLAG_BACKUP_SEMANTICS.
-        handle = ct.c_void_p(kernel.CreateFileW(str(child), 0xC0000000, 7, None, 3, 0x02000000, None))
-        if handle.value == ct.c_void_p(-1).value:
-            raise ct.WinError(ct.get_last_error())
-        try:
-            result = cloud.CfConvertToPlaceholder(handle, b"project", 7, 1, None, None)
-            assert result == 0, hex(result & 0xffffffff)
-        finally:
-            if not kernel.CloseHandle(handle):
+        for folder in folders:
+            # Open the existing folder for reading and writing with FILE_FLAG_BACKUP_SEMANTICS.
+            handle = ct.c_void_p(kernel.CreateFileW(str(folder), 0xC0000000, 7, None, 3, 0x02000000, None))
+            if handle.value == ct.c_void_p(-1).value:
                 raise ct.WinError(ct.get_last_error())
+            try:
+                name = folder.name.encode()
+                result = cloud.CfConvertToPlaceholder(handle, name, len(name), 1, None, None)
+                assert result == 0, hex(result & 0xffffffff)
+            finally:
+                if not kernel.CloseHandle(handle):
+                    raise ct.WinError(ct.get_last_error())
+        yield
+    finally:
+        result = cloud.CfUnregisterSyncRoot(str(root))
+        assert result == 0, hex(result & 0xffffffff)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows Cloud Files")
+def test_real_cloud_folder_below_a_plain_parent_keeps_the_checkout(tmp_path):
+    root = tmp_path / "sync"
+    checkout = root / "checkout"
+    child = checkout / "project"
+    (child / ".agenttalk").mkdir(parents=True)
+    with _temporary_cloud_folders(root, child):
         with os.scandir(checkout) as entries:
             info = next(entries).stat(follow_symlinks=False)
         if not info.st_file_attributes & 0x400:
             pytest.skip("Windows hides the cloud mark from this directory listing")
         with pytest.raises(OSError, match="project"):
             cli._lane_checkout_hazard(str(checkout))
-    finally:
-        result = cloud.CfUnregisterSyncRoot(str(root))
-        assert result == 0, hex(result & 0xffffffff)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="requires Windows Cloud Files")
+def test_real_cloud_checkout_with_a_store_two_levels_down(tmp_path):
+    import ctypes as ct
+
+    root = tmp_path / "sync"
+    checkout = root / "checkout"
+    project = checkout / "project"
+    inner = project / "inner"
+    store = inner / ".agenttalk"
+    store.mkdir(parents=True)
+    set_mode = ct.WinDLL("ntdll").RtlSetProcessPlaceholderCompatibilityMode
+    set_mode.restype = ct.c_char
+    with _temporary_cloud_folders(root, checkout, project, inner):
+        previous = set_mode(ct.c_char(1))  # this process only: hide the cloud marks
+        try:
+            assert cli._lane_checkout_hazard(str(checkout)) == ("store", str(store))
+            set_mode(ct.c_char(2))  # show them
+            with os.scandir(checkout) as entries:
+                assert next(entries).stat(follow_symlinks=False).st_file_attributes & 0x400
+            with pytest.raises(OSError, match="project is a cloud folder"):
+                cli._lane_checkout_hazard(str(checkout))
+        finally:
+            set_mode(previous)
