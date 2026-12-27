@@ -153,10 +153,12 @@ AVAILABILITY_UNAVAILABLE = "unavailable"
 AVAILABILITY_TERMINAL = "terminal_by_design"
 AVAILABILITY_UNKNOWN = "unknown"
 HEARTBEAT_EVIDENCE_MISSING = "missing"
+HEARTBEAT_EVIDENCE_UNREADABLE = "unreadable"
 HEARTBEAT_EVIDENCE_OBSERVED = "observed"
 HEARTBEAT_EVIDENCE_FUTURE_SKEW = "future_skew"
 _HEARTBEAT_EVIDENCE_CLASSES = frozenset({
     HEARTBEAT_EVIDENCE_MISSING,
+    HEARTBEAT_EVIDENCE_UNREADABLE,
     HEARTBEAT_EVIDENCE_OBSERVED,
     HEARTBEAT_EVIDENCE_FUTURE_SKEW,
 })
@@ -1170,12 +1172,12 @@ def project_coordination_availability(
             "evidence_code": health_state,
         }
     heartbeat_evidence = rpt.get("heartbeat_evidence")
-    if heartbeat_evidence == HEARTBEAT_EVIDENCE_FUTURE_SKEW:
+    if heartbeat_evidence in (HEARTBEAT_EVIDENCE_FUTURE_SKEW, HEARTBEAT_EVIDENCE_UNREADABLE):
         return {
             "agent": name,
             "state": AVAILABILITY_UNKNOWN,
             "subtype": "heartbeat_time_untrusted",
-            "evidence_code": "heartbeat_future_skew",
+            "evidence_code": f"heartbeat_{heartbeat_evidence}",
         }
     if (
         heartbeat_evidence is not None
@@ -8642,7 +8644,7 @@ def build_report(store: Store, *, now_epoch: float,
         threshold_a = (resolve_stuck_after(sup_cfg, sup_agents.get(a) or {})
                        if sup_cfg is not None else float(threshold))
         health_timing = resolve_health_timing(sup_cfg or {}, sup_agents.get(a) or {})
-        hb = store.read_heartbeat(a)
+        hb, unreadable = store.read_heartbeat_status(a)
         hb_age = authoritative_heartbeat_age_seconds(
             hb,
             now_epoch=now_epoch,
@@ -8657,6 +8659,8 @@ def build_report(store: Store, *, now_epoch: float,
                 else HEARTBEAT_EVIDENCE_OBSERVED
             )
         )
+        if unreadable:
+            heartbeat_evidence = HEARTBEAT_EVIDENCE_UNREADABLE
         stale = hb_age is None or hb_age > threshold_a
         health = store.read_health(
             a,
@@ -9474,6 +9478,17 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
         "runtime_dead_polls": 0,
         "runtime_stall_polls": 0,
     }
+    waiting_for_heartbeat = False
+    if rpt.get("heartbeat_evidence") == HEARTBEAT_EVIDENCE_UNREADABLE and liveness.get("wrapper_state") != "dead":
+        since = _epoch(st.get("heartbeat_unreadable_since"))
+        last = st.get("heartbeat_unreadable_last")
+        if (next_wrapper_generation != prior_wrapper_generation or since is None or type(last) not in (int, float)
+                or not 0 <= since <= last <= now_epoch or now_epoch - last > budget_max_gap):
+            since = now_epoch
+        nxt["heartbeat_unreadable_since"] = since
+        nxt["heartbeat_unreadable_last"] = now_epoch
+        waiting_for_heartbeat = since == now_epoch or now_epoch - since < stuck_after
+        wait_message = f"Cannot read the sign of life of {name}. The supervisor will wait until about {_event_now(since + stuck_after)}."
     if "revoked_wrapper_runtime" in st:
         # Keep the fixed-size revocation boundary across reset, relaunch
         # reservation, and the window before the new wrapper publishes its
@@ -9833,6 +9848,8 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
                 marker.get("acknowledge_live_protected_kill_authorized") is True
                 and marker.get("acknowledge_live_protected_kill_still_authorized", True) is True
             )
+            if protected and waiting_for_heartbeat and not live_kill_ack:
+                return _result(NONE, state="HEARTBEAT_UNREADABLE", reason=wait_message + " A restart request is waiting.")
             if protected and not hb_stale and not live_kill_ack:
                 nxt["last_warn_epoch"] = now_epoch
                 return _result(REFUSE_PROTECTED, state="LIVE_PROTECTED_REFUSED",
@@ -10113,7 +10130,7 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
                             "coalescing allowance; refusing recovery"
                         ),
                     )
-                heartbeat_authorizes = hb_stale and can_confirm_stuck
+                heartbeat_authorizes = hb_stale and can_confirm_stuck and not waiting_for_heartbeat
                 watchdog_authorizes = False
                 watchdog_reason: str | None = None
                 if watchdog_live:
@@ -10196,6 +10213,8 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
     # working turn would not heartbeat, so keep the existing warn-only safety
     # behavior.
     if hb_stale or child_recovery_reason is not None:
+        if waiting_for_heartbeat and child_recovery_state in (None, "STUCK_OR_DEAD"):
+            return _result(NONE, state="HEARTBEAT_UNREADABLE", reason=wait_message)
         config_blocked_hold = (
             rpt.get("config_blocked_hold")
             if isinstance(rpt.get("config_blocked_hold"), dict) else None
@@ -11620,6 +11639,7 @@ def record_launch(state: dict, agent: str, *, cli: str, pid: int | None,
     entry["owned_process_tree_pending"] = True
     entry["provenance_diagnostics"] = {k: v for k, v in diagnostics.items() if v}
     entry["last_launch_epoch"] = now
+    entry.pop("heartbeat_unreadable_since", None)
     if grace_seconds is not None:
         entry["launch_grace_until"] = now + float(grace_seconds)
     # legacy back-compat (non-forking pid_alive path + old tests)
@@ -15154,6 +15174,8 @@ $pollNum = 0
     if (-not $Quiet) {
       if (($p.action -ne 'none') -and ('warn_only','suspect_warn','refuse_protected','snapshot_unavailable','readiness_gave_up','restart_budget_exhausted' -notcontains $p.action)) {
         Write-Host ("supervisor: {0}: {1} -> {2}: {3}" -f $name, $p.state, $p.action, $p.reason)
+      } elseif ($p.state -eq 'HEARTBEAT_UNREADABLE') {
+        if ($lastLogged[$name] -ne $p.reason) { Write-Host ("supervisor: {0}" -f $p.reason) }
       } elseif (($p.action -eq 'none') -and ($lastLogged[$name] -ne $p.state)) {
         Write-Host ("supervisor: {0}: {1} ({2})" -f $name, $p.state, $p.reason)
       }
@@ -15162,7 +15184,7 @@ $pollNum = 0
     # state (which also covers launch grace, child-unknown, and rate-limited
     # ACTIVE_OR_BUSY).
     $total++; if ($p.state -in 'HEALTHY_IDLE','HEALTHY_WORKING') { $healthy++ }
-    $lastLogged[$name] = $p.state
+    $lastLogged[$name] = if ($p.state -eq 'HEARTBEAT_UNREADABLE') { $p.reason } else { $p.state }
     switch ($p.action) {
       { $_ -in 'relaunch','stuck_recover' } {
         # Validate the exact typed admission before barrier-state writes, tree
