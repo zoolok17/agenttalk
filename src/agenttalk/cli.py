@@ -6413,7 +6413,8 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
       ignored junction is invisible to `git status`. On other systems Git removes a symbolic link without following it,
       so only the store-named link counts there.
 
-    A folder that cannot be read raises OSError: it is not known to be free of either."""
+    A folder that cannot be read raises OSError: it is not known to be free of either. So does, without being
+    listed, a folder that Windows marks as special and that is not a link (a cloud folder, for example)."""
     root_real = _strict_real(folder).rstrip(os.sep) + os.sep  # fails (OSError) when the checkout cannot be resolved
     pending = [folder]
     while pending:
@@ -6426,6 +6427,14 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
                     continue  # the checkout's own Git metadata only (a file in a linked checkout), see the docstring
                 info = entry.stat(follow_symlinks=False)
                 attributes = getattr(info, "st_file_attributes", 0)
+                # A cloud folder can hide a store. Even listing it can ask for more names or return too few.
+                # Windows can hide the reparse bit (0x400) but still report recall on data access (0x400000).
+                # 0x40000 is not checked: Windows gives that one value two names, "recall on open" (only in
+                # listings) and "has extended attributes", so the bit alone does not tell which is meant.
+                if (attributes & (0x400 | 0x400000) and stat.S_ISDIR(info.st_mode)
+                        and not _entry_names_another_place(info)):
+                    raise OSError(f"{entry.path} is a cloud folder or another special folder and was therefore "
+                                  "not looked into")
                 is_link = stat.S_ISLNK(info.st_mode) or bool(attributes & 0x400)  # 0x400: a reparse point
                 if is_link:
                     if _is_store_folder_name(entry.name):
@@ -6661,8 +6670,8 @@ def _verify_lane_worktree(
             hazard = _lane_checkout_hazard(toplevel)
         except OSError as exc:
             raise lane_mod.LaneError(
-                f"the inside of this checkout could not be read ({pc.line(str(exc))}), so it is not known that it "
-                "holds no store of its own and no link out of it; it was left alone") from exc
+                f"the inside of this checkout could not be fully checked ({pc.line(str(exc))}), so it is not known "
+                "that it holds no store of its own and no link out of it; it was left alone") from exc
         if hazard is not None:
             raise lane_mod.LaneError(_lane_checkout_hazard_text(hazard))
     stored_c = lane.get("worktree_toplevel_canonical")
