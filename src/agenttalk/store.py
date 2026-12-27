@@ -2165,10 +2165,9 @@ class Store:
         still goes out."""
         with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError, TypeError):  # e.g. no .items()
             index = json.loads(p.read_text(encoding="utf-8")) if (p := self.dir / "reset-index.json").exists() else {}
-            # every id has 27 letters, digits or dashes; "" stands for an empty list (one pass: 2 ms for 24,000 ids)
+            # each id on its own has the shape of a message id; "" stands for an empty list (12 ms for 24,000 ids)
             ids = [i for r in index.values() for v in r.values() for i in v or [""]]
-            if all(map(_SESSION_ID_RE.match, index)) and len(text := "".join(ids)) == 27 * len(ids) and re.fullmatch(
-                    r"[0-9A-Za-z-]*", text):
+            if all(map(_SESSION_ID_RE.match, index)) and all(map(_ID_RE.match, ids)):
                 return index
         raise PreparedMessageRefused(f"Cannot read {pc.line(str(p))}; nothing was sent or moved. To go on, restore it "
                                      "or move it out: then agenttalk no longer knows the archived request numbers.")

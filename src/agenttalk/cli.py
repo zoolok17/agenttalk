@@ -15704,6 +15704,8 @@ def _reset_open_work(store: Store) -> tuple[list[str], list[str], list | None]:
         lines += [f"{pc.meta_text(agent)} has {len(drafts)} unsent reply draft(s)"] if drafts else []
         if checkpoint_mod.checkpoint_path(store, agent).exists():
             lines.append(f"{pc.meta_text(agent)} has a saved conversation state")
+    if aside := ", ".join(pc.line(p.name) for p, *_ in store._reset_asides()):  # cut short: power, window, held file
+        lines.append(f"a reset was interrupted ({aside} lie aside): starting an agent finishes it; so does this reset")
     with contextlib.suppress(lane_mod.LaneError):  # a damaged lanes.json is refused later, under the lane lock
         lines += _reset_lanes(lane_mod.load_lanes(store))
     return sorted(set(lines), key=lines.index), sorted(set(ids) | {f[0].name for f in failures}), msgs

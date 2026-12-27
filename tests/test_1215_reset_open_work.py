@@ -276,3 +276,45 @@ def test_a_set_aside_task_with_a_later_done_answer_is_not_listed(tmp_path, capsy
     assert len(store.list_dead_letters()) == 2
     lines, ids, _ = cli._reset_open_work(store)
     assert lines == [] and ids == [], (lines, ids)
+
+
+@pytest.mark.parametrize("archive", [["--archive"], []], ids=["archive", "plain"])
+def test_after_a_reset_that_stopped_half_way_the_list_says_so_and_what_to_do(tmp_path, capsys, monkeypatch, archive):
+    """The maintainers' checklist, point 2: a reset cut short (a power cut, a closed window) after the folders moved and
+    before the new session. The next reset says plainly that a reset was interrupted, and what to do, and stops."""
+    store = _team(tmp_path)
+    store.send(sender="lead", recipient="alpha", kind="question", body="?", meta={"request_id": "r-open"})
+    _, _, err = _run(capsys, store, "reset", *archive)
+    argv, _ = _go_on(err)
+
+    def power_cut(self, cfg):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as cut:
+        cut.setattr(Store, "_reset_new_session", power_cut)
+        _run(capsys, store, *argv)
+    aside = sorted(p.name for p in store.dir.glob("*.reset-*"))
+    assert aside and all(name.startswith(("messages.", "state.", "sessions.")) for name in aside), aside
+    rc, out, err = _run(capsys, store, "reset", *archive)
+    assert rc == 2, (out, err)
+    assert "a reset was interrupted" in err and aside[0] in err and "starting an agent finishes it" in err, err
+    assert sorted(p.name for p in store.dir.glob("*.reset-*")) == aside  # nothing moved
+    rc, out, err = _run(capsys, store, *_go_on(err)[0])
+    assert rc == 0 and not list(store.dir.glob("*.reset-*")), (out, err)
+
+
+def test_one_number_with_two_different_texts_shows_both_open_messages(tmp_path):
+    """The maintainers' checklist, point 3: one number sent twice with different texts. The list names the number once
+    per agent, counts both messages as unread, and the mark covers both, also after they were read."""
+    store = _team(tmp_path)
+    first = store.send(sender="lead", recipient="alpha", kind="question", body="first text", meta={"request_id": "r-2"})
+    second = store.send(
+        sender="lead", recipient="alpha", kind="question", body="other text", meta={"request_id": "r-2"}
+    )
+    lines, ids, _ = cli._reset_open_work(store)
+    assert lines.count("request r-2: alpha owes the answer") == 1 and "alpha has 2 unread message(s)" in lines, lines
+    assert {first.id, second.id} <= set(ids), ids
+    _read_all(store)
+    lines, ids, _ = cli._reset_open_work(store)
+    assert sorted(lines) == ["request r-2: alpha owes the answer", "request r-2: lead is waiting for the answer"], lines
+    assert {first.id, second.id} <= set(ids), ids

@@ -308,8 +308,19 @@ DAMAGED = "PreparedMessageRefused: Cannot read <root>"
 
 @pytest.mark.parametrize(
     "entry",
-    [[], [1], ["not-an-id"], ["../../config"], None, "", 5, {"x": 1}],
-    ids=["empty", "number", "word", "path", "null", "text", "count", "object"],
+    [
+        [],
+        [1],
+        ["not-an-id"],
+        ["../../config"],
+        None,
+        "",
+        5,
+        {"x": 1},
+        ["20261227-104414-010015-RqF", "20261227-104414-010015-RqFfx"],
+        ["x" * 27],
+    ],
+    ids=["empty", "number", "word", "path", "null", "text", "count", "object", "lengths-26-and-28", "shape"],
 )
 def test_p1_an_empty_or_malformed_index_entry_refuses_and_erases_no_refusal(tmp_path, entry):
     """The reviewer's case: an empty list for a withdrawn request let the task through again. Now any damage in the
@@ -363,3 +374,25 @@ def test_what_a_person_sees_with_a_damaged_index(tmp_path):
         "agenttalk no longer knows the archived request numbers",
     ):
         assert words in text, (words, text)
+
+
+def test_p1_ids_of_26_and_28_characters_without_the_withdrawn_number_refuse_the_number_and_the_next_reset(tmp_path):
+    """codex-rev on 9e11de58: the check added up the lengths, so two ids of 26 and 28 characters passed as two of 27.
+    With the withdrawn number's entry replaced by such an entry, a new task under the withdrawn number was accepted and
+    the next reset --archive went through. Each id is now checked on its own."""
+    store = _team(tmp_path / "s")
+    _withdrawn(store)
+    session = store.load_config()["session_id"]
+    store.reset(archive=True)
+    _healthy(store)
+    index = _index(store)
+    assert RID in index[session]
+    index[session] = {
+        "r-q": ["20261227-104414-010015-RqF", "20261227-104414-010015-RqFfx"]
+    }  # the withdrawn number is missing
+    (store.dir / "reset-index.json").write_text(json.dumps(index), encoding="utf-8")
+    for rid in (RID, "r-other"):
+        refused = _outcome(store, _task(rid)).replace(str(store.root), "<root>")
+        assert refused.startswith(DAMAGED), (rid, refused)
+    with pytest.raises(store_mod.PreparedMessageRefused):
+        store.reset(archive=True)

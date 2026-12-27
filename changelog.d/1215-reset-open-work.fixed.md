@@ -9,13 +9,15 @@
   by then, that command stops again and shows the new list. The reset reads everything before it takes the publication
   lock; under the lock it only looks at the file names again, and if anything is new since then, nothing moves and the
   list is read again. With 24,000 messages the lock is held for less than a second. The help of `agenttalk reset` now
-  says what moves, what stays, and warns. `reset --archive` also writes a small index of which archived messages
-  belong to which request number, before it moves anything, so whatever agenttalk refused just before the reset it
-  still refuses just after it, and nothing more. If an archived file named there is missing or damaged, sending under
-  that one number is refused. If the index itself is damaged (for example a number with an empty list), every send
-  that carries a request number is refused, whatever its kind, and so is the next `reset --archive`, because nobody
-  can know which numbers are missing. The message names the file and says how to go on: restore it, or move it out,
-  and then agenttalk no longer knows the numbers of the archived requests. A message without a request number still
-  goes out. The protection starts with the first `reset --archive` made by this version: archives of earlier resets
-  have no index, and a plain `reset` deletes the messages it would need. `agenttalk check` still answers "unknown" for
-  a number that only the archive knows.
+  says what moves, what stays, and warns. After a reset that stopped half-way, the next reset says that a reset was
+  interrupted, names the folders that lie aside, and stops; starting an agent or going on finishes it. `reset
+  --archive` also writes a small index of which archived messages belong to which request number, before it moves
+  anything, so whatever agenttalk refused just before the reset it still refuses just after it, and nothing more. If
+  an archived file named there is missing or damaged, sending under that one number is refused. If the index itself is
+  damaged (for example a number with an empty list, or an id of the wrong length or shape), every send that carries a
+  request number is refused, whatever its kind, and so is the next `reset --archive`, because nobody can know which
+  numbers are missing. The message names the file and says how to go on: restore it, or move it out, and then
+  agenttalk no longer knows the numbers of the archived requests. A message without a request number still goes out.
+  The protection starts with the first `reset --archive` made by this version: archives of earlier resets have no
+  index, and a plain `reset` deletes the messages it would need. `agenttalk check` still answers "unknown" for a
+  number that only the archive knows.
