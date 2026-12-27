@@ -1,8 +1,14 @@
 """The first-team instructions must give safe, usable choices."""
 
+import os
 import re
 import shlex
+import shutil
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from agenttalk import cli
 from agenttalk.store import Store
@@ -10,6 +16,8 @@ from agenttalk.store import Store
 ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 BRIEF = (ROOT / "docs/LEAD-SETUP-BRIEF.md").read_text(encoding="utf-8")
+PWSH = shutil.which("pwsh")
+SH = None if sys.platform == "win32" else shutil.which("sh")
 
 
 def section(text: str, start: str, end: str) -> str:
@@ -56,7 +64,7 @@ def test_the_existing_team_decision_comes_before_any_role_command():
     assert "new team only" in before_commands and "start of step 3" in before_commands
     assert "roster set-role" not in flat(step_3.split("### 3b.", 1)[0])
     # 2c sends a store that already exists there instead of running init
-    step_2c = flat(BRIEF.split("### 2c.", 1)[1].split("```powershell", 1)[0])
+    step_2c = flat(BRIEF.split("### 2c.", 1)[1].split("-m agenttalk init", 1)[0])
     assert "start of step 3" in step_2c and "--force" in step_2c and "stop and ask your human" in step_2c
 
 
@@ -148,4 +156,70 @@ def test_the_brief_says_which_route_a_reader_takes():
 
 def test_the_account_check_says_why():
     text = section(BRIEF, "**Options to offer", "> **Tell your human:**")
-    assert "every signed-in user can change" in text
+    assert "let every signed-in user change files on another drive" in text
+
+
+def code_block(after: str, until: str, language: str, holding: str) -> str:
+    part = BRIEF.split(after, 1)[1].split(until, 1)[0]
+    [block] = [code for code in re.findall(rf"```{language}\n(.*?)```", part, re.S) if holding in code]
+    return block
+
+
+def run(command: list[str], **env: str) -> str:
+    done = subprocess.run(command, capture_output=True, text=True, timeout=120, env={**os.environ, **env})  # noqa: S603
+    assert done.returncode == 0, done.stdout + done.stderr
+    return done.stdout
+
+
+def store_check(language: str, team: Path, elsewhere: Path) -> str:
+    """Step 2c's look for a store, run as written, in a shell whose AGENTTALK_ROOT names another folder."""
+    block = code_block("### 2c.", "### 2d.", language, "STORE FOUND")
+    command = [PWSH, "-NoProfile", "-NonInteractive", "-Command"] if language == "powershell" else [SH, "-c"]
+    return run([*command, block.replace("<team>", str(team))], AGENTTALK_ROOT=str(elsewhere))
+
+
+@pytest.mark.parametrize("language", ["powershell", "sh"])
+def test_step_2c_finds_a_store_although_agenttalk_root_names_another_folder(language, tmp_path):
+    if not (PWSH if language == "powershell" else SH):
+        pytest.skip(f"no {language} here")
+    team = tmp_path / "team one"
+    (team / ".agenttalk").mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    for folder in (team, team / "not" / "there yet"):
+        assert f"STORE FOUND in {team}" in store_check(language, folder, elsewhere).splitlines(), folder
+    fresh = store_check(language, elsewhere / "new team", elsewhere)
+    assert f"no store in {elsewhere}" in fresh.splitlines() and f"STORE FOUND in {elsewhere}" not in fresh
+
+
+def test_step_2c_says_what_does_not_prove_a_new_store():
+    text = section(BRIEF, "### 2c.", "### 2d.")
+    assert "agenttalk_root" in text and "is no proof" in text and "the store's owner" in text
+
+
+@pytest.mark.skipif(not PWSH, reason="the Windows script needs PowerShell 7")
+def test_the_windows_script_starts_the_codex_it_names_and_finds_a_portable_git(tmp_path):
+    script = code_block("### 5b.", "### 5c.", "powershell", "function Start-Seat").split("function Q(", 1)[0]
+    portable = tmp_path / "portable git"
+    portable.mkdir()
+    line = "# $env:PATH = '<portable Git folder>;' + $env:PATH"
+    assert line in script
+    script = script.replace(line, line[2:]).replace("<portable Git folder>", str(portable))
+    script = script.replace("<env>", str(tmp_path))
+    file = tmp_path / "team" / "start-team.ps1"
+    file.parent.mkdir()
+    file.write_text(script + "\"codex=[$env:AGENTTALK_CODEX]\"; ($env:PATH -split ';')[0]\n", encoding="utf-8")
+    out = run([PWSH, "-NoProfile", "-NonInteractive", "-File", str(file)], AGENTTALK_CODEX="C:/stale/codex.exe")
+    assert out.splitlines()[-2:] == ["codex=[]", str(portable)], out
+
+
+def test_the_unix_script_and_a_hand_start_drop_an_inherited_codex():
+    script = code_block("### 5c.", "### 5d.", "sh", "start_seat()")
+    assert "unset AGENTTALK_CODEX" in script.split("start_seat()", 1)[0]
+    assert "agenttalk_codex" in section(BRIEF, "### 5a.", "### 5b.")
+    assert "agenttalk_codex" in section(BRIEF, '"Not found" is not', "**Signed in")
+
+
+def test_the_readme_asks_for_git_before_the_install_that_uses_it():
+    text = flat(README.split("Give agenttalk its own Python environment", 1)[1].split("Windows (PowerShell):", 1)[0])
+    assert "git --version" in text and "portable git" in text and "path" in text

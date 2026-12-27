@@ -253,7 +253,8 @@ Set-Location -LiteralPath '<team>'
 - `doctor` prints the `module path`: where this agenttalk runs from. Ask your human whether that is the environment
   they meant.
 - `whoami` prints the `root` of a store that already exists in or above that folder. "not initialized" means there
-  is none.
+  is none. It answers for another folder when `AGENTTALK_ROOT` is set, so clear that in this terminal first:
+  `Remove-Item Env:AGENTTALK_ROOT -ErrorAction SilentlyContinue`.
 - **An existing store:** show your human where it is. This wizard does not reuse a store, or any folder that holds
   something: choose a new or empty team folder that is not inside that store, or set the team up by hand with the
   manual route (step 3). Never move or delete a store, and never use `init --force`.
@@ -998,6 +999,8 @@ $env:AGENTTALK_PY = $Py
 Remove-Item -LiteralPath Env:AGENTTALK_SELF -ErrorAction SilentlyContinue
 # wrap reads AGENTTALK_CODEX before the Codex path on a seat's own line: an inherited one could start another Codex.
 Remove-Item -LiteralPath Env:AGENTTALK_CODEX -ErrorAction SilentlyContinue
+# Seats look for git by name: the folder of the Git written above goes first on PATH, so a portable Git is found.
+$env:PATH = [System.IO.Path]::GetDirectoryName($Git) + ';' + $env:PATH
 # Git's repository settings (agenttalk's own list, as in W8): one of them set, even empty, sends each seat's Git to
 # another repository. Refused before any Git command or launch; only its name is shown, never its value.
 foreach ($Name in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES') {
@@ -1430,7 +1433,7 @@ Your team: <shape> (<mark>), in <team>.
 Start it: run pwsh -NoProfile -File '<team>\start-team.ps1'. It starts nothing twice.
 Is a seat alive? Run pwsh -NoProfile -File '<team>\check-team.ps1': status shows that a seat is alive and when it last did something.
 Does it work? Ask me to send it a fresh question: an answer under its own name shows that it works.
-Start me again: in PowerShell, run Set-Location -LiteralPath '<team>\lead'; $env:AGENTTALK_PY = '<agenttalk python>'; $PyDir = Split-Path $env:AGENTTALK_PY; $env:PATH = ((@($PyDir, (Join-Path $PyDir 'Scripts')) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }) -join ';') + ';' + $env:PATH; $env:AGENTTALK_SELF = '<lead>' and start me there, not in the team folder: my instructions are in that folder, agenttalk then knows me as <lead>, and I use the agenttalk this team was set up with. The line puts that Python's folder, and its Scripts folder when it has one, first on PATH, so both agenttalk and that Python's -m agenttalk work, in a virtual environment and in a plain Python install (a new terminal, after a reboot too, needs these lines again).
+Start me again: in PowerShell, run Set-Location -LiteralPath '<team>\lead'; $env:AGENTTALK_PY = '<agenttalk python>'; $PyDir = Split-Path $env:AGENTTALK_PY; $env:PATH = ((@($PyDir, (Join-Path $PyDir 'Scripts'), [System.IO.Path]::GetDirectoryName('<git>')) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) }) -join ';') + ';' + $env:PATH; $env:AGENTTALK_SELF = '<lead>' and start me there, not in the team folder: my instructions are in that folder, agenttalk then knows me as <lead>, and I use the agenttalk this team was set up with. The line puts that Python's folder, its Scripts folder when it has one, and Git's folder first on PATH, so git, agenttalk and that Python's -m agenttalk work, in a virtual environment and in a plain Python install (a new terminal, after a reboot too, needs these lines again).
 After a reboot, in this order: first start me again (<lead assistant>, in <team>\lead, as the line "Start me again" says), then start the team with the line "Start it", then ask me to check the team. Messages wait in the store meanwhile, so nothing is lost; starting me first means I see questions at once.
 A first message: tell me what you want done, and I hand it to a seat.
 Your project: to give the team a project you already have, or to start a new one with a Java starter, ask me to run the project-setup wizard. I follow `docs/PROJECT-SETUP-WIZARD.md` under agenttalk's `module path` (the line `doctor` prints), draft a map of how the project is organised for you to confirm, and bring the project into each seat's folder.
@@ -1441,7 +1444,7 @@ A check fails: tell me what you saw. I read status and the seat's log, and say w
 ```
 
 The mark is the plan's (W7: "not verified" for a mixed team whose companies are not confirmed different). Leave out the `(<mark>)` when the
-mark is "none", and add the Codex-lead note of W12 for a team with a Codex lead. Fill `<agenttalk python>` in the guide with the same full path as in the start script (W13), and `<lead assistant>`
+mark is "none", and add the Codex-lead note of W12 for a team with a Codex lead. Fill `<agenttalk python>` in the guide with the same full path as in the start script (W13), `<git>` likewise, and `<lead assistant>`
 with the assistant you are: Claude Code or Codex.
 
 **Not part of this wizard:** installs, project set-up (its own wizard: `docs/PROJECT-SETUP-WIZARD.md`), a settings file that agenttalk reads, a
@@ -1487,7 +1490,8 @@ What the checks mean:
   full path into the start script (step 5): `$Claude` and `$Codex` in the Windows script,
   `CLAUDE_BIN` and `CODEX_BIN` in the Linux and macOS script, or the first word after
   `agenttalk wrap ... --` when you start a seat by hand. `--cli codex` names the kind of
-  assistant, not where it is. On Windows, if what you found is a shim in front of
+  assistant, not where it is. A set `AGENTTALK_CODEX` wins over the path you wrote: clear it
+  in that shell first. On Windows, if what you found is a shim in front of
   `claude.exe` or `codex.exe`, W1a's bullets on `claude.exe` and `codex.exe` say when a seat cannot start through
   it and where the program itself is.
 - **Git in each launch environment.** Git must be available to every terminal and start
@@ -1627,12 +1631,35 @@ The team folder is where everything about the team lives: its records, its start
 script, its logs. Make it a folder of its own. It does not need to be a git
 repository.
 
-First check whether this folder or a parent already holds a team store (`whoami` shows its
-root, as in W3). If it does, do not run the `init` below: a second `init` does not add new
-names, and a store in a parent makes `init` refuse a new one below it. Go to the start of
-step 3, which says what to do with a team that already exists. If `init` refuses or
-suggests `--force`, stop and ask your human: `--force` would nest a second store or
-overwrite the roster.
+**Before `init`, look on the disk for a store that is already there.** Fill in the team folder's full path. This
+looks for `.agenttalk` in that folder and in every folder above it, and changes nothing:
+
+```powershell
+# Windows
+for ($dir = '<team>'; $dir; $dir = [System.IO.Path]::GetDirectoryName($dir)) {
+    if (Test-Path -LiteralPath ([System.IO.Path]::Combine($dir, '.agenttalk'))) { "STORE FOUND in $dir" } else { "no store in $dir" }
+}
+```
+
+```sh
+# Linux and macOS
+dir='<team>'
+while :; do
+    if [ -e "$dir/.agenttalk" ]; then echo "STORE FOUND in $dir"; else echo "no store in $dir"; fi
+    [ "$dir" = "$(dirname "$dir")" ] && break
+    dir=$(dirname "$dir")
+done
+```
+
+Do not rely on `whoami` for this: an `AGENTTALK_ROOT` set in your shell, or `--root`, makes it answer about another
+folder. A successful `init` is no proof of a new store either: on a folder that already has one it succeeds too, and
+keeps the old names.
+
+If a store is found, do not run the `init` below: a second `init` does not add new names, and a store in a parent
+makes `init` refuse a new one below it. Go to the start of step 3, which says what to do with a team that already
+exists. If a folder cannot be read, or you are not sure which folder is meant, stop and ask your human and the
+store's owner. If `init` refuses or suggests `--force`, stop and ask your human: `--force` would nest a second store
+or overwrite the roster.
 
 ```powershell
 & $env:AGENTTALK_PY -I -m agenttalk init --path '<team>' --agents lead,builder-1,builder-2,reviewer
@@ -1717,8 +1744,8 @@ expected until the points below are dealt with:
 ## Step 3. Design the team
 
 **First, a team that already exists.** The README and the wizard send a team that already has a store
-here, to set it up, repair it or change it, and so does step 2c. If you made a new store in step 2c, go
-on to 3a. If the store is the team you want, join it; do not make another:
+here, to set it up, repair it or change it, and so does step 2c. If step 2c found no store and you made
+one there, go on to 3a. If the store is the team you want, join it; do not make another:
 
 - Use its root with an explicit `--root` on every command, and look at its roster (`roster`).
 - Then stop, and ask your human and the store's owner which of steps 3 to 5 apply.
@@ -1952,6 +1979,8 @@ A seat is one command: `agenttalk wrap --for <name> --cli claude|codex --loop --
 - Everything after `--` is the assistant's own command. The wrapper adds the rest.
 - The seat needs `AGENTTALK_ROOT` (the team folder) and `AGENTTALK_PY` (the environment's
   Python) in its environment. The wrapper sets the seat's own name for the assistant.
+- It must not have `AGENTTALK_CODEX`: that setting replaces the Codex path you put after `--`. The scripts below
+  clear it.
 - Give the seat its own working folder (its clone).
 - **Write the assistant's full path into the script.** A script does not read your
   profile, so `claude` or `codex` may be missing from its PATH (cron, a service, your own
@@ -2035,6 +2064,7 @@ New-Item -ItemType Directory -Force "$Team\logs", "$Team\pids", "$Team\inbox", $
 $env:AGENTTALK_ROOT = $Team                 # which team's store
 $env:AGENTTALK_PY   = $Py
 Remove-Item Env:AGENTTALK_SELF -ErrorAction SilentlyContinue   # each wrapper sets its own seat's name
+Remove-Item Env:AGENTTALK_CODEX -ErrorAction SilentlyContinue  # it would replace the Codex on the seat's line
 
 function Q([string]$s) { '"' + $s + '"' }   # Start-Process does not add quotes for us
 
@@ -2108,6 +2138,7 @@ SCRATCH="$(dirname "$TEAM")/atk-scratch"    # where the seats' scratch folders l
 mkdir -p "$TEAM/logs" "$TEAM/pids" "$TEAM/inbox" "$SCRATCH"
 export AGENTTALK_ROOT="$TEAM" AGENTTALK_PY="$PY"
 unset AGENTTALK_SELF                        # each wrapper sets its own seat's name
+unset AGENTTALK_CODEX                       # it would replace the Codex on the seat's line
 
 running() {                                 # running <name> <text the command line must contain>
     [ -f "$TEAM/pids/$1.pid" ] && ps -p "$(cat "$TEAM/pids/$1.pid")" -o command= 2>/dev/null | grep -q "$2"
@@ -2555,8 +2586,7 @@ customer data; other projects' code; anything the team does not need.
    nothing else that the team should not touch.
 
 If the team runs in a separate user account, do W3's check of the folders that account can
-write to with your human on this route too, and count inherited access: another drive can have permissions that
-every signed-in user can change. The check only reads,
+write to with your human on this route too, and count inherited access. Inherited permissions can let every signed-in user change files on another drive. The check only reads,
 so it is not proof of isolation. Do not change access controls yourself; if access is too
 broad, ask your human to choose a suitably isolated machine or container or decide how to
 restrict access.

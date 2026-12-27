@@ -440,7 +440,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
     canaries = [str(p) for p in tmp_path.rglob(f"{CANARY}*")]
     assert not canaries and not (REPO / CANARY).exists(), canaries
     assert not problems, problems
-    assert len(ran) == 26, ran  # every block of the guide that takes a value (29 blocks, 3 take none)
+    assert len(ran) == 27, ran  # every block of the guide that takes a value (30 blocks, 3 take none)
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's commands are PowerShell; checked on Windows")
@@ -3327,6 +3327,23 @@ def test_5_an_inherited_agenttalk_codex_never_reaches_a_seat(lead, tmp_path) -> 
     assert all("codex-env=[]" in line for line in starts), starts
 
 
+# #1003: with a portable Git the script's own checks used its full path, but a seat looks for `git` by name.
+GIT_FOLDER_STAND_IN = (
+    "function Start-Process { Write-Host ('STAND-IN START first-on-path=[' + ($env:PATH -split ';')[0] + ']'); "
+    "[pscustomobject]@{ Id = 999999 } }"
+)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_every_seat_finds_the_git_the_script_was_given(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    [git] = re.findall(r"^\$Git = '(.*)'$", script.read_text(encoding="utf-8"), re.M)
+    code, out = _run(script, f"{status}; {GIT_FOLDER_STAND_IN}", _script_env(tmp_path))
+    starts = [line for line in out.splitlines() if line.startswith("STAND-IN START")]
+    assert code == 0 and len(starts) == len(lead.seats), out
+    assert all(f"first-on-path=[{Path(git).parent}]" in line for line in starts), starts
+
+
 # The review bot on #1010 (4814267616), #1011 item 9: a Git repository setting in the person's terminal (GIT_DIR or
 # another of agenttalk's own list) sends Git to another repository, so W8's "is this folder a repository?" said yes for
 # an empty seat folder and the seat worked in that other project. W8 and the start script both refuse it, even empty,
@@ -5540,7 +5557,8 @@ def test_9_starting_the_lead_again_sets_its_agenttalk_python_and_path(shape_inde
     team = tmp_path / f"t {HOSTILE}"
     python = tmp_path / f"py {HOSTILE}" / "python.exe"
     values = {"shape": shape["Team"], "mark": shape["Mark"], "team": str(team), "lead": lead}
-    guide = _fill(_block("guide"), _script_values({**values, "agenttalk python": str(python)}))
+    git = tmp_path / f"git {HOSTILE}" / "git.exe"
+    guide = _fill(_block("guide"), _script_values({**values, "agenttalk python": str(python), "git": str(git)}))
     start_again = next(line for line in guide.splitlines() if line.startswith("Start me again"))
     command = start_again.split(": in PowerShell, run ", 1)[1].split(" and start me there", 1)[0]
     assert command.index("$env:AGENTTALK_PY = ") < command.index("$env:PATH = "), command
@@ -5549,9 +5567,10 @@ def test_9_starting_the_lead_again_sets_its_agenttalk_python_and_path(shape_inde
         return
     (team / "lead").mkdir(parents=True)
     python.parent.mkdir()  # the Python's own folder goes first on PATH (it has no Scripts folder here)
+    git.parent.mkdir()  # and Git's folder after it, for a portable Git
+    parts = ("$env:AGENTTALK_PY", "($env:PATH -split ';')[0]", "($env:PATH -split ';')[1]")
     show = "; ".join(
-        f"[Console]::Out.WriteLine({part})"
-        for part in ("$env:AGENTTALK_PY", "($env:PATH -split ';')[0]", "$env:AGENTTALK_SELF", "(Get-Location).Path")
+        f"[Console]::Out.WriteLine({part})" for part in (*parts, "$env:AGENTTALK_SELF", "(Get-Location).Path")
     )
     run = subprocess.run(  # noqa: S603
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", f"{command}; {show}"],
@@ -5563,7 +5582,8 @@ def test_9_starting_the_lead_again_sets_its_agenttalk_python_and_path(shape_inde
         timeout=120,
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    assert run.stdout.splitlines() == [str(python), str(python.parent), lead, str(team / "lead")], run.stdout
+    expected = [str(python), str(python.parent), str(git.parent), lead, str(team / "lead")]
+    assert run.stdout.splitlines() == expected, run.stdout
     assert not list(tmp_path.rglob(f"{CANARY}*")), run.stdout  # nothing in a value ran
 
 

@@ -171,7 +171,8 @@ To do it yourself, follow the steps below.
 Give agenttalk its own Python environment, a folder that keeps its packages separate from your other software.
 Open a terminal in a folder outside your project's code and team folder. The following commands create a new
 `agenttalk-env` folder there, install a released version and install the instructions each assistant reads. If that
-folder already exists, choose another name and use it throughout.
+folder already exists, choose another name and use it throughout. The install downloads with Git, so check that
+`git --version` answers in that terminal. For a portable Git, add its folder to `PATH` in that terminal first.
 
 Windows (PowerShell):
 
