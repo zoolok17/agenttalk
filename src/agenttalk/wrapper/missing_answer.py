@@ -85,8 +85,8 @@ def notify(store, agent, record, *, gate, told, sleep):
         turn = (f"{pc.meta_text(agent)} ended its turn on {pc.meta_text(record['kind'])} "
                 f"{pc.meta_text(record['id'])} (request {pc.meta_text(rid)}) from {pc.meta_text(asker)}")
         if owed:
-            body = (f"[missing-answer] At {checked_at:%H:%M:%S}Z, when {turn}, no answer to it was stored. "
-                    "It may have been cut off, or it may still arrive. Look before you ask again: ")
+            body = (f"[missing-answer] At {checked_at:%H:%M:%S}Z, when {turn}, no reply that closes the "
+                    "request was stored. Look before you ask again: ")
         else:
             body = (f"[missing-answer] {turn}. We could not check whether an answer was stored; "
                     "look before you ask again. Look: ")

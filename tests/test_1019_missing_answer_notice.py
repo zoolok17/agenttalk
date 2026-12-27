@@ -1,4 +1,4 @@
-"""The wrapper reports a committed request for which no answer was stored."""
+"""The wrapper reports a committed request for which no closing reply was stored."""
 
 import os
 import threading
@@ -29,7 +29,7 @@ def test_missing_answer_notice_does_not_close_request(tmp_path, kind, one_shot):
     assert notice.kind == "note" and notice.sender == "beta"
     assert notice.meta["missing_answer_message_id"] == request.id
     assert notice.meta["missing_answer_checked"] == "yes"
-    assert "no answer to it was stored. It may have been cut off, or it may still arrive." in notice.body
+    assert "no reply that closes the request was stored." in notice.body
     rows = threads.derive_threads(store.valid_messages(), agent="beta", cursor="", closed_rids={})
     assert any(row.request_id == "rq-missing" and row.state == "owed-inbound" for row in rows)
     assert "request_id" not in notice.meta and "in_reply_to" not in notice.meta
@@ -73,7 +73,7 @@ def test_answer_arrives_before_notice_which_reports_only_the_earlier_check(tmp_p
     assert answer.body == "Answer"
     assert notice.body == (
         f"[missing-answer] At 12:01:03Z, when beta ended its turn on question {request.id} (request rq-race) "
-        "from alpha, no answer to it was stored. It may have been cut off, or it may still arrive. "
+        "from alpha, no reply that closes the request was stored. "
         "Look before you ask again: agenttalk threads --for beta --all"
     )
 

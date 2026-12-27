@@ -223,7 +223,7 @@ def _assert_one_notice_and_no_draft(store: Store, inbound, draft_text: str) -> N
                            "missing_answer_kind": "question", "missing_answer_agent": "beta",
                            "missing_answer_checked": "yes"}
     assert f"beta ended its turn on question {inbound.id} (request q-677) from alpha," in notice.body
-    assert "no answer to it was stored" in notice.body
+    assert "no reply that closes the request was stored" in notice.body
     # The failed turn's text is in no stored message: not as a reply, not inside the notice, not in a pending file.
     assert not [p.name for p in store.messages_dir.iterdir() if draft_text.encode() in p.read_bytes()]
 
