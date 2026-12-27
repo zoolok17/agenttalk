@@ -23295,10 +23295,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     reset_about = ("Start a fresh session. Moves messages, state/ (read positions, closures, unsent reply drafts, "
                    "waits, owed actions) and checkpoints/ (saved conversation states) to archived/<session_id>/ and "
-                   "deletes nothing; that folder takes disk space until you remove it. --archive moves sessions/ "
-                   "there too. Keeps roster, settings, signing, lessons, dead letters, lane "
-                   "deliveries. Warning: open requests and unread messages drop out of every list; reset lists them "
-                   "first and stops (--seen-list).")
+                   "deletes nothing; that folder takes disk space until you remove it. A plain reset leaves "
+                   "sessions/ (exported transcripts) where it is; --archive moves it there too. Keeps roster, "
+                   "settings, signing, lessons, dead letters, lane deliveries. Warning: open requests and unread "
+                   "messages drop out of every list; reset lists them first and stops (--seen-list).")
     prst = sub.add_parser(
         "reset",
         description=reset_about + " Stop the agents first: while reset holds publication, "
