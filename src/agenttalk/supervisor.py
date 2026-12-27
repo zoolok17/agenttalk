@@ -9479,7 +9479,7 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
         "runtime_stall_polls": 0,
     }
     waiting_for_heartbeat = False
-    if rpt.get("heartbeat_evidence") == HEARTBEAT_EVIDENCE_UNREADABLE:
+    if rpt.get("heartbeat_evidence") == HEARTBEAT_EVIDENCE_UNREADABLE and liveness.get("wrapper_state") != "dead":
         since = _epoch(st.get("heartbeat_unreadable_since"))
         last = st.get("heartbeat_unreadable_last")
         if (next_wrapper_generation != prior_wrapper_generation or since is None or type(last) not in (int, float)
@@ -9488,7 +9488,7 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
         nxt["heartbeat_unreadable_since"] = since
         nxt["heartbeat_unreadable_last"] = now_epoch
         waiting_for_heartbeat = since == now_epoch or now_epoch - since < stuck_after
-        wait_message = f"Cannot read the sign of life of {name}. The supervisor will wait until {_event_now(since + stuck_after)} at most."
+        wait_message = f"Cannot read the sign of life of {name}. The supervisor will wait until about {_event_now(since + stuck_after)}."
     if "revoked_wrapper_runtime" in st:
         # Keep the fixed-size revocation boundary across reset, relaunch
         # reservation, and the window before the new wrapper publishes its
@@ -15175,7 +15175,7 @@ $pollNum = 0
       if (($p.action -ne 'none') -and ('warn_only','suspect_warn','refuse_protected','snapshot_unavailable','readiness_gave_up','restart_budget_exhausted' -notcontains $p.action)) {
         Write-Host ("supervisor: {0}: {1} -> {2}: {3}" -f $name, $p.state, $p.action, $p.reason)
       } elseif ($p.state -eq 'HEARTBEAT_UNREADABLE') {
-        if ($lastLogged[$name] -ne $p.reason) { Write-Host $p.reason }
+        if ($lastLogged[$name] -ne $p.reason) { Write-Host ("supervisor: {0}" -f $p.reason) }
       } elseif (($p.action -eq 'none') -and ($lastLogged[$name] -ne $p.state)) {
         Write-Host ("supervisor: {0}: {1} ({2})" -f $name, $p.state, $p.reason)
       }

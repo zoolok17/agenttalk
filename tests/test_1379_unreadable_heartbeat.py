@@ -29,7 +29,7 @@ def bus(tmp_path, monkeypatch, request):
 
 
 def poll(bus, phase="idle", *, previous=None, elapsed=0, generation="wrapper-1", config=CONFIG,
-         before_request=False, turn=1):
+         before_request=False, turn=1, snapshot="live"):
     now = NOW + elapsed
     report = sup.build_report(bus, now_epoch=now, supervisor_config=config)
     row = report["agents"][WORKER]
@@ -46,7 +46,8 @@ def poll(bus, phase="idle", *, previous=None, elapsed=0, generation="wrapper-1",
     )
     if phase == "parked":
         row["usage_limit_park"] = {"state": "parked", "fresh": True}
-    snapshot = ts._wrap_snap(cli=config["agents"][WORKER]["cli"], root=str(bus.root))[:2 if active else 1]
+    if snapshot == "live":
+        snapshot = ts._wrap_snap(cli=config["agents"][WORKER]["cli"], root=str(bus.root))[:2 if active else 1]
     entry = ts._wrap_ready() if previous is None else json.loads(json.dumps(previous["next_state"]))
     return sup.plan_actions(report, {"agents": {WORKER: entry}}, config,
                             now_epoch=now, snapshot=snapshot)["agents"][WORKER]
@@ -109,6 +110,75 @@ def test_heartbeat_decisions(bus, phase, protected, restart, fresh, unreadable, 
     check(poll(bus, phase, previous=recovered, elapsed=LIMIT + 1), unreadable)
     path.unlink()
     check(poll(bus, phase, previous=first, elapsed=1), expired)
+
+
+@pytest.mark.parametrize("cli", ["claude", "codex"])
+@pytest.mark.parametrize("phase", ["idle", "active", "parked", "terminal"])
+@pytest.mark.parametrize("protected,restart,action,state", [
+    (False, False, sup.STUCK_RECOVER, "STUCK_OR_DEAD"),
+    (True, False, sup.WARN_ONLY, "STUCK_OR_DEAD"),
+    (True, True, sup.RELAUNCH, "MANUAL_RESTART"),
+])
+def test_gone_wrapper_keeps_the_first_check_decision(bus, cli, phase, protected, restart, action, state):
+    config = {"agents": {WORKER: {**CONFIG["agents"][WORKER], "cli": cli}}}
+    if protected:
+        bus.set_role(WORKER, "lead")
+    path = bus.state_dir / "worker.heartbeat"
+    path.write_text(ts._iso(NOW), encoding="utf-8")
+    live = poll(bus, phase, config=config)
+    if restart:
+        bus.write_restart_request(WORKER, ts._auth_marker(force_protected=True))
+    path.write_bytes(b"2026-12-")
+    plan = poll(bus, phase, config=config, previous=live, elapsed=15, snapshot=[])
+    assert (plan["action"], plan["state"]) == (action, state)
+    assert not plan["kill_first"] and not plan["kill_targets"]
+    assert ("rr-1" in plan["next_state"]["consumed_rids"]) is restart
+    assert not plan["clear_marker"]
+
+
+@pytest.mark.parametrize("start,snapshot", [
+    (ts.WRAP_START, None),
+    (ts.WRAP_START, [ts._wrap_snap()[0]] * 2),
+    (None, []),
+    (ts.WRAP_START, [dict(ts._wrap_snap()[0], start_time=None, start_filetime=None)]),
+    (ts.WRAP_START, [dict(ts._wrap_snap()[0], start_time=ts.WRAP_CHILD_START, start_filetime=ts._ps_filetime(600000))]),
+], ids=["unavailable", "duplicate", "unknown-saved-start", "unknown-live-start", "reused-number"])
+def test_uncertain_wrapper_keeps_protected_request_waiting(bus, start, snapshot):
+    bus.set_role(WORKER, "lead")
+    path = bus.state_dir / "worker.heartbeat"
+    path.write_text(ts._iso(NOW), encoding="utf-8")
+    live = poll(bus)
+    live["next_state"]["launcher_start"] = start
+    bus.write_restart_request(WORKER, ts._auth_marker(force_protected=True))
+    path.write_bytes(b"2026-12-")
+    plan = poll(bus, previous=live, elapsed=15, snapshot=snapshot)
+    assert plan["action"] in (sup.NONE, sup.WARN_ONLY)
+    assert not plan["kill_first"] and not plan["kill_targets"]
+    assert not plan["next_state"]["consumed_rids"] and not plan["clear_marker"]
+
+
+def test_unwrapped_agent_waits_even_with_an_empty_process_list(bus):
+    config = {"agents": {WORKER: {"cli": "claude", "auto_restart": True, "activity_hook": True}}}
+    (bus.state_dir / "worker.heartbeat").write_bytes(b"2026-12-")
+    plan = poll(bus, config=config, snapshot=[])
+    assert plan["state"] == "HEARTBEAT_UNREADABLE"
+    check(plan, sup.NONE)
+
+
+def test_gone_codex_recovers_on_first_check_despite_repeated_sleep(bus):
+    config = {"agents": {WORKER: {**CONFIG["agents"][WORKER], "cli": "codex"}}}
+    path = bus.state_dir / "worker.heartbeat"
+    path.write_text(ts._iso(NOW), encoding="utf-8")
+    previous = poll(bus, config=config)
+    path.write_bytes(b"2026-12-")
+    # Eight hours of 30 minutes awake, 10 asleep. Stop at the first recovery.
+    for minute in range(0, 8 * 60, 5):
+        if minute % 40 < 30:
+            previous = poll(bus, config=config, previous=previous, elapsed=minute * 60 + 15, snapshot=[])
+            if previous["action"] == sup.STUCK_RECOVER:
+                assert minute == 0
+                return
+    pytest.fail("Codex still has no recovery after eight hours")
 
 
 def test_stalled_child_needs_more_than_one_failed_read(bus):
@@ -276,10 +346,9 @@ def test_console_announces_each_wait_once_and_names_a_pending_restart(bus):
                       + block + "\n}\n", encoding="utf-8")
     result = subprocess.run([shell, "-NoProfile", "-File", str(script)], cwd=bus.root, capture_output=True,
                             text=True, check=True, timeout=30)
+    prefix = "supervisor: Cannot read the sign of life of worker. The supervisor will wait until about "
     assert result.stdout.splitlines() == [
-        f"Cannot read the sign of life of worker. The supervisor will wait until {ts._iso(NOW + LIMIT)} at most.",
-        f"Cannot read the sign of life of worker. The supervisor will wait until {ts._iso(NOW + LIMIT)} "
-        "at most. A restart request is waiting.",
-        f"Cannot read the sign of life of worker. The supervisor will wait until {ts._iso(NOW + 3600 + LIMIT)} "
-        "at most. A restart request is waiting.",
+        f"{prefix}{ts._iso(NOW + LIMIT)}.",
+        f"{prefix}{ts._iso(NOW + LIMIT)}. A restart request is waiting.",
+        f"{prefix}{ts._iso(NOW + 3600 + LIMIT)}. A restart request is waiting.",
     ]
