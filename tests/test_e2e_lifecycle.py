@@ -171,9 +171,8 @@ def test_e2e_lifecycle(tmp_path: Path, capsys) -> None:
     assert lane_active_ids(s) == {"lsh"}                                # one active lane
 
     # ---- RESET: clears messages + state/lanes; preserves the durable assurance state
-    # #1215: go on after the list of open work, with its mark (the lines and the names of the files behind them)
-    files = sorted(p.name for d in ("messages", "checkpoints", "state/reply-drafts") for p in (s.dir / d).rglob("*"))
-    work = "\n".join(cli._reset_open_work(s) + files)
+    lines, ids, _ = cli._reset_open_work(s)  # #1215: go on after the list of open work, with its mark
+    work = "\n".join(lines + ids)
     assert _run(["reset", "--seen-list", hashlib.sha256(work.encode()).hexdigest()[:8]], root) == 0
     capsys.readouterr()
     assert not any(s.messages_dir.glob("*.json"))          # messages cleared

@@ -303,24 +303,17 @@ def test_a_damaged_index_refuses_every_numbered_request_and_a_reset(tmp_path):
         store.reset(archive=True)
 
 
+DAMAGED = "PreparedMessageRefused: Cannot read <root>"
+
+
 @pytest.mark.parametrize(
-    "entry, other",
-    [
-        ([], "accepted"),
-        ([1], "accepted"),
-        (["not-an-id"], "accepted"),
-        (["../../config"], "accepted"),
-        (None, "refused"),
-        ("", "refused"),
-        (5, "refused"),
-        ({"x": 1}, "refused"),
-    ],
+    "entry",
+    [[], [1], ["not-an-id"], ["../../config"], None, "", 5, {"x": 1}],
     ids=["empty", "number", "word", "path", "null", "text", "count", "object"],
 )
-def test_p1_an_empty_or_malformed_index_entry_refuses_and_erases_no_refusal(tmp_path, entry, other):
-    """The reviewer's case: an empty list for a withdrawn request let the task through again. Now a list that is empty
-    or holds something other than message ids refuses that number, like a missing file (D4); an entry that is not a
-    list at all makes the whole index unreadable, so every number is refused."""
+def test_p1_an_empty_or_malformed_index_entry_refuses_and_erases_no_refusal(tmp_path, entry):
+    """The reviewer's case: an empty list for a withdrawn request let the task through again. Now any damage in the
+    index refuses every send with a request number (the maintainers' decision 4), this number and every other."""
     store = _team(tmp_path / "s")
     _withdrawn(store)
     session = store.load_config()["session_id"]
@@ -329,32 +322,44 @@ def test_p1_an_empty_or_malformed_index_entry_refuses_and_erases_no_refusal(tmp_
     index = _index(store)
     index[session][RID] = entry
     (store.dir / "reset-index.json").write_text(json.dumps(index), encoding="utf-8")
-    refused = _outcome(store, _task())
-    assert refused.startswith("PreparedMessageRefused: Cannot read"), refused
-    if other == "accepted":
-        assert refused.startswith(ARCHIVE_UNREADABLE), refused
-        assert _outcome(store, _task("r-other")) == "accepted"
-    else:
-        assert _outcome(store, _task("r-other")).startswith("PreparedMessageRefused: Cannot read")
+    for rid in (RID, "r-other"):
+        refused = _outcome(store, _task(rid)).replace(str(store.root), "<root>")
+        assert refused.startswith(DAMAGED), (rid, refused)
 
 
-HISTORY_KINDS = ("task", "question", "review-request", "proposal")
-HISTORY_KINDS += ("task-response", "review-result", "proposal-response")
+KINDS = ("task", "question", "review-request", "proposal", "task-response", "review-result", "proposal-response")
 
 
-def test_a_broken_index_refuses_every_kind_a_history_check_reads_and_no_other(tmp_path):
-    """The rule, pinned: the index is read only where the history decides, so a broken one refuses requests and their
-    answers. A message or a note under a request number is not checked against the history, before a reset or after
-    it (a withdrawn number does not refuse them either), so a broken index does not stop them."""
+def test_a_damaged_index_refuses_every_send_with_a_request_number_whatever_its_kind(tmp_path):
+    """The maintainers' decision 4: with a damaged index nobody can know which numbers are missing, so every send that
+    carries a request number is refused, all kinds the same. A message or note without a number still goes out."""
     store = _team(tmp_path / "s")
     (store.dir / "reset-index.json").write_text("{broken", encoding="utf-8")
-    for kind in HISTORY_KINDS + ("message", "note"):
+    for kind, rid in [(kind, RID) for kind in (*KINDS, "message", "note")] + [("message", None), ("note", None)]:
         sender, to = ("alpha", "lead") if kind.endswith(("-response", "-result")) else ("lead", "alpha")
-        meta = {"request_id": RID, **({"status": "done", "verdict": "done"} if kind == "task-response" else {})}
+        meta = {"request_id": rid, **({"status": "done", "verdict": "done"} if kind == "task-response" else {})}
+        meta = {key: value for key, value in meta.items() if value is not None}
 
         def send(s, kind=kind, sender=sender, to=to, meta=meta):
             return s.send(sender=sender, recipient=to, kind=kind, body="x", meta=meta)
 
-        got = _outcome(store, send)
-        refused = got.startswith("PreparedMessageRefused: Cannot read")
-        assert refused is (kind in HISTORY_KINDS), (kind, got)
+        got = _outcome(store, send).replace(str(store.root), "<root>")
+        assert got.startswith(DAMAGED) if rid else got == "accepted", (kind, rid, got)
+
+
+def test_what_a_person_sees_with_a_damaged_index(tmp_path):
+    """It names the file, says how to go on, and what that costs."""
+    store = _team(tmp_path / "s")
+    (store.dir / "reset-index.json").write_text("{broken", encoding="utf-8")
+    rc, err = _cli(
+        store, "send", "--from", "lead", "--to", "alpha", "--kind", "message", "--meta", f"request_id={RID}", "-m", "x"
+    )
+    text = " ".join(err.replace(str(store.root), "<root>").split())
+    assert rc != 0, text
+    for words in (
+        "reset-index.json",
+        "nothing was sent or moved",
+        "To go on, restore it or move it out",
+        "agenttalk no longer knows the archived request numbers",
+    ):
+        assert words in text, (words, text)

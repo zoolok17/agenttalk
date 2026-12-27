@@ -15681,38 +15681,41 @@ def cmd_tail(args: argparse.Namespace) -> int:
         return 0
 
 
-def _reset_open_work(store: Store) -> list[str]:
-    """#1215: the work a reset takes out of every list, read before any lock. What cannot be read is listed too."""
+def _reset_open_work(store: Store) -> tuple[list[str], list[str], list | None]:
+    """#1215: the work a reset takes out of every list, read before any lock; the ids of the open messages and drafts
+    (the mark covers them: two questions under one number make one line); and the messages read, for the index. What
+    cannot be read is listed too."""
     words = {"owed-inbound": "owes the answer", "reply-waiting": "has a reply it has not read",
              "open-outbound": "is waiting for the answer"}
     try:
         msgs, _, _, _, failures = store._validated_message_snapshot(collect_problems=True)
     except (OSError, ValueError) as exc:
-        return [f"the message history cannot be read ({pc.line(str(exc))})"]
-    lines = [f"{len(failures)} message file(s) cannot be read or are not valid"] if failures else []
+        return [f"the message history cannot be read ({pc.line(str(exc))})"], [], None
+    lines, ids = [f"{len(failures)} message file(s) cannot be read or are not valid"] if failures else [], []
     agents, retired = store.load_config().get("agents") or [], set(store.retired_agents())
     for agent in agents:
-        lines += [f"request {pc.meta_text(t.request_id)}: {pc.meta_text(agent)} {words[t.state]}" for t in
-                  th.derive_threads(msgs, agent=agent, cursor=store.cursor(agent),
-                                    closed_rids=_closed_rids(store, agent), retired=retired) if t.state in words]
-        unread, drafts = len(store.unread_for(agent)), len(reply_transport.stray_reply_drafts(store, agent))
-        lines += [f"{pc.meta_text(agent)} has {unread} unread message(s)"] if unread else []
-        lines += [f"{pc.meta_text(agent)} has {drafts} unsent reply draft(s)"] if drafts else []
+        ts = [t for t in th.derive_threads(msgs, agent=agent, cursor=store.cursor(agent),
+              closed_rids=_closed_rids(store, agent), retired=retired) if t.state in words]
+        lines += [f"request {pc.meta_text(t.request_id)}: {pc.meta_text(agent)} {words[t.state]}" for t in ts]
+        unread, drafts = store.unread_for(agent), reply_transport.stray_reply_drafts(store, agent)
+        ids += [m.id for rids in [{t.request_id for t in ts}] for m in msgs if m.meta.get("request_id") in rids]
+        ids += [m.id for m in unread] + [p.name for p in drafts]
+        lines += [f"{pc.meta_text(agent)} has {len(unread)} unread message(s)"] if unread else []
+        lines += [f"{pc.meta_text(agent)} has {len(drafts)} unsent reply draft(s)"] if drafts else []
         if checkpoint_mod.checkpoint_path(store, agent).exists():
             lines.append(f"{pc.meta_text(agent)} has a saved conversation state")
-    return sorted(set(lines), key=lines.index)
+    return sorted(set(lines), key=lines.index), sorted(set(ids) | {f[0].name for f in failures}), msgs
 
 
 def cmd_reset(args: argparse.Namespace) -> int:
     """Clear messages/cursors/heartbeats and start a fresh session."""
     store = _get_store(args)
-    # the mark covers the files too: two questions under one number make one line (messages, saved states, drafts)
-    seen = sorted(p.name for d in ("messages", "checkpoints", "state/reply-drafts") for p in (store.dir / d).rglob("*"))
-    open_work = _reset_open_work(store)
-    if open_work and args.seen_list != (mark := hashlib.sha256("\n".join(open_work + seen).encode()).hexdigest()[:8]):
+    seen = store._reset_names()  # before the list: under the lock the reset looks only at what is new since
+    open_work, ids, msgs = _reset_open_work(store)
+    if open_work and args.seen_list != (mark := hashlib.sha256("\n".join(open_work + ids).encode()).hexdigest()[:8]):
         ready = re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", root := str(store.root)) and not root.startswith("-")
         sys.stderr.write(
-            f"agenttalk reset: {'the store has changed since; ' if args.seen_list else ''}nothing was moved. "
+            f"agenttalk reset: {'the list has changed since; ' if args.seen_list else ''}nothing was moved. "
             "This open work would drop out of every list:\n"
             + "".join(f"  - {line}\n" for line in open_work)
             + "Finish it first, or send it again after the reset under a new request id. To reset anyway, run:\n  "
@@ -15750,10 +15753,12 @@ def cmd_reset(args: argparse.Namespace) -> int:
                 "coordination state does not survive reset (delivery artifacts under "
                 ".agenttalk/lane-deliveries/ are NOT touched).\n")
         try:
-            cfg, archive_path = store.reset(archive=args.archive)
+            cfg, archive_path = store.reset(archive=args.archive, seen=seen, msgs=msgs)
         except store_mod.ResetRefused as exc:
             sys.stderr.write(f"agenttalk reset: {exc.explain()}\n")
             return 2
+    if not cfg:  # #1215: a file is new since the list was read, and nothing was moved: read the list again
+        return cmd_reset(args)
     left = ", ".join(pc.line(str(p)) for p in store.reset_leftovers())
     if left:
         how = f"archived to: {archive_path}" if archive_path is not None else "deleted"

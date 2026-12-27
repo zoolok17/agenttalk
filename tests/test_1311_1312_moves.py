@@ -52,10 +52,8 @@ def hold(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
 
 def _run(root: Path, *argv: str) -> int:
     if argv[:1] == ("reset",):  # #1215: these resets go on after the list of open work, with its mark
-        s = Store(root)  # the mark covers the listed lines and the names of the files behind them
-        folders = ("messages", "checkpoints", "state/reply-drafts")
-        files = sorted(p.name for d in folders for p in (s.dir / d).rglob("*"))
-        work = "\n".join(cli._reset_open_work(s) + files)
+        lines, ids, _ = cli._reset_open_work(Store(root))  # the mark covers the lines and the open messages' ids
+        work = "\n".join(lines + ids)
         argv = (*argv, "--seen-list", hashlib.sha256(work.encode()).hexdigest()[:8])
     try:
         return cli.main(["--root", str(root), *argv])

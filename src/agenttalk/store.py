@@ -2102,7 +2102,7 @@ class Store:
         return cfg
 
     @_acceptance_mutation
-    def reset(self, *, archive: bool = False) -> tuple[dict, Path | None]:
+    def reset(self, *, archive: bool = False, seen=None, msgs=None) -> tuple[dict, Path | None]:
         """Clear active bus state (messages, cursors, heartbeats);
         start a new session.
 
@@ -2124,13 +2124,21 @@ class Store:
           session is recoverable.
 
         Returns ``(new_config, archive_path_or_None)``.
+
+        #1215: ``seen`` (from ``_reset_names``) and ``msgs`` are read before any lock. Under the lock the reset only
+        lists the file names again: when any is new or gone, nothing moves and the result is ``({}, None)``;
+        otherwise ``msgs`` are the messages the index is written from.
         """
         # Acceptance (110) is already held. Keep retry recovery and publication
         # (160) out until the new session and its cursors have been written.
         with self._message_publication_lock():
-            return self._reset_locked(archive=archive)
+            return self._reset_locked(archive=archive, msgs=msgs) if seen in (None, self._reset_names()) else ({}, None)
 
-    def _reset_locked(self, *, archive: bool) -> tuple[dict, Path | None]:
+    def _reset_names(self) -> set[str]:
+        """#1215: the names of the files the open work is read from: messages, saved states, reply drafts."""
+        return {p.name for d in ("messages", "checkpoints", "state/reply-drafts") for p in (self.dir / d).rglob("*")}
+
+    def _reset_locked(self, *, archive: bool, msgs=None) -> tuple[dict, Path | None]:
         if not self.initialized():
             raise FileNotFoundError(
                 f"agenttalk not initialized in {self.root}. Nothing to reset."
@@ -2140,7 +2148,7 @@ class Store:
         old_session_id = cfg.get("session_id") or _new_session_id()
         validate_session_id(old_session_id)  # it becomes part of folder names: fail closed against traversal
         if archive:
-            self._write_reset_index(old_session_id)     # #1215: before anything moves
+            self._write_reset_index(old_session_id, self.valid_messages() if msgs is None else msgs)  # #1215: first
         self._reset_set_aside(old_session_id, keep=archive)    # all of them or none
         cfg = self._reset_new_session({**cfg, "session_id": old_session_id})    # from here on it is over
         archive_path = None
@@ -2151,34 +2159,38 @@ class Store:
         return cfg, archive_path
 
     def _reset_index(self) -> dict:
-        """#1215: {archived session: {request id: [the ids of its messages]}}, written by `reset --archive`. An index
-        of any other shape cannot be read: every send a history check reads is refused, and so is the next archive
-        reset. Messages and notes are not checked against the history, before a reset or after, so they go through."""
-        with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError):  # not a dict: no .items()
+        """#1215: {archived session: {request id: [the ids of its messages]}}, written by `reset --archive`. Any other
+        shape, also an empty list, is damage: then every send that carries a request number is refused, whatever its
+        kind, and so is the next archive reset; nobody can know which numbers are missing. A send without a number
+        still goes out."""
+        with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError, TypeError):  # e.g. no .items()
             index = json.loads(p.read_text(encoding="utf-8")) if (p := self.dir / "reset-index.json").exists() else {}
-            if all(_SESSION_ID_RE.match(s) and all(isinstance(v, list) for v in r.values()) for s, r in index.items()):
+            # every id has 27 letters, digits or dashes; "" stands for an empty list (one pass: 2 ms for 24,000 ids)
+            ids = [i for r in index.values() for v in r.values() for i in v or [""]]
+            if all(map(_SESSION_ID_RE.match, index)) and len(text := "".join(ids)) == 27 * len(ids) and re.fullmatch(
+                    r"[0-9A-Za-z-]*", text):
                 return index
-        raise PreparedMessageRefused(f"Cannot read {pc.line(str(p))}; nothing was published or moved.")
+        raise PreparedMessageRefused(f"Cannot read {pc.line(str(p))}; nothing was sent or moved. To go on, restore it "
+                                     "or move it out: then agenttalk no longer knows the archived request numbers.")
 
-    def _write_reset_index(self, session_id: str) -> None:
+    def _write_reset_index(self, session_id: str, msgs) -> None:
         """#1215: before a reset moves messages/, note the files of each request and of the replies linked to it."""
         from agenttalk.tagged_reask import grouped_history
 
-        index, msgs, names = self._reset_index(), sorted(self.valid_messages(), key=lambda m: m.id), {}
+        index, msgs, names = self._reset_index(), sorted(msgs, key=lambda m: m.id), {}
         owner = {m.id: rid for rid, group in grouped_history(msgs).items() for m in group}
         for m in msgs:  # a note linked only by in_reply_to belongs to the request of what it answers
             if owner.setdefault(m.id, owner.get(str(m.meta.get("in_reply_to")))):
                 names.setdefault(owner[m.id], []).append(m.id)
         _atomic_write_text(self.dir / "reset-index.json", json.dumps({**index, session_id: names}))
 
-    def _with_archived(self, history, rid, cfg: dict, before: frozenset[str] | set[str] = frozenset()):
+    def _with_archived(self, history, rid, cfg: dict, before: frozenset[str] | set[str] = frozenset(), index=None):
         """#1215: what a reset archived under ``rid`` joins the history the checks read, so they decide as they did
         before the reset. Returns it and ``before`` with the archived names (they existed before any send); a file
-        that is missing or cannot be read refuses this request id only; so does an empty list or one that holds
-        something other than message ids (it must not erase a refusal)."""
-        index = self._reset_index() if isinstance(rid, str) and rid else {}
-        paths = [self.dir / "archived" / s / "messages" / f"{n if _ID_RE.match(str(n)) else '-'}.json"
-                 for s, rids in index.items() if s != cfg.get("session_id") and rid in rids for n in rids[rid] or "-"]
+        that is missing or cannot be read refuses this request id only."""
+        index = self._reset_index() if index is None and isinstance(rid, str) and rid else index or {}
+        paths = [self.dir / "archived" / s / "messages" / f"{n}.json" for s, rids in index.items()
+                 if s != cfg.get("session_id") for n in rids.get(rid, ())]
         if not paths:
             return history, before
         found, problems, *_ = self._validated_message_snapshot(paths=paths, collect_problems=True)
@@ -5091,6 +5103,8 @@ class Store:
                     recipient=recipient,
                     allow_reserved_sender=_allow_reserved_sender,
                 )
+                # #1215: a damaged reset index refuses every send with a request number; the checks below reuse it
+                idx = self._reset_index() if meta.get("request_id") else None
                 refreshed = None
                 if kind in OPENER_KINDS:
                     refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None, strict=True)
@@ -5098,14 +5112,14 @@ class Store:
                         refreshed[0] if refreshed is not None and (kind != "task" or self._known_roster(cfg))
                         else self._live_history(prelock, prelock_names, cfg)
                     )
-                    checked, before = self._with_archived(opener_history, msg.meta.get("request_id"), cfg, before)
+                    checked, before = self._with_archived(opener_history, msg.meta.get("request_id"), cfg, before, idx)
                 if kind in ("task-response", "review-result", "proposal-response"):
                     from agenttalk import threads as _threads
 
                     history = self.valid_messages()
                     anchor = next((m for m in history if m.id == meta.get("in_reply_to")), None)
                     response_rid = work_tags.answer_request(meta, anchor)
-                    history = self._with_archived(history, response_rid, cfg)[0]
+                    history = self._with_archived(history, response_rid, cfg, index=idx)[0]
                     if kind == "task-response":
                         from agenttalk import tagged_reask
 

@@ -9,6 +9,7 @@ and shows the new list (the maintainers' decisions D1 and D2).
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -140,6 +141,57 @@ def test_p1_a_second_question_under_the_same_number_stops_the_old_command(tmp_pa
     assert "changed since" in err, err
     assert _go_on(err)[1] != mark
     assert {f"{first.id}.json", f"{second.id}.json"} <= set(_files(store))
+
+
+@pytest.mark.parametrize("archive", [["--archive"], []], ids=["archive", "plain"])
+def test_p1_a_send_that_lands_after_the_list_was_read_stops_the_reset(tmp_path, capsys, monkeypatch, archive):
+    """The reviewer's race: the list is read and empty, then a question arrives before the reset takes its locks."""
+    store = _team(tmp_path)
+    read, sent = cli._reset_open_work, []
+
+    def then_a_send(s):
+        found = read(s)
+        if not sent:  # once, right after the list was read
+            meta = {"request_id": "r-late"}
+            sent.append(s.send(sender="lead", recipient="alpha", kind="question", body="?", meta=meta))
+        return found
+
+    monkeypatch.setattr(cli, "_reset_open_work", then_a_send)
+    session = store.load_config()["session_id"]
+    rc, out, err = _run(capsys, store, "reset", *archive)
+    assert rc == 2, (out, err)
+    assert "request r-late: alpha owes the answer" in err, err
+    assert f"{sent[0].id}.json" in _files(store)
+    assert store.load_config()["session_id"] == session
+    assert not (store.dir / "archived").exists()
+
+
+def test_under_the_lock_the_reset_reads_no_message_again(tmp_path, capsys, monkeypatch):
+    """The maintainers' decision 2: the reset reads everything before the lock; under it, only the file names."""
+    store = _team(tmp_path)
+    store.send(sender="lead", recipient="alpha", kind="note", body="fyi", meta={"request_id": "r-done"})
+    _read_all(store)
+    reads, locked = [], []
+    scan, reset_locked = Store._scan_messages_with_paths, Store._reset_locked
+
+    def counted_scan(self, **kw):
+        reads.append(bool(locked))
+        return scan(self, **kw)
+
+    def under_the_lock(self, **kw):
+        locked.append(True)
+        try:
+            return reset_locked(self, **kw)
+        finally:
+            locked.clear()
+
+    monkeypatch.setattr(Store, "_scan_messages_with_paths", counted_scan)
+    monkeypatch.setattr(Store, "_reset_locked", under_the_lock)
+    rc, out, err = _run(capsys, store, "reset", "--archive")
+    assert rc == 0, (out, err)
+    assert True not in reads and False in reads, reads  # read before the lock, never under it
+    (index,) = json.loads((store.dir / "reset-index.json").read_text(encoding="utf-8")).values()
+    assert "r-done" in index  # written from the messages read before the lock
 
 
 def test_help_names_what_moves_and_what_stays_and_warns(capsys):
