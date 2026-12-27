@@ -1,6 +1,6 @@
 # Security policy & threat model
 
-> Last updated: 2026-12-26 (v0.109.0)
+> Last updated: 2026-12-27 (v0.110.0)
 
 agenttalk is a small file-backed message bus. The trust model is
 local: if you can write to a project's `.agenttalk/` directory, you
@@ -43,7 +43,7 @@ Inside that boundary:
 - Prompt-injection payloads placed inside message bodies by
   any of the above.
 
-**A backup can contain an agent's Codex sign-in** (when the agent runs Codex with its own settings folder inside `.agenttalk`), so protect a backup like a password; the repair comes in the next version ([#1347](https://github.com/zoolok17/agenttalk/issues/1347)).
+**Keep every backup private.** From 0.110.0, `agenttalk backup` leaves out the Codex sign-in and secret files of an agent that has its own settings folder inside `.agenttalk`. Other files can still hold secrets, and a backup made with 0.109.0 or older can contain those sign-ins ([#1347](https://github.com/zoolok17/agenttalk/issues/1347)).
 
 If your threat model includes **another local user with project-dir
 write access but no per-user key-dir access**, see the "Delivered in
