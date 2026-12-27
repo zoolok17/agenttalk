@@ -635,3 +635,57 @@ def test_way_2_a_late_file_beside_an_older_copy_is_named_too(tmp_path, capsys, m
     (line,) = [line for line in out.splitlines() if NOT_LISTED in line]
     assert str(dated / paths[0].relative_to(store.state_dir)) in line, line
     assert "20261227-000000-000000-abcd.md" not in line, line  # the listed draft, unchanged, is not named
+
+
+# Round 12, the maintainers' trial: agents no longer on the team still have open work. It is one line for all of them
+# together, and their drafts and saved states count for the mark and for the comparison after the move.
+RETIRED = "1 agent(s) no longer on the team also have open work: 2 request(s), 1 unread message(s), 1 unsent reply draft(s), 1 saved conversation state(s)"  # noqa: E501
+
+
+def _retired_with_work(store: Store) -> Path:
+    store.send(sender="lead", recipient="beta", kind="task", body="work", meta={"request_id": "t-1"})
+    store.send(sender="beta", recipient="lead", kind="question", body="?", meta={"request_id": "q-2"})
+    draft = _with_draft(store)  # beta's
+    checkpoint.save_checkpoint(store, "beta", {"agent": "beta", "summary": "before the list"})
+    store.retire_agent("beta")
+    return draft
+
+
+def test_a_retired_agents_open_work_is_one_line_for_all_of_them(tmp_path, capsys):
+    store = _team(tmp_path)
+    _retired_with_work(store)
+    rc, out, err = _run(capsys, store, "reset")
+    assert rc == 2 and RETIRED in err, (out, err)
+    assert not [line for line in err.splitlines() if "beta" in line], err  # no line per retired agent
+
+
+def test_a_retired_agents_draft_changed_after_the_list_changes_the_mark(tmp_path, capsys):
+    store = _team(tmp_path)
+    draft = _retired_with_work(store)
+    _, _, err = _run(capsys, store, "reset")
+    argv, _ = _go_on(err)
+    draft.write_text("another half", encoding="utf-8")
+    rc, out, err = _run(capsys, store, *argv)
+    assert rc == 2 and "the list has changed since" in err, (out, err)
+    assert draft.read_text(encoding="utf-8") == "another half"
+
+
+def test_a_retired_agents_draft_changed_after_the_last_check_is_named(tmp_path, capsys, monkeypatch):
+    store = _team(tmp_path)
+    draft = _retired_with_work(store)
+    _, _, err = _run(capsys, store, "reset")
+    argv, _ = _go_on(err)
+    set_aside, changed = Store._reset_set_aside, []
+
+    def changed_just_before_the_move(self, *a, **kw):
+        if not changed:
+            draft.write_text("written after the last check", encoding="utf-8")
+            changed.append(True)
+        return set_aside(self, *a, **kw)
+
+    monkeypatch.setattr(Store, "_reset_set_aside", changed_just_before_the_move)
+    session = store.load_config()["session_id"]
+    rc, out, err = _run(capsys, store, *argv)
+    assert rc == 0, (out, err)
+    (line,) = [line for line in out.splitlines() if NOT_LISTED in line]
+    assert str(store.dir / "archived" / session / draft.relative_to(store.dir)) in line, line
