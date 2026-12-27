@@ -11,11 +11,16 @@ SECOND_LOOK_SECONDS = 5
 
 def pending_answers(store, agent, rid, started):
     found = set()
-    for path in store.messages_dir.glob(".*.pending"):
+    try:
+        paths = list(store.messages_dir.glob(".*.pending"))
+    except OSError:  # The folder cannot be listed: the plain notice still goes out.
+        return found
+    for path in paths:
         try:
             data = json.loads(reply_transport._read_bounded_regular(path, reply_transport.MAX_DRAFT_BYTES) or b"{}")
-            if path.stat().st_mtime_ns > started and data["from"] == agent and data["meta"]["request_id"] == rid:
-                found.add((path.name, path.stat().st_ino))
+            info = path.lstat()  # never the file a link points at
+            if info.st_mtime_ns > started and data["from"] == agent and data["meta"]["request_id"] == rid:
+                found.add((path.name, info.st_ino))
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             continue
     return found

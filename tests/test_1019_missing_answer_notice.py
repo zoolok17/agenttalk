@@ -325,3 +325,24 @@ def test_active_question_gate_remains_the_only_voice(tmp_path, one_shot):
     loop.run_loop(store, "beta", lambda _: True, commit_gate=gate, clock=lambda: 0, sleep=lambda _: None,
                   max_turns=1, max_polls=2, **options)
     assert not [m for m in store.messages_for("alpha") if (m.meta or {}).get("missing_answer_request_id")]
+
+
+def test_folder_that_cannot_be_listed_keeps_the_plain_notice(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.send(sender="alpha", recipient="beta", kind="question", body="q", meta={"request_id": "rq-list"})
+    real_glob = type(store.messages_dir).glob
+    refused = []
+
+    def refuse_pending(path, pattern, *args, **kwargs):
+        if pattern == ".*.pending":
+            refused.append(path)
+            raise PermissionError(13, "Permission denied")
+        return real_glob(path, pattern, *args, **kwargs)
+
+    monkeypatch.setattr(type(store.messages_dir), "glob", refuse_pending)
+    loop.run_loop(store, "beta", lambda _: True, clock=lambda: 0, sleep=lambda _: None, max_turns=1)
+
+    notices = [m for m in store.messages_for("alpha") if (m.meta or {}).get("missing_answer_request_id")]
+    assert refused and len(notices) == 1
+    assert "no answer was stored" in notices[0].body

@@ -1909,6 +1909,8 @@ def _damaged_advice(names, idless, *, warning=False, broadcast=False):
                    "look into each, or ask the senders. ")
         follow_up = "leave new requests to the lead" if warning else "use a new request id for work still wanted"
         invalid += barrier_advice.damaged_barrier_steps(follow_up).replace("\n", " ")
+        if not warning and not idless.intersection(names):  # a valid rescind would refuse the same send again
+            invalid += " If the repair was enough, send it again."
     valid = ""
     if idless.intersection(names):
         valid = " A valid rescind (cancellation) has no request id; "
