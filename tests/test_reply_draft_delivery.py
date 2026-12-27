@@ -25,7 +25,8 @@ def _store(tmp_path) -> Store:
 
 
 def _reply_inbox(s: Store, requester: str) -> list:
-    return [m for m in s.messages_for(requester) if m.sender == "beta"]
+    return [m for m in s.messages_for(requester)
+            if m.sender == "beta" and not (m.meta or {}).get("missing_answer_request_id")]
 
 
 # ------------------------------------------------- correlation echo parity

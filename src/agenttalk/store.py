@@ -7124,6 +7124,7 @@ class Store:
         self,
         *,
         since_id: str | None = None,
+        locked: bool = True,
     ) -> tuple[list[Message], list[dict[str, str | None]]]:
         """Return one full-validation snapshot as ``(valid, problems)``.
 
@@ -7143,7 +7144,10 @@ class Store:
         # prevents that legitimate interval from looking like deleted history.
         # Retirement uses the same outer lock ordering, so roster removal cannot
         # race the gate and manufacture a mixed-roster snapshot.
-        with self._retirement_lock(), self._message_publication_lock():
+        # Unlocked readers can observe an in-progress publication as a missing ordered message.
+        with (self._retirement_lock() if locked else contextlib.nullcontext()), (
+            self._message_publication_lock() if locked else contextlib.nullcontext()
+        ):
             valid, problems, present_stems, _scanned, _scan_failures = self._validated_message_snapshot(
                 since_id=since_id,
                 collect_problems=True,
