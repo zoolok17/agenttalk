@@ -11267,7 +11267,7 @@ def _collect_attention_items(store: Store, *, for_agent: str | None, roster: lis
     try:
         holds = [h for a in roster if (h := store.read_config_blocked_hold(a))]
         items += A.config_blocked_items(holds, store.protected_agents(),
-                                        store.operator_facing() or store.sole_lead())
+                                        store.operator_facing() or store.sole_lead(), store.operator_facing())
     except Exception as e:  # noqa: BLE001
         items.append(A.source_error_item("config_blocked", str(e)))
     # questions an agent is stopped at (#1314)
