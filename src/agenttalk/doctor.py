@@ -8,6 +8,7 @@ something is off. Designed so a fresh user can self-diagnose
 
 from __future__ import annotations
 
+import contextlib
 import filecmp
 import json
 import os
@@ -35,6 +36,7 @@ from agenttalk import supervisor_lifecycle
 from agenttalk.store import (
     _SESSION_ID_RE,
     STORE_SCHEMA_CAPABILITIES,
+    NoHardLinks,
     PublicationOrderDamage,
     Store,
     StoreFenceError,
@@ -42,6 +44,7 @@ from agenttalk.store import (
     _is_reparse_point,
     find_root,
     find_stores_upward,
+    hard_link_refusal,
     store_fence_allows,
     validate_agent_name,
 )
@@ -144,6 +147,9 @@ def run(project_root: Path | None = None) -> Report:
     # package's bundled skills, independent of any project store), distinct from the install-
     # freshness checks (_check_skills / _check_devkit).
     report.checks.append(_check_skill_currency())
+    refusal = hard_link_refusal(store.dir) if store.dir.is_dir() else None
+    if refusal is not None:
+        report.checks.append(Check(name="hard_links", status="error", details=str(refusal)))
     report.checks.append(_check_powershell_host(store))
     artifact_check = _check_powershell_artifacts(store)
     if artifact_check is not None:
@@ -186,14 +192,16 @@ def run(project_root: Path | None = None) -> Report:
         if esc_target is not None:  # additive: absent for solo/healthy rosters
             report.checks.append(esc_target)
         report.checks.append(_check_identity_registry(store))
-        report.checks.append(_check_store_hygiene(store))
+        history = _read_history(store)
+        report.checks.append(_check_store_hygiene(store, history))
         deadman_config = _check_deadman_config_source(store)
         if deadman_config is not None:
             report.checks.append(deadman_config)
         report.checks.extend(_check_skills())
         report.checks.append(_check_devkit())
         report.checks.append(_check_codex_config(root))
-        report.checks.append(_check_hmac(store, root))
+        report.checks.append(_check_hmac(store, root, history))
+        history = None  # free it: later checks read the messages again
         report.checks.extend(_check_heartbeats(store))
         waiters = _check_active_waiters(store)
         if waiters is not None:  # additive: absent unless a live waiter exists
@@ -245,6 +253,9 @@ def run(project_root: Path | None = None) -> Report:
         ad_check = _check_attention_dispositions(store)
         if ad_check is not None:  # additive: absent unless torn disposition lines exist
             report.checks.append(ad_check)
+        thread_state = _check_thread_states(store)
+        if thread_state is not None:  # additive: absent unless a thread-state file cannot be read whole
+            report.checks.append(thread_state)
         esc_check = _check_dead_letter_escalations(store)
         if esc_check is not None:  # additive: absent unless an unrouted backstop exists
             report.checks.append(esc_check)
@@ -657,8 +668,10 @@ def _check_detection_commit_gate(store: Store) -> Check:
     """Report the operator launch-policy snapshot and durable breaker state."""
     from agenttalk.wrapper.obligations import (
         POLICY_ENV,
+        POSITION_UNSAVED,
         DetectionCommitGate,
         ResolverState,
+        damaged_records_text,
     )
 
     roster = store.load_config().get("agents", []) or []
@@ -680,6 +693,11 @@ def _check_detection_commit_gate(store: Store) -> Check:
         status["policy_path"] = configured
         rows.append(status)
         has_error = has_error or policy.status == ResolverState.BLOCKED_POLICY
+        has_warn = has_warn or status["status"] == "BLOCKED"
+        # #1342: a plain message leaves no question to name; an unsaved position holds the agent at the next unread one
+        if status.get("reason") == POSITION_UNSAVED and not status.get("stuck_questions"):
+            with contextlib.suppress(OSError, ValueError):
+                status["stuck_messages"] = store.messages_for(agent, since_id=store.cursor(agent))[:1]
         has_warn = has_warn or status.get("breaker", {}).get("tripped") is True
         legacy = status.get("legacy_broadcast", {})
         has_warn = has_warn or bool(status.get("stuck_questions"))
@@ -687,7 +705,11 @@ def _check_detection_commit_gate(store: Store) -> Check:
             legacy.get("unenforced_total", 0)
         ) > 0
     has_warn = has_warn or has_legacy_broadcast
-    details = "; ".join(
+    # The record file is one for all agents; when it cannot be read, a close by hand closes nothing (#1165).
+    broken = next((row for row in rows if row.get("ledger_error")), None)
+    damaged = broken and f"{damaged_records_text(store, broken.get('ledger_files'))} ({broken['ledger_error']}); "
+    has_warn = has_warn or bool(damaged)
+    details = (damaged or "") + "; ".join(
         f"{row['agent']}={row['status']}"
         + (
             f" legacy_unenforced={row['legacy_broadcast']['unenforced_total']}"
@@ -698,6 +720,8 @@ def _check_detection_commit_gate(store: Store) -> Check:
             pc.line(f" stopped at question {q['request_id']} from {q['requester']} ({q['reason']})")
             for q in row.get("stuck_questions") or []
         )
+        + "".join(pc.line(f" stopped at message {m.id} from {m.sender} ({row['reason']})")
+                  for m in row.pop("stuck_messages", []))
         for row in rows
     )
     return Check(
@@ -707,6 +731,9 @@ def _check_detection_commit_gate(store: Store) -> Check:
         fix=(
             f"repair the operator-owned {POLICY_ENV} snapshot before dispatch"
             if has_error else (
+                "agenttalk does not change the record files; while one cannot be read, "
+                "`agenttalk ack --to-request` closes no thread that has a question"
+                if damaged else
                 "audit and reset the tripped compliance breaker before paid dispatch"
                 if any(
                     row.get("breaker", {}).get("tripped") is True for row in rows
@@ -1093,6 +1120,8 @@ def _check_powershell_host(store: Store) -> Check:
                 return early
             codex_loops = early
             record = supervisor_lifecycle.read_selected_host_locked(store)
+    except NoHardLinks:
+        return Check(name="powershell_host", status="warn", details="not checked: see the hard_links finding")
     except (OSError, supervisor_lifecycle.SupervisorLifecycleError) as exc:
         message = str(exc)
         fix = psh.INSTALL_REMEDIATION
@@ -1682,6 +1711,25 @@ def _check_turn_journal(store) -> Check | None:
                  fix=("a journal that did not start means turns were not observed; "
                       "see `agenttalk status`, then restart the wrapper") if worrying else "",
                  data={"agents": labels})
+
+
+def _check_thread_states(store: Store) -> Check | None:
+    """A seat's thread-state file that is there but cannot be read whole (#1165). A close by hand that needs it waits
+    until it can. Reported only, never repaired; absent when every such file reads whole or is missing."""
+    try:
+        damaged = [agent for agent in store.load_config().get("agents") or []
+                   if isinstance(agent, str) and store._threadstate_or_none(agent) is None]
+    except Exception as e:  # noqa: BLE001 - doctor never crashes
+        return Check(name="thread_state", status="warn",
+                     details=f"could not check the thread-state files: {type(e).__name__}")
+    if not damaged:
+        return None
+    return Check(name="thread_state", status="warn",
+                 details="; ".join(f"{pc.line(agent)}: {pc.line(store.threadstate_shown_path(agent))} cannot be read "
+                                   "whole, so a close by hand on its threads waits" for agent in damaged),
+                 fix="if no command is writing it right now, restore that file from a copy or remove it "
+                     "(removing it reopens that seat's closed threads)",
+                 data={"agents": damaged})
 
 
 def _check_attention_dispositions(store) -> Check | None:
@@ -2284,8 +2332,24 @@ def signed_elsewhere(reasons) -> int:
     return sum(1 for reason in reasons if reason.startswith(_signing.KEY_ID_MISMATCH))
 
 
+def _read_history(store: Store):
+    """One read of all messages for store_hygiene and hmac: ``(valid, raw scan)``, or None when it fails."""
+    try:
+        valid, _, _, rows, failures = store._validated_message_snapshot(collect_problems=True)
+    except (OSError, ValueError, RecursionError):
+        return None  # each check then reads for itself and handles the failure its own way
+    if any(reason.startswith("cannot read file: ") for _, _, reason in failures):
+        valid = None  # a file was busy: keep this scan for the invalid report, read again for everything else
+    return valid, (rows, failures)
+
+
 def signed_elsewhere_unchecked(store: Store) -> int:
-    """With signing off here: how many readable messages carry a signature for another project id (#1249).
+    """With signing off here: how many readable messages carry a signature for another project id (#1249)."""
+    return _signed_elsewhere(store, store.valid_messages)
+
+
+def _signed_elsewhere(store: Store, read) -> int:
+    """The count over what ``read`` returns; a read that fails counts none.
 
     Only a message with every field signing adds counts: key_id alone is an ordinary metadata field."""
     project_id = store.project_id()
@@ -2297,12 +2361,12 @@ def signed_elsewhere_unchecked(store: Store) -> int:
                 and isinstance(meta.get("key_id"), str) and meta["key_id"] and meta["key_id"] != project_id)
 
     try:
-        return sum(1 for m in store.valid_messages() if signed_elsewhere_meta(m.meta or {}))
+        return sum(1 for m in read() if signed_elsewhere_meta(m.meta or {}))
     except (OSError, ValueError, RecursionError):
         return 0  # The optional warning must not prevent normal commands from running.
 
 
-def _check_store_hygiene(store: Store) -> Check:
+def _check_store_hygiene(store: Store, history=None) -> Check:
     """Store debris visibility (0.15.0, #17): invalid + quarantined counts.
 
     Counts come from the SAME store methods every other surface uses
@@ -2311,10 +2375,11 @@ def _check_store_hygiene(store: Store) -> Check:
     live invalid files draw a warn, with the inspect-first remediation
     (--dry-run before the move - the install-skills --force lesson).
     """
-    invalid_files = store._invalid_file_entries()
+    valid, raw_scan = history or (None, None)
+    invalid_files = store._invalid_file_entries(scan_result=raw_scan)
     invalid = len(invalid_files)
     quarantined = store.quarantined_count()
-    idless = [f"{message.id}.json" for message in store.valid_messages()
+    idless = [f"{message.id}.json" for message in (store.valid_messages() if valid is None else valid)
               if message.kind == "rescind" and not message.meta.get("request_id")]
     data = {"invalid": invalid, "quarantined": quarantined, "idless_rescinds": idless}
     idless_details = (f"{len(idless)} rescind(s) without a request id: "
@@ -2718,7 +2783,7 @@ def _check_codex_config(project_root: Path) -> Check:
     )
 
 
-def _check_hmac(store: Store, project_root: Path) -> Check:
+def _check_hmac(store: Store, project_root: Path, history=None) -> Check:
     """Verify HMAC signing setup.
 
     Both the project_id (path-derived) and the enforcement signal
@@ -2731,7 +2796,8 @@ def _check_hmac(store: Store, project_root: Path) -> Check:
     project_id = store.project_id()  # always returns (path-derived)
     health = _signing.inspect_key(project_id, project_root)
     if not health.exists:
-        moved = signed_elsewhere_unchecked(store)
+        moved = (signed_elsewhere_unchecked(store) if history is None or history[0] is None
+                 else _signed_elsewhere(store, lambda: history[0]))
         if moved:
             return Check(
                 name="hmac", status="warn",

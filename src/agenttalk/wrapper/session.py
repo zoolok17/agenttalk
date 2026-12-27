@@ -27,6 +27,7 @@ from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime, timezone
 
 from .. import capacity
+from ..store import _refuse_without_hard_links
 
 _CLAUDE_STREAM = ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]
 
@@ -340,6 +341,7 @@ def _backup_session_record(store, agent: str, request_id: str) -> None:
             if not _session_backup_valid(dst):
                 raise OSError("the existing session record backup is not a valid record") from None
         except OSError as exc:
+            _refuse_without_hard_links(dst, exc)
             raise OSError(f"cannot publish session record backup {dst} with a hard link: {exc}") from exc
     finally:
         try:

@@ -157,6 +157,33 @@ test('the needs-you card says PARKED, carries the way to act, and counts as need
   assert.equal(v.chip.needsCount, 1);
 });
 
+// #1342: the held-back card (config_blocked, sent as a gate hold) carries its advice the same way as a park.
+test('#1342: the held-back card shows its full restart command and the no-supervisor words', () => {
+  const advice = 'Repair what it names, then run agenttalk request-restart --for ' + NAME + ' --from ' + LEAD
+    + ' --force-protected (a restart request needs a running supervisor; without one, start ' + NAME
+    + ' again the way it was started).';
+  const held = ATT_ITEM({
+    id: 'config_blocked:' + NAME, source: 'gate', source_label: 'GATE HOLD', title: 'config-blocked hold: ' + NAME,
+    agent: NAME, detail: 'missing_signing_key',
+  });
+  for (const canAct of [false, true]) {
+    const v = M.buildTeamView({
+      nowMs: NOW, generatedMs: NOW, tz: TZ, conn: CONN_OK, ui: {}, canAct,
+      root: root({ agents: [agent(LEAD, { since: 3000 }), agent(NAME)], operator_facing: LEAD }),
+      attention: attention([{ ...held, recommendation: advice }]), chat: null,
+    });
+    const card = v.needs.open.find((c) => c.id === 'config_blocked:' + NAME);
+    assert.ok(card, 'canAct=' + canAct);
+    assert.equal(card.kind, 'GATE HOLD');
+    assert.ok(card.evidence.startsWith('missing_signing_key '), card.evidence);
+    assert.ok(card.evidence.endsWith(advice), card.evidence);
+  }
+  // Another gate hold is not a held-back agent: its card stays as it was.
+  const other = { ...held, id: 'gate_hold:repo:ci', title: 'gate hold', recommendation: advice };
+  const card = team([], attention([other])).needs.open.find((c) => c.id === 'gate_hold:repo:ci');
+  assert.equal(card.evidence, 'missing_signing_key');
+});
+
 test('the parked seat is in the roster but never in the not-for-you list', () => {
   const v = team([parked()], attention([CARD()]));
   const row = v.roster.rows.find((r) => r.name === NAME);

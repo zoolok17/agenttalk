@@ -114,13 +114,15 @@ def test_a_strictly_later_reset_on_return_replaces_the_set_aside_wake(tmp_path):
     assert spawner.calls == 1
 
 
-def test_the_field_goes_when_the_park_closes_during_the_cooldown(tmp_path):
+def test_the_unused_quota_wake_stays_when_an_ordinary_error_closes_the_cooldown(tmp_path):
     store, clock = _park_then_overload(tmp_path)
     assert ledger(store)['quota_wake_epoch'] == CASE1_WAKE
     clock.t = ledger(store)['wake_epoch']
     go(store, Spawner(failed_turn()), clock, polls=1, generation='g2')         # an ordinary failure closes it
     rec = ledger(store)
-    assert 'park_state' not in rec and 'quota_wake_epoch' not in rec
+    assert 'park_state' not in rec and rec['quota_wake_epoch'] == CASE1_WAKE     # still unused and ahead (#351)
+    go(store, Spawner(case1()), clock, polls=1, generation='g2')
+    assert ledger(store)['wake_epoch'] == CASE1_WAKE and 'quota_wake_epoch' not in ledger(store)
 
 
 def test_a_history_with_no_cooldown_never_has_the_field(tmp_path):

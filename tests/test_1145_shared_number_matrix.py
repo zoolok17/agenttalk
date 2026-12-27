@@ -130,8 +130,9 @@ def test_real_reply_and_dashboard_row_refuse_the_wrong_receiver(tmp_path, capsys
                 assert code == 2 and f"from bob:\n  agenttalk reply --to-id {bob_message.id}" in error
             else:
                 rows = web._derive_root_thread_sets(store, store.valid_messages(), ["alice", "bob", "carol"], None)
-                bob_rows = [row for row in [*rows.active, *rows.terminal]
-                            if row.get("request_id") == RID and row.get("peer") == "bob"]
+                # the line between Bob and Carol, from either side: a question Bob sends back leaves his own (#1165)
+                bob_rows = [row for row in [*rows.active, *rows.terminal] if row.get("request_id") == RID
+                            and (row.get("peer"), row.get("next_owner")) in (("bob", "carol"), ("carol", "bob"))]
                 assert bob_rows
                 payload = {"to_request": RID, "body": "answer"}
                 question_id = bob_rows[0].get("question_id")

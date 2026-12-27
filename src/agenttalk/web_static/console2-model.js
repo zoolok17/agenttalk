@@ -778,7 +778,9 @@
     else { kind = label || (src === 'other' ? 'OTHER' : src.toUpperCase()); tone = 'warn'; }
     var evidence = str(item.detail, 600);
     // A parked seat's card carries the two ways to act (restart it, or skip the message) as CLI steps.
-    if (src === 'usage_limit_park' && typeof item.recommendation === 'string' && item.recommendation) {
+    // A held-back agent's card (config_blocked, sent as a gate hold) carries its repair-and-restart advice (#1342).
+    var advised = src === 'usage_limit_park' || (src === 'gate' && str(item.id, 200).indexOf('config_blocked:') === 0);
+    if (advised && typeof item.recommendation === 'string' && item.recommendation) {
       // The whole remedy, up to the server's own 1,000-character bound: its last words are the
       // warnings (no dead-letter record; refused for a managed lead-loop agent).
       evidence = (evidence ? evidence + ' ' : '') + str(item.recommendation, 1000);

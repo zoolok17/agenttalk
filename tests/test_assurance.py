@@ -784,7 +784,7 @@ def test_secure_requires_security_deps_and_secrets_evidence(tmp_path: Path, monk
     empty_path = tmp_path / "empty-path"
     empty_path.mkdir()
     monkeypatch.setenv("PATH", str(empty_path))
-    bandit = _fake_tool(tmp_path / "fake_bandit.py", "import sys\nsys.exit(0)\n")
+    bandit = _fake_tool(tmp_path / "fake_bandit.py", "print('{\"results\": []}')\n")
     _manifest(tmp_path, {"tools": {"bandit": {"command": [sys.executable, str(bandit)]}}})
     _baseline(tmp_path)
 

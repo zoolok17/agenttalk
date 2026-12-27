@@ -1285,7 +1285,7 @@ command for the full set.
 | --- | --- |
 | `send` | Point-to-point message. `--kind`, `--to`, `--await-reply`. `--kind task`/`rescind`/`end` are refused here — use their dedicated commands. |
 | `task` | A lead work order (#163). Gated at write time: sender must be the roster's sole `role=lead` or its `operator_facing` liaison (live config, not the caller's claim); the RECIPIENT is checked against the fixed version that first understood `task` (0.88.0) — other seats do not matter — and the send is refused if it predates that floor unless `--force`. `broadcast --kind task` checks only the seats that get a copy. Recipient replies `reply --kind task-response --meta status=accepted\|declined\|done`. |
-| `reply` | Answer the latest received message, or use `--to-request` to answer the current obligation in a thread. Use `--to-id` to answer a specific message. A task response or review result to a rescinded request is refused with exit 3. `--na` is for a non-substantive close (rejected on `review-request`/`proposal`/`task` threads, which need a typed response). |
+| `reply` | Answer the latest received message, or use `--to-request` to answer the current obligation in a thread. Use `--to-id` to answer a specific message. A task response, review result or proposal response to a rescinded request is refused with exit 3. `--na` is for a non-substantive close (rejected on `review-request`/`proposal`/`task` threads, which need a typed response). |
 | `broadcast` | Fan-out to `--to-group`/`--to-role`/`--all`; `--resume` recovers the one incomplete batch under an id. Two live batches under one id with missing active recipients are refused with exit 2; the message names each sender, kind, and missing recipients. After a rescind, `--resume` of a task or review-request batch is refused with exit 3 ("this batch was cancelled; new work needs a new request"); a complete batch still has nothing to resume. |
 | `wait` | Block for the next message. `--to-request` scopes to one thread; `--timeout 0` waits forever. |
 | `recv` / `drain` | Read without blocking; `drain` consumes everything currently queued. |
@@ -1357,7 +1357,7 @@ typed-evidence shape at the milestone level.
 | `escalate` | Route a question to the operator-facing liaison. |
 | `attention` | Operator attention queue. |
 | `overview [--json] [--enable-budget]` | One read-only screen, in plain words: what needs attention, who is waiting for whom, and how each agent is doing, built from the same data as the dashboard. It never moves a cursor, changes the store or starts work. Paid-model spend appears only with `--enable-budget`. In a seat, `/agenttalk` (Claude Code) or `$agenttalk` (Codex) runs it. |
-| `rescind` | Withdraw a request. Later task responses and review results are refused with exit 3. |
+| `rescind` | Withdraw a request. Later task responses, review results and proposal responses are refused with exit 3. |
 | `barrier` | Epoch barrier operations. |
 | `relay` | Relay between agents/liaison. |
 | `prune` | Housekeeping over stale state. |
@@ -1552,7 +1552,7 @@ stays alive and says so. This is on by default.
 | --- | --- |
 | Start the seat again now (one try) | `agenttalk request-restart --for <agent>`. It needs a running supervisor; without one, stop the wrapper and start it again. A protected seat (the operator-facing liaison or a lead) also needs `--force-protected` and, because a parked seat is alive, `--acknowledge-live-protected-kill`. `--clear-restart-budget` alone does not relaunch. |
 | Skip the parked message | `agenttalk ack --for <agent> --id <message id>`. It moves the seat past the message **without processing it and without a dead-letter record**, so it cannot be requeued from the dead-letter sink. It is refused for a managed lead-loop agent. |
-| Get the old behaviour back | Set `AGENTTALK_STOP_RETRIES_AT_LIMIT` to `0`, `false`, `off` or `no` (any capitals, spaces around it are ignored) in the wrapper's environment. It is read once when the wrapper starts. Any other value, or leaving it unset, keeps the park on. The one switch covers all three kinds of park: a usage limit, and the overloaded and throttled cool-downs described below. A message that already carries a park when you switch it off is driven as before, but the attempts and the time it spent parked stay out of its disposal counts. |
+| Get the old behaviour back | Set `AGENTTALK_STOP_RETRIES_AT_LIMIT` to `0`, `false`, `off` or `no` (any capitals, spaces around it are ignored) in the wrapper's environment. It is read once when the wrapper starts. Any other value, or leaving it unset, keeps the park on. The one switch covers all three kinds of park: a usage limit, and the overloaded and throttled cool-downs described below. A message that already carries a park when you switch it off is driven as before, but the attempts and the time it spent parked stay out of its disposal counts. A try that was set aside (see `quota_wake_epoch` below) is forgotten as soon as the switched-off wrapper reaches that message, also when its park had already ended: switching the park on again does not bring it back. |
 
 `agenttalk doctor` warns about a seat parked for more than 24 hours (set
 `AGENTTALK_USAGE_PARK_WARN_AFTER_HOURS` to change it) and lists a park notice that never reached
@@ -1630,7 +1630,7 @@ that is not parked has no file.
 | `reset_epoch` | integer or null | When the provider says the allowance comes back: whole seconds since 1970, UTC. See "Reset and window" below. `null` when no reset time is known. |
 | `wake_epoch` | integer or null | When the wrapper will try again by itself, in the same unit (the reset plus 30 seconds). `null` when it will not: no reset known, or that try was already used. |
 | `message_id` | text | The message the seat is holding. |
-| `parked_at` | text or null | When the **current** park began: the moment the wrapper saw the provider's refusal, as an ISO 8601 UTC time that may carry fractional seconds. It does not change when the file is refreshed or when a later try is refused for a usage limit again. If a try fails for another reason, that park ends; a later limit refusal of the same message starts a new park with a new time. |
+| `parked_at` | text or null | When the **current** park began: the moment the wrapper saw the provider's refusal, as an ISO 8601 UTC time that may carry fractional seconds. It does not change when the file is refreshed or when a later try is refused for a usage limit again. If a try fails for another reason, that park ends; a later limit refusal of the same message starts a new park with a new time. A try planned at the reset and never used comes back with it, while it is still ahead. |
 | `wrapper_generation` | text or null | Identifies the wrapper run that wrote the file. |
 | `updated_at_epoch` | integer | When the wrapper last refreshed the file: whole seconds since 1970, UTC. It shows that the wrapper is alive. It is **not** a new observation from the provider. |
 
@@ -1733,6 +1733,7 @@ switch controls it together with the usage-limit park above.
   it is still ahead. It is trusted only when it is exactly the reset's own retry (the latest proven
   reset plus the 30-second margin); any other saved time is dropped and nothing is armed. A later reset
   replaces it; a retry that was already used is never set aside or re-armed.
+  The same unused retry is also kept when an ordinary failure ends the park. Switching the park off forgets it.
 - If a try meets a proven usage limit, the park becomes a usage-limit park (with its marker and its
   rules); if it meets something else that is not a provider wait, the cool-down ends and the message is
   handled as any failure.
@@ -2016,6 +2017,9 @@ per-user folders: the secrets (API key, front token, internal token),
 `install.json` and the spend ledger, because the gateway checks the front
 token against the ledger when it starts. Deleting the project folder does
 not remove the per-user items above.
+
+To take a team to another computer, follow [Move a team to another
+computer](https://github.com/zoolok17/agenttalk/blob/master/docs/OPERATIONS.md#move-a-team-to-another-computer).
 
 ### Windows notes
 

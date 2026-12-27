@@ -819,15 +819,19 @@ def test_a_cancelled_broadcast_keeps_its_own_refusal(team, run):
     assert rc == 3 and "this batch was cancelled" in err and _ids(team) == before
 
 
-def test_a_dead_lettered_task_is_still_requeued_and_answered_after_the_rescind(team, run):
+def test_a_dead_lettered_task_is_not_requeued_after_the_rescind(team, run):
+    """#1354 (was: still requeued and answered): the request was withdrawn after it was sent, so its dead letter is
+    not sent again and the withdrawn work does not come back."""
     from test_dead_letter import _dead_payload
 
     dead = _send(team)
     _send(team, rid=RID, recipient="beta")  # keeps the request visible for the rescind
     _dead_payload(team, dead, agent="alpha")
     _ok(run(*RESCIND))
-    _ok(run("dead-letter", "requeue", "--agent", "alpha", "--id", dead.id, "--force-resolved", "--reason", "retry"))
-    _ok(run(*_done()))
+    before = _ids(team)
+    rc, _, err = run("dead-letter", "requeue", "--agent", "alpha", "--id", dead.id, "--force-resolved", "--reason", "x")
+    assert rc == 3 and "was rescinded by lead" in err and "new request id" in err and _ids(team) == before
+    assert run(*_done())[0] != 0 and _ids(team) == before  # alpha has no request left to answer
 
 
 def test_a_requeue_is_refused_when_the_rescind_also_counts_against_it(team, run):

@@ -160,7 +160,11 @@ def test_package_acquisition_site_inventory():
         # lock (rank 180).
         # The first holds no ordered lock: it lets 180 go before it takes the ledger lock (170). The second is at the
         # end of a replay, which may hold publication (160) and the ledger (170); 180 after those is ascending.
-        "wrapper/obligations.py": 72, "wrapper/turn_watchdog.py": 1, "wrapper/unsent_drafts.py": 6,
+        # 72 -> 73 (#1165): `note_manual_close` takes message-publication (160) before the ledger (170), so no
+        # message is published between its list of unread messages and the record of the close. Its one caller,
+        # `ack --to-request`, holds no lock, and nothing inside takes another; the gate's other methods use the same
+        # order.
+        "wrapper/obligations.py": 73, "wrapper/turn_watchdog.py": 1, "wrapper/unsent_drafts.py": 6,
         "wrapper/draft_proof.py": 1,
         # wrapper/loop.py 0 -> 1 (#1294): `_dispose` sets a message aside under the publication lock (rank 160) when
         # no commit gate has to check it (no gate, a move that is already under way, or no resolution). Every

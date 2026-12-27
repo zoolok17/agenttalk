@@ -830,7 +830,8 @@ def test_the_operator_line_for_a_direct_question_names_the_question(tmp_path, ca
     assert follow(bus, hints["alice"]) == "alice"
     assert list(owed_hints(bus, capsys)) == ["bob"]
     assert hints == {"alice": (
-        f"agenttalk relay operator-answer --to-request {RID} --to-id {question.id} --file <answer-file>"
+        f"agenttalk --root {shlex.quote(str(bus.root.resolve()))} relay operator-answer --to-request {RID}"
+        f" --to-id {question.id} --from carol --file <answer-file>"
         "   # OPERATOR INPUT NEEDED — ask your human, then replace <answer-file> with the answer file path"
     )}
 
@@ -1919,8 +1920,7 @@ def test_check_after_the_only_askers_cancel_has_no_new_reason(tmp_path, capsys, 
 
 @pytest.mark.parametrize("where", ["reply", "dashboard"])
 def test_the_answer_to_withdrawn_work_is_refused_and_never_goes_to_another_asker(tmp_path, where):
-    """Alice sends Carol work and a question and withdraws them; then Bob asks. The answer to Alice's work went to Bob.
-    The reply refuses it; the dashboard sends a proposal answer to Alice, as before #1122."""
+    """Alice withdraws her work and question, then Bob asks; both answer paths refuse Alice's withdrawn work."""
     bus = setup_four(tmp_path)
     bus.set_role("carol", "lead")
     kind = "review-request" if where == "reply" else "proposal"  # the dashboard answers only a proposal by its kind
@@ -1935,8 +1935,10 @@ def test_the_answer_to_withdrawn_work_is_refused_and_never_goes_to_another_asker
         intent = bus.write_intent("reply", {"to_request": RID, "body": "answer", "reply_kind": "proposal-response",
                                             "status": "accepted"})
         intents.drain_intents(bus, pid=123, max_per_tick=1)
-        assert bus.read_intent(intent["intent_id"])["state"] == "applied"
-    assert [m.recipient for m in bus.valid_messages()[len(before):]] == ([] if where == "reply" else ["alice"])
+        result = bus.read_intent(intent["intent_id"])
+        assert result["state"] != "applied"
+        assert "rescind" in result["error"].lower()
+    assert bus.valid_messages()[len(before):] == []
 
 
 @pytest.mark.parametrize("history", [["alice work", "bob direct", "dave direct"],
@@ -2028,12 +2030,12 @@ def send_alices(bus, kind, rid=RID, **meta):
 
 @pytest.mark.parametrize("kind", WORK)
 def test_table_1_a_typed_answer_to_withdrawn_work_is_refused_when_another_seat_asks(tmp_path, kind):
-    """Alice sends work and withdraws it, Bob asks, Carol gives a typed answer: refused; for a proposal: Alice."""
+    """Alice sends work and withdraws it, Bob asks, Carol gives a typed answer: refused."""
     bus = setup_four(tmp_path)
     send_alices(bus, kind)
     assert run(bus, "rescind", "--from", "alice", "--to-request", RID, "-m", "withdrawn", "--quiet") == 0
     ask(bus, "bob", "direct")
-    assert typed_answer(bus, kind) == ((0, ["alice"]) if kind == "proposal" else (3, []))
+    assert typed_answer(bus, kind) == (3, [])
 
 
 @pytest.mark.parametrize("kind", WORK)
@@ -2082,9 +2084,8 @@ def test_table_4_a_command_for_replaced_work_goes_to_its_sender_when_another_sea
     assert typed_answer(bus, kind) == (0, ["alice"])
 
 
-def test_table_6_a_dashboard_answer_to_a_withdrawn_proposal_goes_to_its_sender_when_another_seat_asks(tmp_path):
-    """Alice's proposal is withdrawn, Bob asks, the proposal is answered on the dashboard: Alice. The dashboard gives a
-    typed answer only to a proposal, so this line has no task or review."""
+def test_dashboard_answer_to_withdrawn_proposal_is_refused_when_another_seat_asks(tmp_path):
+    """A question under the same number does not make a withdrawn proposal answerable."""
     bus = setup_four(tmp_path)
     bus.set_role("carol", "lead")
     send_alices(bus, "proposal")
@@ -2095,8 +2096,10 @@ def test_table_6_a_dashboard_answer_to_a_withdrawn_proposal_goes_to_its_sender_w
         "reply", {"to_request": RID, "body": "answer", "reply_kind": "proposal-response", "status": "accepted"}
     )
     intents.drain_intents(bus, pid=123, max_per_tick=1)
-    assert bus.read_intent(intent["intent_id"])["state"] == "applied"
-    assert [m.recipient for m in bus.valid_messages()[before:]] == ["alice"]
+    result = bus.read_intent(intent["intent_id"])
+    assert result["state"] != "applied"
+    assert "rescind" in result["error"].lower()
+    assert bus.valid_messages()[before:] == []
 
 
 @pytest.mark.parametrize("kind", WORK)
