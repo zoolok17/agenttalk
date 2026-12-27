@@ -126,6 +126,22 @@ def test_t4_unread_note_reply_draft_and_saved_state_are_listed(tmp_path, capsys)
     assert draft.exists() and saved.exists()
 
 
+def test_p1_a_second_question_under_the_same_number_stops_the_old_command(tmp_path, capsys):
+    """The reviewer's case: the summary line stays the same, but the mark covers the messages behind it."""
+    store = _team(tmp_path)
+    first = store.send(sender="lead", recipient="alpha", kind="question", body="first", meta={"request_id": "r-open"})
+    store.advance_cursor("alpha", first.id)
+    _, _, err = _run(capsys, store, "reset", "--archive")
+    argv, mark = _go_on(err)
+    second = store.send(sender="lead", recipient="alpha", kind="question", body="other", meta={"request_id": "r-open"})
+    store.advance_cursor("alpha", second.id)
+    rc, out, err = _run(capsys, store, *argv)
+    assert rc == 2, (out, err)
+    assert "changed since" in err, err
+    assert _go_on(err)[1] != mark
+    assert {f"{first.id}.json", f"{second.id}.json"} <= set(_files(store))
+
+
 def test_help_names_what_moves_and_what_stays_and_warns(capsys):
     with pytest.raises(SystemExit):
         cli.main(["reset", "--help"])

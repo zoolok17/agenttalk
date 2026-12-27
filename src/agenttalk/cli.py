@@ -15706,11 +15706,13 @@ def _reset_open_work(store: Store) -> list[str]:
 def cmd_reset(args: argparse.Namespace) -> int:
     """Clear messages/cursors/heartbeats and start a fresh session."""
     store = _get_store(args)
+    # the mark covers the files too: two questions under one number make one line (messages, saved states, drafts)
+    seen = sorted(p.name for d in ("messages", "checkpoints", "state/reply-drafts") for p in (store.dir / d).rglob("*"))
     open_work = _reset_open_work(store)
-    if open_work and args.seen_list != (mark := hashlib.sha256("\n".join(open_work).encode("utf-8")).hexdigest()[:8]):
+    if open_work and args.seen_list != (mark := hashlib.sha256("\n".join(open_work + seen).encode()).hexdigest()[:8]):
         ready = re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", root := str(store.root)) and not root.startswith("-")
         sys.stderr.write(
-            f"agenttalk reset: {'the list has changed since; ' if args.seen_list else ''}nothing was moved. "
+            f"agenttalk reset: {'the store has changed since; ' if args.seen_list else ''}nothing was moved. "
             "This open work would drop out of every list:\n"
             + "".join(f"  - {line}\n" for line in open_work)
             + "Finish it first, or send it again after the reset under a new request id. To reset anyway, run:\n  "
@@ -23252,8 +23254,7 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Move old messages/state/sessions to "
                            ".agenttalk/archived/<session_id>/ instead of "
                            "deleting active state.")
-    prst.add_argument("--seen-list", metavar="MARK",
-                      help="Go on despite the open work listed with this mark; a changed list stops again.")
+    prst.add_argument("--seen-list", metavar="MARK", help="Go on despite the open work listed with this mark.")
     prst.set_defaults(func=cmd_reset)
 
     pd = sub.add_parser(
