@@ -7367,27 +7367,20 @@ class Store:
 
     def read_heartbeat(self, agent: str) -> datetime | None:
         """Return the parsed heartbeat timestamp, or None if absent/unreadable."""
+        return self.read_heartbeat_status(agent)[0]
+
+    def read_heartbeat_status(self, agent: str) -> tuple[datetime | None, bool]:
+        """Return the timestamp and whether reading failed. A wrapper can deliberately remove its file."""
         p = self.state_dir / f"{agent}.heartbeat"
-        if not p.exists():
-            return None
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError):  # bytes that are not text are a damaged file too (#1207)
-            return None
-        if not raw:
-            return None
-        # Accept either trailing Z or +00:00 form
-        normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
-        try:
+            normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
             dt = datetime.fromisoformat(normalized)
-        except ValueError:
-            return None
-        # Heartbeat is observability only — reject any timezone-less file
-        # so a malformed write can't crash `status` via naive vs aware
-        # datetime subtraction.
-        if dt.tzinfo is None:
-            return None
-        return dt
+        except FileNotFoundError:
+            return None, False
+        except (OSError, ValueError):
+            return None, True
+        return (dt, False) if dt.tzinfo is not None else (None, True)
 
     @staticmethod
     def _bounded_heartbeat_age_seconds(
