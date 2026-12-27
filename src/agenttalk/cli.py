@@ -19478,8 +19478,15 @@ def cmd_reply_refusal(args: argparse.Namespace) -> int:
         print(f"---- resolved: {resolved} ----")
         print(f"reason: {pc.line(record.get('reason'))}")
         print(f"draft path: {pc.line(record.get('draft_path'))}")
-        print("---- an answer may already be there: look first. Re-publish recipe (run as the affected seat) ----")
-        print(pc.cmd("agenttalk reply --from {a} --to-id {m} --file {f}", a=args.agent,
+        print("---- re-publish recipe (run as the affected seat) ----")
+        rid = pc.meta_text((record.get("correlation") or {}).get("request_id") or "of this answer")
+        print(f"First look at request {rid}: " + pc.cmd("agenttalk threads --for {a} --all", a=args.agent))
+        print("Send this text only when the request has no answer yet and still wants one.")
+        task = record.get("intended_kind") == "task-response"
+        if task:
+            print("Change the status when the work is not finished.")
+        kind = " --kind task-response --meta status=done" if task else ""
+        print(pc.cmd("agenttalk reply --from {a} --to-id {m}" + kind + " --file {f}", a=args.agent,
                      m=record.get("original_message_id"), f=record.get("draft_path"),
                      lookup="the whole path is on the draft path: line above",
                      source="is on the draft path: line above", shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS))
