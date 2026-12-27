@@ -54,6 +54,7 @@ CLASS_GATEWAY_HELD = "gateway_held"
 # A message PARKED on a provider usage limit (usage_park): kept at the head, never retried
 # on a timer, never disposed. Its own word - never "config_blocked".
 CLASS_USAGE_LIMIT = usage_park.CLASS_USAGE_LIMIT
+CONNECTION_OUTAGE_LIMIT_SECONDS = 2 * 60 * 60
 
 # #205: the classifier summary prefix for a child that produced NO turn-start and NO
 # model output before exiting (run._classify_drive_failure's last-resort branch, e.g. a
@@ -1533,7 +1534,10 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             saved = data.get("provider_outage")
             outage_memory = dict(saved) if isinstance(saved, dict) else {}
         if change == "failed":
+            outage_memory.setdefault("connection_at", _now_epoch())
             outage_memory["tries"] = _safe_int(outage_memory.get("tries")) + 1
+        elif change == "connection":
+            outage_memory.setdefault("connection_at", _now_epoch())
         elif change in ("routed", "unrouted"):
             outage_memory["notice_tries"] = _safe_int(outage_memory.get("notice_tries")) + 1
             outage_memory["notice_routed"] = change == "routed"
@@ -1725,6 +1729,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 # again here, at its current step, and the head is NOT probed at once.
                 rec = store.rearm_cooldown_wake(agent, head_id, now_epoch=now_e) or rec
             wake_is_due = usage_park.wake_due(rec, now_e)
+            if rec.get("park_detail") == "connection":
+                started = _outage_state().get("connection_at", _iso_epoch(rec.get("parked_at")) or now_e)
+                wake_is_due = wake_is_due or now_e >= started + CONNECTION_OUTAGE_LIMIT_SECONDS
             if (cooling or rec.get("parked_generation") == park_generation) and not wake_is_due:
                 _park_usage_limit(record, rec, idle=False)
                 return True, None
@@ -2227,7 +2234,12 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 if usage_probe is not None:
                     _drop_marker()
                 outcome = _as_outcome(drive(dispatch_record))
-                if outcome.limit_fact != usage_park.FACT_OUTAGE and _outage_state():
+                if outcome.limit_detail == "connection":
+                    started = _outage_state("connection")["connection_at"]
+                    if _now_epoch() >= started + CONNECTION_OUTAGE_LIMIT_SECONDS:
+                        outcome = replace(outcome, failure_class=CLASS_AMBIGUOUS, limit_fact=None)
+                if (outcome.limit_fact != usage_park.FACT_OUTAGE and outcome.limit_detail != "connection"
+                        and _outage_state()):
                     _outage_state("clear")
                 action_infra = (
                     outcome.bus_action_infra or outcome.failure_class == CLASS_INFRA

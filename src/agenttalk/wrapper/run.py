@@ -3351,7 +3351,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 _session.observe_event(session_state, raw)   # capture codex thread_id
                 sig["conversation_fold"].note(raw)           # W1: this conversation's size
                 if isinstance(raw, dict) and cli == "claude" and raw.get("type") == "assistant":
-                    sig["connection_error"] = (raw.get("error") == "server_error" and
+                    sig["connection_error"] = (active_checked and raw.get("error") == "server_error" and
                                                (raw.get("isApiErrorMessage") is True or
                                                 raw.get("is_api_error_message") is True))
                 elif isinstance(raw, dict) and cli == "claude" and raw.get("type") == "result":
@@ -3359,10 +3359,6 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                                                _result_api_status(raw) is None and
                                                str(raw.get("result") or "").startswith(
                                                    "API Error: Can't reach the API server"))
-                elif isinstance(raw, dict) and cli == "codex" and raw.get("type") == "turn.failed":
-                    text = _dict_or_empty(raw.get("error")).get("message")
-                    sig["connection_error"] = text == (
-                        "stream disconnected before completion: No such host is known. (os error 11001)")
                 if trace is not None and cli == "claude":
                     usage = _result_usage(raw)
                     if usage is not None:
@@ -3575,7 +3571,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     and not _usage_park.local_cause_present(sig) and
                     (sig.get("connection_error") or
                      cli == "claude" and sig.get("soft_stream", {}).get("provider_outage"))):
-                return {"limit_fact": _usage_park.FACT_OUTAGE, "limit_provider": cli}
+                return {"limit_fact": _usage_park.FACT_OUTAGE, "limit_provider": cli,
+                        "limit_detail": "connection" if sig.get("connection_error") else None}
             soft = _soft_limit_fact(sig, failure_class) if park_on else None
             if soft is None and park_on and checked:
                 soft = _stopping_fact(sig, failure_class)

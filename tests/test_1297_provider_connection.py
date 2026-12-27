@@ -4,8 +4,19 @@ import json
 
 import pytest
 
-from agenttalk.wrapper import run, session
-from test_1258_allowance_stop_waits import ANSWER, SEAT, Model, Steps, _question, _store, nonces, replies, serve
+from agenttalk.wrapper import loop, run, session
+from test_1258_allowance_stop_waits import (
+    ANSWER,
+    SEAT,
+    Model,
+    Steps,
+    _question,
+    _store,
+    admission,
+    nonces,
+    replies,
+    serve,
+)
 from test_usage_park_loop import T0
 
 
@@ -19,20 +30,15 @@ def prior_wrapper_exited(monkeypatch):
 
 
 def events(provider):
-    if provider == "claude":
-        return [
-            {
-                "type": "assistant",
-                "error": "server_error",
-                "isApiErrorMessage": True,
-                "message": {"content": [{"type": "text", "text": CLAUDE_ERROR}]},
-            },
-            {"type": "result", "is_error": True, "result": CLAUDE_ERROR},
-        ]
+    assert provider == "claude"
     return [
-        {"type": "thread.started", "thread_id": "t-1"},
-        {"type": "turn.started"},
-        {"type": "turn.failed", "error": {"message": CODEX_ERROR}},
+        {
+            "type": "assistant",
+            "error": "server_error",
+            "isApiErrorMessage": True,
+            "message": {"content": [{"type": "text", "text": CLAUDE_ERROR}]},
+        },
+        {"type": "result", "is_error": True, "result": CLAUDE_ERROR},
     ]
 
 
@@ -45,12 +51,11 @@ class TimedModel(Model):
         return "limit" if self.clock.now() < T0 + 600 else "answer"
 
 
-@pytest.mark.parametrize("provider", ["claude", "codex"])
-def test_connection_outage_preserves_and_answers_the_checked_question(tmp_path, provider):
+def test_connection_outage_preserves_and_answers_the_checked_question(tmp_path):
     store = _store(tmp_path)
     question = _question(store)
     clock = Steps(T0)
-    model = TimedModel(tmp_path, provider, clock)
+    model = TimedModel(tmp_path, "claude", clock)
     serve(store, model, clock, "first", polls=1)
     assert replies(store, question.id) == []
     assert (store.attempt_record(SEAT, question.id) or {}).get("park_kind") == "outage"
@@ -61,7 +66,27 @@ def test_connection_outage_preserves_and_answers_the_checked_question(tmp_path, 
     assert next(iter(ledger["obligations"].values()))["paid_dispatches_total"] == 1
 
 
-def outcome(tmp_path, provider, payload):
+def test_connection_recovers_after_23_minutes(tmp_path):
+    class OutageModel(TimedModel):
+        def _step(self):
+            return "limit" if self.clock.now() < T0 + 23 * 60 else "answer"
+
+    store = _store(tmp_path)
+    question = _question(store)
+    clock = Steps(T0)
+    model = OutageModel(tmp_path, "claude", clock)
+    notices = []
+    serve(store, model, clock, "first", polls=1, notices=notices)
+    assert replies(store, question.id) == []
+    assert (store.attempt_record(SEAT, question.id) or {}).get("park_kind") == "outage"
+    serve(store, model, clock, "second", polls=30, notices=notices)
+    assert clock.now() >= T0 + 23 * 60
+    assert replies(store, question.id) == [ANSWER]
+    assert len(notices) <= 1
+    assert len(set(nonces(model))) == 1
+
+
+def outcome(tmp_path, provider, payload, *, checked=True):
     store = _store(tmp_path)
     drive = run.make_drive(
         store,
@@ -74,7 +99,10 @@ def outcome(tmp_path, provider, payload):
         render=False,
         usage_limit_park=True,
     )
-    return drive({"id": "m1", "from": "alpha", "kind": "message", "body": "hi", "owed_action": {"draft_path": "x"}})
+    record = {"id": "m1", "from": "alpha", "kind": "message", "body": "hi"}
+    if checked:
+        record["owed_action"] = {"draft_path": "x"}
+    return drive(record)
 
 
 @pytest.mark.parametrize("provider", ["claude", "codex"])
@@ -98,8 +126,8 @@ def test_server_error_does_not_hide_a_specific_non_outage_status(tmp_path, statu
     assert outcome(tmp_path, "claude", payload).limit_fact != "outage"
 
 
-def test_an_unrelated_error_with_connection_words_is_not_an_outage(tmp_path):
-    payload = [{"type": "turn.failed", "error": {"message": CODEX_ERROR + ": authentication failed (401)"}}]
+def test_unverified_codex_terminal_connection_error_stays_an_ordinary_failure(tmp_path):
+    payload = [{"type": "turn.failed", "error": {"message": CODEX_ERROR}}]
     assert outcome(tmp_path, "codex", payload).limit_fact != "outage"
 
 
@@ -136,3 +164,69 @@ def test_alternating_server_and_connection_outages_send_only_one_notice(tmp_path
     assert replies(store, question.id) == [ANSWER]
     assert len(notices) == 1
     assert len(set(nonces(model))) == 1
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_persistent_connection_error_stops_waiting_after_two_hours(tmp_path, restart):
+    class RecordingModel(Model):
+        def __init__(self, root, clock):
+            super().__init__(root, "claude", "limit", limit=events("claude"))
+            self.clock = clock
+            self.starts = []
+
+        def spawn(self, argv, stdin):
+            self.starts.append(self.clock.now())
+            return super().spawn(argv, stdin)
+
+    store = _store(tmp_path)
+    question = _question(store)
+    clock = Steps(T0)
+    model = RecordingModel(tmp_path, clock)
+    notices = []
+    if restart:
+        serve(store, model, clock, "first", polls=3, notices=notices)
+    serve(store, model, clock, "second", polls=40, notices=notices)
+    assert clock.now() >= T0 + 7200
+    assert min(start for start in model.starts if start >= T0 + 7200) == T0 + 7200
+    assert len(model.turns) < 10
+    assert replies(store, question.id) == []
+    assert (store.attempt_record(SEAT, question.id) or {}).get("park_state") != "parked"
+    assert admission(store)["state"] == "delivery_failed"
+    assert len(notices) == 1
+
+
+def test_server_500_keeps_its_existing_wait_after_two_hours(tmp_path):
+    store = _store(tmp_path)
+    question = _question(store)
+    clock = Steps(T0)
+    payload = [{"type": "result", "is_error": True, "api_error_status": 500}]
+    model = Model(tmp_path, "claude", "limit", limit=payload)
+    serve(store, model, clock, "wrapper", polls=40)
+    assert clock.now() >= T0 + 7200
+    assert (store.attempt_record(SEAT, question.id) or {}).get("park_state") == "parked"
+
+
+def test_the_assistant_error_marker_is_required(tmp_path):
+    payload = events("claude")
+    del payload[0]["isApiErrorMessage"]
+    assert outcome(tmp_path, "claude", payload).limit_fact != "outage"
+
+
+def test_unchecked_connection_error_keeps_ordinary_failure_class(tmp_path):
+    result = outcome(tmp_path, "claude", events("claude"), checked=False)
+    assert result.failure_class == loop.CLASS_AMBIGUOUS
+    assert result.limit_fact is None
+
+
+def test_deadline_starts_with_first_server_failure(tmp_path):
+    store = _store(tmp_path)
+    question = _question(store)
+    clock = Steps(T0)
+    first_error = [{"type": "result", "is_error": True, "api_error_status": 500}]
+    model = Model(tmp_path, "claude", "limit", limit=first_error)
+    serve(store, model, clock, "first", polls=1)
+    model.limit = events("claude")
+    clock.t = T0 + 7200
+    serve(store, model, clock, "second", polls=1)
+    assert len(model.turns) == 2
+    assert (store.attempt_record(SEAT, question.id) or {}).get("park_state") != "parked"
