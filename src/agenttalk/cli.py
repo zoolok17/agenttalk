@@ -19478,8 +19478,21 @@ def cmd_reply_refusal(args: argparse.Namespace) -> int:
         print(f"---- resolved: {resolved} ----")
         print(f"reason: {pc.line(record.get('reason'))}")
         print(f"draft path: {pc.line(record.get('draft_path'))}")
-        print("---- an answer may already be there: look first. Re-publish recipe (run as the affected seat) ----")
-        print(pc.cmd("agenttalk reply --from {a} --to-id {m} --file {f}", a=args.agent,
+        print("---- re-publish recipe (run as the affected seat) ----")
+        rid = isinstance(c := record.get("correlation"), dict) and isinstance(n := c.get("request_id"), str) and n
+        sender = pc.meta_text(record["original_from"]) if record.get("original_from") else "the sender"
+        print(f"First look at request {pc.meta_text(rid)}: " + pc.cmd("agenttalk threads --for {a} --all", a=args.agent)
+              if rid else f"This saved record has no usable request number. Ask {sender} whether "
+              f"message {pc.meta_text(record.get('original_message_id'))} still needs an answer.")
+        print("Send this text only when the request has no answer yet and still wants one.")
+        if rid:
+            print("A file that another program holds can hide an answer from this list. "
+                  f"If delivery was not confirmed, ask {sender} before you send.")
+        task = record.get("intended_kind") == "task-response"
+        if task:
+            print("Change the status when the work is not finished.")
+        kind = " --kind task-response --meta status=done" if task else ""
+        print(pc.cmd("agenttalk reply --from {a} --to-id {m}" + kind + " --file {f}", a=args.agent,
                      m=record.get("original_message_id"), f=record.get("draft_path"),
                      lookup="the whole path is on the draft path: line above",
                      source="is on the draft path: line above", shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS))
