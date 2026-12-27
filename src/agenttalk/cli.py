@@ -11799,6 +11799,8 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "operator_answer_state_unreadable":
             sys.stderr.write("agenttalk relay operator-answer: could not read current "
                              "operator-answer state; no answer was sent.\n")
+        elif code == "operator_answer_release_failed":
+            sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}\n")
         elif code == "operator_answer_send_rejected":
             sys.stderr.write(f"agenttalk relay operator-answer: send rejected ({result.detail}); "
                              "no answer was sent.\n")
@@ -12499,6 +12501,23 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                     _dispatch_vendors=vendors,
                     _broadcast_copy=True,
                 )
+            except LockReleaseError as e:
+                if not hasattr(e, "saved_message"):
+                    failure = e
+                    break
+                delivered = sorted(existing | {m.recipient for m in sent_resume} | {r})
+                manifest = {"batch_id": resume, "delivered": delivered,
+                            "missed": [name for name in to_send if name not in delivered]}
+                if dropped:
+                    manifest["dropped"] = sorted(dropped)
+                _after_durable_write(True, None, resume_force_notice)
+                if getattr(args, "json", False):
+                    print(json.dumps(manifest, indent=2))
+                else:
+                    print(f"delivered=[{', '.join(delivered)}]")
+                    print(f"missed=[{', '.join(manifest['missed'])}]")
+                sys.stderr.write(f"agenttalk broadcast: {e}\n")
+                return 5
             except store_mod.CancelledBroadcastRefused:  # #1043: before the catch-all, so it is never exit 5
                 cancelled = True
                 break
@@ -12706,6 +12725,20 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 _reask_audience=recipients if index == 0 and args.kind in work_tags.OPENERS else None,
                 _broadcast_copy=True,
             )
+        except LockReleaseError as e:
+            if not hasattr(e, "saved_message"):
+                failure = e
+                break
+            delivered = [m.recipient for m in sent] + [r]
+            missed = [name for name in recipients if name not in delivered]
+            manifest_id = _after_durable_write(True, bid, force_notice, replacement_notice)
+            if getattr(args, "json", False):
+                print(json.dumps({"batch_id": manifest_id, "delivered": delivered, "missed": missed}, indent=2))
+            else:
+                print(f"delivered=[{', '.join(delivered)}]")
+                print(f"missed=[{', '.join(missed)}]")
+            sys.stderr.write(f"agenttalk broadcast: {e}\n")
+            return 5
         except store_mod.CancelledBroadcastRefused as e:
             if not sent:  # #1043: the batch id is the cancelled request id; a re-run meets the same refusal
                 sys.stderr.write(_BROADCAST_CANCELLED)
@@ -16132,6 +16165,11 @@ def cmd_release(args: argparse.Namespace) -> int:
         try:
             sent.append(store.send(sender=sender, recipient=r, body=body,
                                    kind="release", meta=release_meta))
+        except LockReleaseError as e:
+            if hasattr(e, "saved_message"):
+                raise
+            failure = e
+            break
         except Exception as e:  # noqa: BLE001 — account every copy
             failure = e
             break

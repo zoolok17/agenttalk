@@ -1,0 +1,1 @@
+- **A saved message is identified if giving back its lock fails (#1233).** The error gives the message number and a way to check it before sending again. For a group, the report identifies the saved copy and warns that some recipients may still be missing. A failure before saving does not claim that a message was sent.
