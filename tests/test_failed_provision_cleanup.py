@@ -9,7 +9,7 @@ import pytest
 from agenttalk import cli
 
 # The one single-command template the cleanup advice prints (#800): captures skip exactly it, so any other
-# single-command call is still captured and counted.
+# command printed on its own is still captured.
 CONTAINS_TEMPLATES = ["git -C {repo} branch --contains {base}"]
 
 
@@ -1117,7 +1117,7 @@ def test_recovery_deletes_unmerged_base_only_after_the_printed_tip_check(tmp_pat
     real = cli.pc.cmds
 
     def capture(steps, **values):
-        if len(steps) > 1:
+        if list(steps) != CONTAINS_TEMPLATES:
             captured.extend(steps)
         return real(steps, **values)
 
