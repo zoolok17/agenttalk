@@ -746,7 +746,7 @@ means only that the seat's wrapper, and during a turn its assistant, are alive: 
 heartbeat ticking during a turn. A seat's log gaining lines is activity only, not proof that the seat works: the log
 also grows with failures and exits. Two `doctor` warnings are expected for a new team and nothing else:
 `scratch_hygiene` because the team folder is not a Git repository, and `operator_facing` while you, the liaison,
-have never listened yet. Say what they leave unchecked; any other `scratch_hygiene` or `operator_facing` result is a
+have no fresh heartbeat and no `wait` running. Say what they leave unchecked; any other `scratch_hygiene` or `operator_facing` result is a
 real finding.
 
 ### W11. Stopping one seat
