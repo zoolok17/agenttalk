@@ -19482,7 +19482,7 @@ def cmd_reply_refusal(args: argparse.Namespace) -> int:
         rid = isinstance(c := record.get("correlation"), dict) and isinstance(n := c.get("request_id"), str) and n
         sender = pc.meta_text(record["original_from"]) if record.get("original_from") else "the sender"
         print(f"First look at request {pc.meta_text(rid)}: " + pc.cmd("agenttalk threads --for {a} --all", a=args.agent)
-              if rid else f"This message has no request number, so no list shows it. Ask {sender} whether "
+              if rid else f"This saved record has no usable request number. Ask {sender} whether "
               f"message {pc.meta_text(record.get('original_message_id'))} still needs an answer.")
         print("Send this text only when the request has no answer yet and still wants one.")
         if rid:

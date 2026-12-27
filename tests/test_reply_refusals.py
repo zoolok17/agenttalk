@@ -322,7 +322,7 @@ def test_the_printed_commands_for_a_withdrawn_task_publish_nothing(tmp_path, cap
 
 HIDDEN = ("A file that another program holds can hide an answer from this list. "
           "If delivery was not confirmed, ask {who} before you send.")
-UNNUMBERED = ("This message has no request number, so no list shows it. "
+UNNUMBERED = ("This saved record has no usable request number. "
               "Ask {who} whether message {mid} still needs an answer.")
 WANTED = "Send this text only when the request has no answer yet and still wants one."
 
