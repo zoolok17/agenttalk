@@ -1,14 +1,18 @@
 """A busy file during a turn must not cost a finished answer."""
 
+import errno
+import io
+import json
 import sys
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import pytest
 
-from agenttalk import _atomic, reply_transport, wrapper_runtime
+from agenttalk import _atomic, cli, doctor, reply_refusals, reply_transport, wrapper_runtime
 from agenttalk.store import Store
 from agenttalk.wrapper import draft_proof, loop, run, session
+from agenttalk.wrapper_logs import WrapperLifecycleLog
 
 
 @pytest.fixture(params=["fixed", None])
@@ -201,6 +205,111 @@ def test_timeout_keeps_answer_and_tells_lead_once(task, monkeypatch, capsys, onc
     notice, = store.messages_for("lead")
     assert "finished" in notice.body and "example.json" in notice.body and "refused" not in notice.body
     assert str(saved) in notice.body and msg.id in notice.body
+
+
+@pytest.mark.parametrize("fault", ["state/message-publication-order.json", "config.json", "disk full"])
+def test_doctor_can_find_answer_when_notice_also_fails(task, monkeypatch, fault):
+    store, msg, draft = task
+    elapsed, records_at_notice = [], []
+    recipient = store.stopped_agent_notice_recipient
+
+    def check_record(agent):
+        records_at_notice.append(reply_refusals.read_reply_refusal(store, agent, msg.id))
+        return recipient(agent)
+
+    def full(**kwargs):
+        raise OSError(errno.ENOSPC, "disk full")
+
+    def drive(record):
+        finish(record)
+        if fault == "disk full":
+            monkeypatch.setattr(store, "send_operation", full)
+            monkeypatch.setattr(store, "send", full)
+        else:
+            stack.enter_context(held(store, store.dir / fault))
+        return True
+
+    monkeypatch.setattr(store, "stopped_agent_notice_recipient", check_record)
+    with ExitStack() as stack:
+        assert serve(store, drive, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300)) == 1
+    assert store.cursor("worker") == msg.id and not store.messages_for("lead")
+    warning = doctor._check_reply_refused(store)
+    assert warning and warning.status == "warn"
+    item, = warning.data["messages"]
+    saved, = draft.parent.glob("*.md")
+    assert records_at_notice == [reply_refusals.read_reply_refusal(store, "worker", msg.id)]
+    assert item["original_message_id"] == msg.id and item["intended_kind"] == "task-response"
+    assert item["correlation"] == {"request_id": "trial"} and Path(fault).name in item["reason"]
+    assert Path(item["draft_path"]) == saved and saved.read_bytes() == b"finished"
+
+
+def test_unwritable_record_still_allows_notice_and_progress(task, monkeypatch, capsys):
+    store, msg, draft = task
+    elapsed = []
+
+    def busy(**kwargs):
+        raise PermissionError("example.json is busy")
+
+    def unwritable(*args, **kwargs):
+        raise PermissionError("cannot write record")
+
+    monkeypatch.setattr(store, "send_operation", busy)
+    monkeypatch.setattr(reply_refusals, "_atomic_write_text", unwritable)
+    assert serve(store, finish, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300)) == 1
+    assert "cannot write record" in capsys.readouterr().err
+    notice, = store.messages_for("lead")
+    saved, = draft.parent.glob("*.md")
+    assert str(saved) in notice.body and store.cursor("worker") == msg.id
+
+
+def test_one_shot_reports_finished_answer_not_sent(task, monkeypatch, capsys):
+    store, msg, draft = task
+    elapsed = []
+    run_loop = loop.run_loop
+    events = io.StringIO()
+
+    def busy(**kwargs):
+        raise PermissionError("example.json is busy")
+
+    def timed(*args, **kwargs):
+        return run_loop(*args, **kwargs, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300))
+
+    monkeypatch.setattr(store, "send_operation", busy)
+    monkeypatch.setattr(run, "make_drive", lambda *a, **kw: finish)
+    monkeypatch.setattr(loop, "run_loop", timed)
+    assert cli._wrap_loop_mode(store, "worker", cli="codex", base_argv=["codex"], sender="worker",
+                               min_interval=0, render=False, one_shot_request_id="trial",
+                               lifecycle_log=WrapperLifecycleLog("worker", stream=events)) == 1
+    error = capsys.readouterr().err.lower()
+    assert "no turn driven" not in error and "no message on request" not in error
+    assert "finished answer" in error and "could not" in error
+    assert json.loads(events.getvalue().splitlines()[-1])["reason"] == "reply_unsent"
+    assert reply_refusals.read_reply_refusal(store, "worker", msg.id)["draft_path"] == str(draft)
+    assert not store.thread_seen("worker", "trial") and draft.read_bytes() == b"finished"
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_wait_logged_once_before_first_pause(task, monkeypatch, capsys, once):
+    store, _, _ = task
+    send = store.send_operation
+    pauses = []
+
+    def busy(**kwargs):
+        if len(pauses) < 2:
+            raise PermissionError("example.json\nis busy")
+        return send(**kwargs)
+
+    def pause(seconds):
+        pauses.append(capsys.readouterr().err)
+
+    monkeypatch.setattr(store, "send_operation", busy)
+    assert serve(store, finish, once=once, sleep=pause) == 1
+    first, second = pauses
+    assert len(first.splitlines()) == 1
+    line = first.strip()
+    assert "example.json" in line and "up to five minutes" in line
+    assert not second and "example.json" not in capsys.readouterr().err
+    delivered(task)
 
 
 @pytest.mark.parametrize("once", [False, True])

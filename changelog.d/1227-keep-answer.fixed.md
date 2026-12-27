@@ -1,4 +1,7 @@
-- **A busy file no longer costs an agent its finished answer during a short wait (#1227).** The wrapper warns
-  if it cannot save a status update and retries sending the answer without running the task again. After five
-  minutes it keeps the draft and tries to tell the lead where to find it. A one-shot run leaves the request
-  open. If the wrapper restarts during the wait, the task can still run again. Store locks keep their usual waits.
+- **Agents now keep finished answers when a busy file blocks sending (#1227).** A short delay could lose
+  the answer. Now the log names the file and the agent retries for up to five minutes without repeating the
+  task. If sending still fails, the agent tries to record the answer's location for `agenttalk doctor`, then tries to tell
+  the lead. An agent started for just that request reports the failure and leaves the request open. An agent
+  that keeps running moves on to the next task. Restarting during the wait can still repeat the task.
+  A failed status update now gives a warning. The usual wait still applies if another program locks the
+  message store during a continuous run.
