@@ -3,6 +3,8 @@
 import errno
 import json
 import os
+import re
+import shlex
 
 import pytest
 
@@ -44,6 +46,7 @@ def test_saved_message_is_named_when_publication_guard_release_fails(tmp_path, m
     saved = [m for m in store.valid_messages() if m.body == payload]
     assert len(saved) == 1 and injected == [saved[0].id], (code, out, err, injected)
     assert "do not repeat" in (out + err).lower() and saved[0].id in (out + err), (code, out, err)
+    assert "may be missing" not in (out + err).lower()
     assert "agenttalk recv --for" in (out + err)
     assert (
         cli.main(
@@ -96,31 +99,68 @@ def test_release_before_publication_and_second_command_do_not_claim_saved(tmp_pa
 
 
 @pytest.mark.parametrize("json_output", [False, True])
-def test_partial_group_send_names_only_saved_copy(tmp_path, monkeypatch, capsys, json_output):
-    store = Store(tmp_path)
-    store.init(["lead", "beta", "gamma"])
+@pytest.mark.parametrize("phase", ["fresh", "resume"])
+@pytest.mark.parametrize("fail_last", [False, True])
+def test_partial_group_send_names_only_saved_copy(tmp_path, monkeypatch, capsys, json_output, phase, fail_last):
+    root = tmp_path / ("team with spaces" if json_output else "team")
+    root.mkdir()
+    store = Store(root)
+    store.init(["lead", "beta", "gamma", "delta"])
     original = store_mod._release_file_lock
+    threshold = [1]
+    injected = []
 
     def fail_after_first_copy(fd):
         target = store.dir / ".message-publication.generation"
         same = target.exists() and os.path.samestat(os.fstat(fd), target.stat())
         published = [json.loads(p.read_text(encoding="utf-8")) for p in store.messages_dir.glob("*.json")]
         original(fd)
-        if same and any(m.get("body") == "group payload" for m in published):
+        copies = [m for m in published if m.get("body") == "group payload"]
+        if same and len(copies) == threshold[0] and not injected:
+            injected.append(True)
             raise OSError(errno.EIO, "injected release failure")
 
     monkeypatch.setattr(store_mod, "_release_file_lock", fail_after_first_copy)
-    command = ["--root", str(tmp_path), "broadcast", "--from", "lead", "--all", "-m", "group payload"]
+    command = ["--root", str(root), "broadcast", "--from", "lead", "--all", "-m", "group payload"]
+    if phase == "resume":
+        assert cli.main(command) != 0
+        capsys.readouterr()
+        first = [m for m in store.valid_messages() if m.body == "group payload"]
+        assert len(first) == 1
+        command = ["--root", str(root), "broadcast", "--from", "lead", "--resume", first[0].meta["broadcast_id"]]
+        injected.clear()
+    threshold[0] = 3 if fail_last else (2 if phase == "resume" else 1)
     assert cli.main(command + (["--json"] if json_output else [])) != 0
     out, err = capsys.readouterr()
     saved = [m for m in store.valid_messages() if m.body == "group payload"]
-    assert len(saved) == 1
-    assert saved[0].id in (out + err) and saved[0].recipient in (out + err)
-    assert "some" in (out + err).lower() and "missing" in (out + err).lower()
+    assert len(saved) == threshold[0]
+    assert saved[-1].id in (out + err) and saved[-1].recipient in (out + err)
+    missing = sorted({"beta", "gamma", "delta"} - {m.recipient for m in saved})
+    assert "may be missing" not in (out + err).lower()
+    if missing:
+        assert "--resume" in err and "rescind" in err
+        assert all(name in (out + err) for name in missing)
+    else:
+        assert "every copy was saved" in err.lower() and "lock" in err.lower()
     if json_output:
         result = json.loads(out)
         assert set(result) == {"batch_id", "delivered", "missed"}
-        assert result["delivered"] == [saved[0].recipient]
+        assert set(result["delivered"]) == {m.recipient for m in saved}
+        assert sorted(result["missed"]) == missing
+    else:
+        delivered_line = re.search(r"^delivered=\[(.*)\]$", out, re.MULTILINE)
+        missed_line = re.search(r"^missed=\[(.*)\]$", out, re.MULTILINE)
+        assert delivered_line and missed_line
+        assert set(filter(None, delivered_line.group(1).split(", "))) == {m.recipient for m in saved}
+        assert sorted(filter(None, missed_line.group(1).split(", "))) == missing
+    if missing:
+        monkeypatch.setattr(store_mod, "_release_file_lock", original)
+        printed = re.search(r"`(agenttalk [^`]*--resume [^`]*)`", err)
+        assert printed
+        printed_args = shlex.split(printed.group(1))[1:]
+        assert printed_args[:2] == ["--root", str(root.resolve())]
+        assert cli.main(printed_args) == 0
+        assert len([m for m in store.valid_messages() if m.body == "group payload"]) == 3
 
 
 @pytest.mark.parametrize("mode", ["cli", "api"])

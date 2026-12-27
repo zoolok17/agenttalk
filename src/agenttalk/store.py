@@ -527,8 +527,7 @@ def mark_work_saved(message_id: str | None = None, recipient: str | None = None)
 def _saved_message_advice(message_id: str, recipient: str) -> str:
     return (f"The message {message_id} to {recipient} was saved; do not repeat it. "
             f"From this store's project directory, check with `agenttalk recv --for {recipient} "
-            "--since 00000000-000000-000000-0000 --include-control`. "
-            "Some recipients may be missing. ")
+            "--since 00000000-000000-000000-0000 --include-control`. ")
 
 
 class LockContention(TimeoutError):

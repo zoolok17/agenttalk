@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, DecimalException
 from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 
 from agenttalk import __version__
 from agenttalk import printed_commands as pc
@@ -12502,22 +12503,10 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                     _broadcast_copy=True,
                 )
             except LockReleaseError as e:
-                if not hasattr(e, "saved_message"):
-                    failure = e
-                    break
-                delivered = sorted(existing | {m.recipient for m in sent_resume} | {r})
-                manifest = {"batch_id": resume, "delivered": delivered,
-                            "missed": [name for name in to_send if name not in delivered]}
-                if dropped:
-                    manifest["dropped"] = sorted(dropped)
-                _after_durable_write(True, None, resume_force_notice)
-                if getattr(args, "json", False):
-                    print(json.dumps(manifest, indent=2))
-                else:
-                    print(f"delivered=[{', '.join(delivered)}]")
-                    print(f"missed=[{', '.join(manifest['missed'])}]")
-                sys.stderr.write(f"agenttalk broadcast: {e}\n")
-                return 5
+                if hasattr(e, "saved_message"):
+                    sent_resume.append(SimpleNamespace(recipient=e.saved_message[1]))
+                failure = e
+                break
             except store_mod.CancelledBroadcastRefused:  # #1043: before the catch-all, so it is never exit 5
                 cancelled = True
                 break
@@ -12551,6 +12540,19 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
             if cancelled:
                 sys.stderr.write(_BROADCAST_CANCELLED)
                 return 3
+            if isinstance(failure, LockReleaseError) and hasattr(failure, "saved_message"):
+                if not still_missed:
+                    scope = "Every remaining active copy" if dropped else "Every copy"
+                    sys.stderr.write(f"agenttalk broadcast: {scope} was saved; only the lock failed.\n{failure}\n")
+                else:
+                    resume_cmd = _cmd_here(args, "agenttalk broadcast --from {n} --resume {r}", n=sender, r=resume)
+                    rescind_cmd = _cmd_here(args, "agenttalk rescind --to-request {r}", r=resume)
+                    sys.stderr.write(
+                        f"agenttalk broadcast: resume of {resume} STILL partial; not yet sent to "
+                        f"{', '.join(still_missed)}.\n"
+                        f"  Recover with `{resume_cmd}` or rescind (`{rescind_cmd}`).\n{failure}\n"
+                    )
+                return 5
             sys.stderr.write(
                 f"agenttalk broadcast: resume of {resume} STILL partial - "
                 f"copy for {still_missed[0]!r} failed: {_partial_send_failure(failure)}\n")
@@ -12726,19 +12728,10 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 _broadcast_copy=True,
             )
         except LockReleaseError as e:
-            if not hasattr(e, "saved_message"):
-                failure = e
-                break
-            delivered = [m.recipient for m in sent] + [r]
-            missed = [name for name in recipients if name not in delivered]
-            manifest_id = _after_durable_write(True, bid, force_notice, replacement_notice)
-            if getattr(args, "json", False):
-                print(json.dumps({"batch_id": manifest_id, "delivered": delivered, "missed": missed}, indent=2))
-            else:
-                print(f"delivered=[{', '.join(delivered)}]")
-                print(f"missed=[{', '.join(missed)}]")
-            sys.stderr.write(f"agenttalk broadcast: {e}\n")
-            return 5
+            if hasattr(e, "saved_message"):
+                sent.append(SimpleNamespace(recipient=e.saved_message[1]))
+            failure = e
+            break
         except store_mod.CancelledBroadcastRefused as e:
             if not sent:  # #1043: the batch id is the cancelled request id; a re-run meets the same refusal
                 sys.stderr.write(_BROADCAST_CANCELLED)
@@ -12772,6 +12765,18 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         if isinstance(failure, store_mod.CancelledBroadcastRefused):  # #1104: a resume would be refused too
             sys.stderr.write(_BROADCAST_CANCELLED)
             return 3
+        if isinstance(failure, LockReleaseError) and hasattr(failure, "saved_message"):
+            if not missed:
+                sys.stderr.write(f"agenttalk broadcast: Every copy was saved; only the lock failed.\n{failure}\n")
+            else:
+                resume_cmd = _cmd_here(args, "agenttalk broadcast --from {n} --resume {r}", n=sender, r=bid)
+                rescind_cmd = _cmd_here(args, "agenttalk rescind --to-request {r}", r=bid)
+                sys.stderr.write(
+                    f"agenttalk broadcast: PARTIAL fan-out — not yet sent to {', '.join(missed)}.\n"
+                    f"  Recover with `{resume_cmd}` (re-sends the missing frozen copies), or "
+                    f"rescind the thread (`{rescind_cmd}`).\n{failure}\n"
+                )
+            return 5
         if delivered:
             sys.stderr.write(
                 f"agenttalk broadcast: PARTIAL fan-out — copy for "
