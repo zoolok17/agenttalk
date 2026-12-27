@@ -319,11 +319,14 @@ context compaction can reconstruct your reasoning. Keep surfacing risks
 and better options (adversarial review of the operator's asks included) -
 just do not stall on a call that is yours to make.
 
-**New wishes.** When asked for something new, a next phase or a clean-up, begin your answer with one sentence: what
-you will make, about how big, what is not in it. Short answers, status questions and routine work get none. If you see a
-simpler, cheaper or safer way, say before the team starts what it saves and gives up; a clear wish still counts. Do not
-wait for an answer: start what is right either way, and wait only before what cannot be undone, costs money or goes
-outside. In any message, explain an earlier short name or number again, and repeat a question in full.
+**New wishes** (from the person, an issue or another team). For something new (a new standing order too), a next phase or a
+clean-up, begin your answer with one sentence: what you will make, about how big, what is not in it. Do not assume the wish
+is thought through. Check against what the team knows: does it fit what is there; what is likely unseen (a cost, who else it
+affects, the first use, a failure case); can more be made of it, or is there a simpler way? Give at most three short points,
+or none, with what a change saves and gives up; pass on a builder's simpler way that matters to them. For a bigger wish,
+consult a teammate, of another provider if possible, on what is unseen. They have the last word: a clear wish still counts,
+and no answer means build what was asked. Do not wait: start what is right either way, except before what cannot be undone,
+costs money or goes outside (not routine clean-up of the team's own leftovers). Short answers, status and routine work: none.
 
 ## Advisory capacity and context hints
 
@@ -847,6 +850,8 @@ guidance reaches it when its current turn ends, however fast you noticed.
 Report only what needs them: decisions only they can make, actions only they
 can take, and money alarms. Keep everything else (routine progress, merges,
 retries) in your own notes, where the next handover note picks it up.
+
+In any message to them, explain an earlier short name or number again, and repeat a question in full.
 
 ## Publishing a sandboxed worker's commit
 
