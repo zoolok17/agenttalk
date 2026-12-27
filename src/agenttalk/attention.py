@@ -774,15 +774,16 @@ def config_blocked_items(holds: list[dict], protected: set[str] | frozenset[str]
                 restart = ("name a liaison, because only a liaison may ask when there is no single lead: "
                            + pc.cmd("agenttalk roster set-operator-facing <agent>") + ", then run "
                            + pc.cmd("agenttalk request-restart --for {a} --from <agent>" + flag, a=ag))
-            do = ("Repair what it names, then " + restart + " (a restart request needs a running supervisor; "
+            then = f". Only if you want {ag} to restart, " if ag in protected else ", then "  # the choice comes first
+            do = ("Repair what it names" + then + restart + " (a restart request needs a running supervisor; "
                   f"without one, start {ag} again the way it was started).")
             if ag in protected:  # #1342: the supervisor looks at the heartbeat, not the program, and keeps the request
                 how = "" if requester == liaison else (" There is no liaison yet: " + pc.cmd(
                     "agenttalk roster set-operator-facing <agent>") + ", then use that agent after --from.")
-                do += (f" Ask for a restart only if you want it to happen. As long as {ag} has reported in lately (a "
-                       "fresh heartbeat), only a liaison can allow it to be stopped at once, by adding "
-                       "--acknowledge-live-protected-kill. Without that the request is refused but stays waiting, "
-                       f"and once {ag}'s last report gets old it still stops {ag}'s program and starts it again.{how}")
+                do += (f" As long as {ag} has reported in lately (a fresh heartbeat), only a liaison can allow an "
+                       "immediate stop, with --acknowledge-live-protected-kill. Without it the request is refused but "
+                       f"stays waiting: once {ag}'s last report gets old, it may stop {ag}'s program, if one still "
+                       f"runs, and start {ag} again; a recent restart or another wait can delay that.{how}")
         it = _mk_item(SOURCE_CONFIG_BLOCKED, item_id(SOURCE_CONFIG_BLOCKED, ag),
                       title=f"config-blocked hold: {ag}",
                       ident_content={"agent": ag, "summary": h.get("summary")},

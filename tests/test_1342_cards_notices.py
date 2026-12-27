@@ -559,6 +559,11 @@ def _decides(store, held, *, stale, running=True):
 REFUSED = (sup.REFUSE_PROTECTED, "LIVE_PROTECTED_REFUSED", False)
 
 
+def _advice(card):
+    """The card's advice from its first word: nothing unconditional may come before the restart command."""
+    return card.split(" rec: ", 1)[1]
+
+
 @pytest.mark.parametrize("held", ["chief", "lead"], ids=["lead", "liaison"])
 def test_the_card_names_the_acknowledgement_that_a_running_protected_agent_needs(tmp_path, capsys, held):
     store = _protected_team(tmp_path)
@@ -566,9 +571,11 @@ def test_the_card_names_the_acknowledgement_that_a_running_protected_agent_needs
 
     command, card = _card_command(tmp_path, capsys, held, "lead")
 
-    assert "Ask for a restart only if you want it to happen." in card, card
+    choice = f"Repair what it names. Only if you want {held} to restart, run agenttalk request-restart --for {held} "
+    assert _advice(card).startswith(choice), card
     assert f"As long as {held} has reported in lately (a fresh heartbeat), only a liaison can" in card, card
-    assert f"stays waiting, and once {held}'s last report gets old it still stops" in card, card
+    assert f"stays waiting: once {held}'s last report gets old, it may stop {held}'s program, if one" in card, card
+    assert "still stops" not in card and "Ask for a restart" not in card, card
     assert f"While {held} runs" not in card and KILL not in command and "no liaison yet" not in card, card
     assert _run(tmp_path, *command) == 0
     # the heartbeat decides, not the program: fresh without a program is refused, old with one is stopped
@@ -586,6 +593,7 @@ def test_the_card_of_an_ordinary_agent_has_no_acknowledgement(tmp_path, capsys):
     command, card = _card_command(tmp_path, capsys, "beta", "lead")
 
     assert KILL not in card
+    assert _advice(card).startswith("Repair what it names, then run agenttalk request-restart --for beta "), card
     assert _run(tmp_path, *command) == 0
     assert _decides(store, "beta", stale=False)[0] == sup.RELAUNCH
 
@@ -601,6 +609,7 @@ def test_a_sole_lead_is_told_to_name_a_liaison_and_to_put_it_after_from(tmp_path
 
     hint = "There is no liaison yet: agenttalk roster set-operator-facing <agent>, then use that agent after --from."
     assert card.count(hint) == 1, card
+    assert _advice(card).startswith("Repair what it names. Only if you want chief to restart, run agenttalk "), card
     assert _run(tmp_path, *command, KILL) == 0
     assert _decides(store, "chief", stale=False) == REFUSED
     assert _run(tmp_path, "roster", "set-operator-facing", named) == 0
