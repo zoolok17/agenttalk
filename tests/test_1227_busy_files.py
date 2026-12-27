@@ -469,3 +469,221 @@ def test_a_lock_error_after_delivery_writes_no_superseded_note(task, monkeypatch
     assert serve(store, finish, once=once) == 1
     delivered(task)
     assert not draft.exists() and not list(draft.parent.glob("*.superseded*"))
+
+
+@pytest.mark.parametrize("once", [False, True])
+@pytest.mark.parametrize("stale", [b"old error", b"\xff"], ids=["old-text", "unreadable-bytes"])
+@pytest.mark.parametrize("error", [TimeoutError("new"), ValueError("new")], ids=["unsent", "refused"])
+def test_a_held_reason_file_stops_neither_the_record_nor_the_message(task, monkeypatch, once, stale, error):
+    store, msg, draft = task
+    elapsed, reason = [], reply_transport.refused_reason_path(draft)
+    reason.parent.mkdir(parents=True, exist_ok=True)
+    reason.write_bytes(stale)
+
+    def fail(**kwargs):
+        raise error
+
+    monkeypatch.setattr(store, "send_operation", fail)
+    with held(store, reason, share=1):  # others may read it, nobody may write it
+        serve(store, finish, once=once, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300))
+    notice, = store.messages_for("lead")
+    now = f"{type(error).__name__}: new"
+    assert now in notice.body and "old error" not in notice.body
+    assert reply_refusals.read_reply_refusal(store, "worker", msg.id)["reason"] == now
+    assert reason.read_bytes() == stale
+
+
+def test_the_command_is_offered_only_when_it_opens_this_attempt(task, monkeypatch):
+    store, msg, draft = task
+    elapsed = []
+
+    def fail(**kwargs):
+        raise TimeoutError("busy")
+
+    monkeypatch.setattr(store, "send_operation", fail)
+    for _ in range(2):  # a one-request run leaves the request open, so it can be run again
+        serve(store, finish, once=True, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300))
+    first, second = store.messages_for("lead")
+    assert "reply-refusal show" in first.body
+    assert "reply-refusal show" not in second.body and ".earlier-2.md" in second.body
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_no_command_is_offered_without_a_record(task, monkeypatch, once):
+    store, msg, draft = task
+    elapsed = []
+
+    def fail(**kwargs):
+        raise TimeoutError("busy")
+
+    def broken(*args, **kwargs):
+        raise PermissionError("cannot write record")
+
+    monkeypatch.setattr(store, "send_operation", fail)
+    monkeypatch.setattr(reply_refusals, "_atomic_write_text", broken)
+    serve(store, finish, once=once, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300))
+    notice, = store.messages_for("lead")
+    assert "reply-refusal show" not in notice.body and ".earlier.md" in notice.body
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_a_stored_answer_that_turns_busy_is_not_called_superseded(task, monkeypatch, once):
+    store, msg, draft = task
+    real, inbox, sends, looks = store.send_operation, store.messages_for, [], []
+
+    def stored_then_busy(**kwargs):
+        sends.append(1)
+        result = real(**kwargs)
+        if len(sends) == 1:
+            raise LockContention("busy", what="wrapper operation publication")
+        return result
+
+    def busy_after_one_look(recipient, since_id=None):
+        found = inbox(recipient, since_id=since_id)
+        if sends and since_id == msg.id:
+            looks.append(1)
+        # the second read after the retry; a one-request run has one more read before it
+        return found if len(looks) < 2 + once else []
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "send_operation", stored_then_busy)
+        patch.setattr(store, "messages_for", busy_after_one_look)
+        assert serve(store, finish, once=once) == 1
+    assert looks and not list(draft.parent.glob("*.superseded*"))
+    delivered(task)
+
+
+ALWAYS_TRUE = "this task has an answer. This draft was kept; it may or may not be the text sent."
+
+
+def _answer(store, msg, body="finished", **meta):
+    return store.send(sender="worker", recipient="lead", kind="task-response", body=body,
+                      meta={"in_reply_to": msg.id, "request_id": "trial", "status": "done", **meta})
+
+
+@pytest.mark.parametrize("once", [False, True])
+@pytest.mark.parametrize("order", ["other-then-own", "own-then-other", "own-held"])
+def test_the_note_stays_true_on_a_later_turn(task, monkeypatch, once, order):
+    store, msg, draft = task
+    real, look, mine, locks = store.send_operation, reply_transport.landed_reply_exists, [], []
+
+    def stored_then_busy(**kwargs):
+        if mine:
+            return real(**kwargs)
+        if order == "other-then-own":
+            _answer(store, msg, "other")
+        mine.append(real(**kwargs)[0])
+        if order != "other-then-own":
+            _answer(store, msg, "other")
+        raise LockContention("busy", what="wrapper operation publication")
+
+    def own_file_held(*args, **kwargs):
+        if order != "own-held" or not mine:
+            return look(*args, **kwargs)
+        path, = store.messages_dir.glob(f"*{mine[0].id}*")
+        with held(store, path):
+            locks.append(1)
+            return look(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "send_operation", stored_then_busy)
+        patch.setattr(reply_transport, "landed_reply_exists", own_file_held)
+        serve(store, finish, once=once)
+    store.send(sender="lead", recipient="worker", kind="task", body="more", meta={"request_id": "later"})
+    loop.run_loop(store, "worker", finish, only_request_id="later" if once else None, max_polls=3, max_turns=1,
+                  clock=lambda: 0, sleep=lambda _: None, interruption_redrive_seconds=0)
+    notes = [p.read_text(encoding="utf-8") for p in draft.parent.glob(f"{msg.id}.superseded.md")]
+    assert bool(locks) == (order == "own-held")
+    assert bool(notes) == (order != "own-then-other")
+    assert all(ALWAYS_TRUE in note and "unpublished" not in note for note in notes)
+
+
+def order_file_held(store, patch, when):
+    real = reply_transport.landed_reply_exists
+
+    def look(*args, **kwargs):
+        if not when():
+            return real(*args, **kwargs)
+        with held(store, store.state_dir / "message-publication-order.json"):
+            return real(*args, **kwargs)
+
+    patch.setattr(reply_transport, "landed_reply_exists", look)
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_a_busy_order_file_hides_no_answer_at_the_first_check(task, monkeypatch, once):
+    store, msg, draft = task
+    looks = []
+
+    def answered_both_ways(record):
+        _answer(store, msg, "direct")
+        return finish(record)
+
+    order_file_held(store, monkeypatch, lambda: not looks and not looks.append(1))
+    serve(store, answered_both_ways, once=once)
+    assert looks and [m.body for m in store.messages_for("lead")] == ["direct"]
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_a_busy_order_file_hides_no_answer_at_the_limit(task, monkeypatch, once):
+    store, msg, draft = task
+    real, elapsed, sends = store.send_operation, [], []
+
+    def stored_then_denied(**kwargs):
+        sends.append(1)
+        real(**kwargs)
+        raise PermissionError("busy")
+
+    monkeypatch.setattr(store, "send_operation", stored_then_denied)
+    with monkeypatch.context() as patch:
+        order_file_held(store, patch, lambda: bool(sends))
+        serve(store, finish, once=once, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300))
+    delivered(task)
+
+
+@pytest.mark.parametrize("once", [False, True])
+@pytest.mark.parametrize("stored", [True, False], ids=["answer-there", "nothing"])
+def test_one_look_decides_at_the_limit(task, monkeypatch, once, stored):
+    store, msg, draft = task
+    real, look, elapsed, looks = store.send_operation, reply_transport.landed_reply_exists, [], []
+
+    def fail(**kwargs):
+        if stored:
+            real(**kwargs)
+        raise PermissionError("busy")
+
+    def counted(*args, **kwargs):
+        looks.extend(elapsed[:1])
+        return look(*args, **kwargs)
+
+    monkeypatch.setattr(store, "send_operation", fail)
+    monkeypatch.setattr(reply_transport, "landed_reply_exists", counted)
+    serve(store, finish, once=once, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300))
+    assert len(looks) == 1
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_the_limit_warning_claims_only_what_is_known(task, monkeypatch, once):
+    store, msg, draft = task
+    real, look, elapsed, mine, locks = store.send_operation, reply_transport.landed_reply_exists, [], [], []
+
+    def stored_then_denied(**kwargs):
+        mine.append(real(**kwargs)[0])
+        raise PermissionError("busy")
+
+    def answer_file_held_once(*args, **kwargs):
+        if not elapsed or locks:
+            return look(*args, **kwargs)
+        path, = store.messages_dir.glob(f"*{mine[0].id}*")
+        with held(store, path):
+            locks.append(1)
+            return look(*args, **kwargs)
+
+    monkeypatch.setattr(store, "send_operation", stored_then_denied)
+    monkeypatch.setattr(reply_transport, "landed_reply_exists", answer_file_held_once)
+    serve(store, finish, once=once, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300))
+    answer, notice = store.messages_for("lead")
+    assert locks and answer.body == "finished"
+    assert (f"could not confirm delivery of its finished answer to message {msg.id} from lead within five minutes. "
+            "It may already be there: look at the request before you send it again.") in notice.body
+    assert notice.meta["rr_draft_path"] in notice.body and "could not send" not in notice.body

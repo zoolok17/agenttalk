@@ -1828,7 +1828,7 @@ def _check_attention_dispositions(store) -> Check | None:
 
 
 def _check_reply_refused(store) -> Check | None:
-    """Warn about unsent answers. Report an error if a sender has nobody else to notify."""
+    """Warn about answers not confirmed as sent. Report an error if a sender has nobody else to notify."""
     try:
         from agenttalk import reply_refusals
         items = reply_refusals.list_reply_refusals(store)
@@ -1846,7 +1846,7 @@ def _check_reply_refused(store) -> Check | None:
         f"{pc.meta_text(m.get('_agent'))}/{pc.meta_text(m.get('original_message_id'))} "
         f"(reason={pc.line(str(m.get('reason') or '')[:40])})" for m in unresolved[:5])
     target = store.operator_facing() or store.sole_lead()
-    details = f"{n} unsent answer(s). The saved copies are available for review."
+    details = f"{n} answer(s) not confirmed as sent. The saved copies are available for review."
     data = {"count": n, "messages": unresolved}
     if any(not store.stopped_agent_notice_recipient(m.get("_agent")) for m in unresolved):  # the sender's rule
         why = ("No liaison or sole lead is set to receive the notice." if target is None

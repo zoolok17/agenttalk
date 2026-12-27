@@ -166,10 +166,9 @@ def stray_reply_drafts(
     a literal dot.
 
     One further exception: a live ``<id>.md`` that has a
-    :func:`superseded_sidecar_path` sibling is the DELIBERATE task-kind race
-    trace from increment A — the draft was left in place on purpose (its
-    reply already landed via the other channel; deleting it would erase the
-    evidence of the race). It is already accounted for, so it is not an
+    :func:`superseded_sidecar_path` sibling is a task draft that was kept on
+    purpose: the task already has an answer, and the draft's text may or may
+    not be the text that was sent. It is already accounted for, so it is not an
     orphan either (#258: without this, the next turn's scan false-alarmed
     on it as a stray).
     """
@@ -236,10 +235,10 @@ def landed_reply_exists(store: "Store", *, agent: str, record: dict) -> bool:
         if msg.sender != agent or not answer:
             continue
         if meta.get("in_reply_to") == inbound_id:
-            return True
+            return msg
         older = record.get("kind") in ("task", "question") and str(meta.get("in_reply_to") or inbound_id) < inbound_id
         if thread_rid and meta.get("request_id") == thread_rid and not older:
-            return True
+            return msg
     return False
 
 
@@ -304,26 +303,20 @@ def write_refused_reason(draft_path: Path, reason: str) -> Path | None:
     target = refused_reason_path(draft_path)
     try:
         target.write_text(reason, encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):
         return None
     return target
 
 
 def superseded_sidecar_path(draft_path: Path) -> Path:
-    """The observable sidecar recording that a draft was superseded (#wrapper-
-    reply-channels increment A) by a reply that landed via the OTHER channel
-    (typically a CLI `agenttalk reply`) before the wrapper's end-of-turn
-    draft-delivery check ran for the same thread.
+    """The sidecar recording that a task draft was kept beside an answer
+    (#wrapper-reply-channels increment A).
 
-    Task-kind drafts only: publishing over an already-landed reply would
-    double-post a task-response on the same thread, so the wrapper does not
-    publish here — but silently deleting the draft (the existing behavior for
-    question/message/wake, unchanged) would erase the only visible trace that
-    two channels raced on the same task. This sidecar makes that race
-    observable without double-posting. The draft itself is left at its LIVE
-    path untouched (unlike a refusal, which renames it away) — an operator
-    inspecting the thread sees both the landed CLI reply and the
-    superseded draft side by side.
+    Task-kind drafts only. The task already has an answer, so the wrapper does
+    not publish the draft; its text may or may not be the text that was sent.
+    The draft stays at its live path (unlike a refusal, which renames it away),
+    so an operator can compare it with the answer. Question, message and wake
+    drafts are removed instead.
     """
     return draft_path.with_suffix(".superseded.md")
 
@@ -389,10 +382,7 @@ def write_superseded_note(draft_path: Path, *, at: str, digest: str | None = Non
     """
     target = superseded_sidecar_path(draft_path)
     note = (
-        f"superseded at {at}: a reply for this thread already landed via the "
-        "other channel (typically a CLI `agenttalk reply`) before the "
-        "wrapper's end-of-turn draft-delivery check ran. This draft was left "
-        "unpublished, in place, to avoid double-posting."
+        f"superseded at {at}: this task has an answer. This draft was kept; it may or may not be the text sent."
     )
     digest = digest if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) else _draft_hash(draft_path)
     if digest is not None:
@@ -523,7 +513,7 @@ def deliver_draft_reply(
             # #162 review nit: a dangling symlink returns False from exists()
             # (it follows the link) but True from is_symlink() - without the
             # second check, a dangling-symlink draft would leave no sidecar.
-            write_refused_reason(draft_path, _classify_unreadable_draft(draft_path))
+            write_refused_reason(draft_path, record.setdefault("refused", _classify_unreadable_draft(draft_path)))
         return None
     kind = draft_reply_kind_for(record.get("kind"))
     record_meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
@@ -579,7 +569,7 @@ def deliver_draft_reply(
         if operation_nonce is not None and isinstance(error, OSError):
             raise error from None
         # Save the reason before the caller moves a bad draft aside.
-        write_refused_reason(draft_path, f"{type(e).__name__}: {e}")
+        write_refused_reason(draft_path, record.setdefault("refused", f"{type(e).__name__}: {e}"))
         return None
     try:
         draft_path.unlink(missing_ok=True)

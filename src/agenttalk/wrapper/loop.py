@@ -365,12 +365,12 @@ def _record_unsent_reply(store, agent, record, saved, reason):
             store, agent=agent, original_message_id=record["id"], original_from=str(record.get("from") or ""),
             intended_kind=kind, reason=reason, draft_path=str(saved), correlation=correlation, at=_iso_now())
     except Exception as exc:  # noqa: BLE001 - the lead is still told
-        print(f"Could not record the unsent answer. {pc.line(str(exc))}", file=sys.stderr)
+        print(f"Could not record the answer. {pc.line(str(exc))}", file=sys.stderr)
     return path, correlation
 
 
 def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
-                          reason_path: Path, saved=None, unsent=False, reason="(no reason could be read)") -> None:
+                          saved=None, unsent=False, reason="(no reason known)") -> None:
     """#162: record + escalate one refused reply draft. Best-effort, never raises
     (the caller's own refusal-preservation contract must not depend on this).
 
@@ -386,21 +386,20 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
         inbound_id = record.get("id")
         if not isinstance(inbound_id, str) or not inbound_id:
             return
-        try:
-            reason = reason_path.read_text(encoding="utf-8")
-        except OSError:
-            pass
         original_from = record.get("from")
         refused_draft_path = saved or draft.with_suffix(".refused.md")
         recorded_path, correlation = _record_unsent_reply(store, agent, record, refused_draft_path, reason)
-        what, why = (("send its finished answer", " in five minutes") if unsent else
+        what, why = (("confirm delivery of its finished answer",
+                      " within five minutes. It may already be there: look at the request before you send it again")
+                     if unsent else
                      ("publish its reply", " - the draft was written but the wrapper's publish step refused it"))
         body = (
             f"[reply-refusal] agent {agent} could not {what} to message "
             f"{pc.meta_text(inbound_id)} from {original_from}{why}. Reason: {pc.line(reason)}  "
             f"Draft: {pc.line(str(refused_draft_path))}  "
-            "Inspect: " + pc.cmd("agenttalk reply-refusal show --agent {a} --id {i}", a=agent, i=inbound_id)
         )
+        if Path(recorded_path).name == f"{inbound_id}.json":  # `show` opens the first record of a message
+            body += "Inspect: " + pc.cmd("agenttalk reply-refusal show --agent {a} --id {i}", a=agent, i=inbound_id)
         print(pc.line(body), file=sys.stderr)
         if not (target := store.stopped_agent_notice_recipient(agent)):
             return  # nobody else to tell - doctor's _check_reply_refused surfaces this LOUD
@@ -443,7 +442,7 @@ def _notify_stray_reply_draft(store, *, agent: str, draft: Path,
             return False
         body = (
             f"[stray-draft] agent {pc.meta_text(agent)} has an {reason} reply draft for message "
-            f"{pc.meta_text(inbound_id)}. Inspect the unpublished draft: " + pc.line(str(draft))
+            f"{pc.meta_text(inbound_id)}. Inspect the draft: " + pc.line(str(draft))
         )
         meta = {
             "needs_operator": "true",
@@ -549,16 +548,13 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
             return
 
         def settled():
-            if not reply_transport.landed_reply_exists(store, agent=agent, record=record):
+            if not (landed := reply_transport.landed_reply_exists(store, agent=agent, record=record)):  # ONE read
                 return False
-            if record.get("kind") == "task" and not any(m.meta.get("operation_nonce") == nonce  # sent by this draft
-                    for m in store.messages_for(record.get("from"), since_id=record.get("id"))):
-                # #wrapper-reply-channels increment A: a task-response draft
-                # racing an already-landed CLI reply on the same thread must
-                # not double-post — but silently deleting it (like the
-                # unlink below, unchanged for question/message/wake) would
-                # erase the only trace the race happened. Leave the LIVE
-                # draft in place and write an observable sidecar instead.
+            if record.get("kind") == "task" and landed.meta.get("operation_nonce") != nonce:  # not this draft's
+                # #wrapper-reply-channels increment A: a task with an answer
+                # gets no second one, but silently deleting the draft (like the
+                # unlink below for question/message/wake) would lose its text.
+                # Keep the LIVE draft and write a sidecar beside it.
                 reply_transport.write_superseded_note(draft, at=_iso_now())
             else:
                 try:
@@ -604,21 +600,20 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
             except Exception as exc:
                 retry_abort = exc
                 raise
+            published = True if isinstance(published, OSError) and settled() else published  # the one look
             # A withdrawn task gets no more waiting: it is refused now, as the send itself would refuse it (#1227).
             if (isinstance(published, OSError) and reply_transport.draft_reply_kind_for(record.get("kind")) != "message"
-                    and not reply_transport.landed_reply_exists(store, agent=agent, record=record)
                     and missing_answer.withdrawn(store, agent, record)):
-                reply_transport.write_refused_reason(draft, "the request was rescinded; nothing was published")
+                reply_transport.write_refused_reason(draft, record.setdefault("refused", "request rescinded"))
                 published = None
             if published is _PUBLISH_FAILED:
                 return None
-            if not isinstance(published, OSError) or ((expired := clock() >= deadline) and settled()):
+            if not isinstance(published, OSError):
                 break
-            if expired:
+            if clock() >= deadline:
                 reason = f"{type(published).__name__}: {published}"
                 reply_transport.write_refused_reason(draft, reason)
                 _notify_reply_refusal(store, agent=agent, record=record, draft=draft, reason=reason, unsent=True,
-                                      reason_path=reply_transport.refused_reason_path(draft),
                                       saved=reply_transport.keep_earlier_draft(draft) or draft)
                 return "reply_unsent"
         if published is None and draft.exists():
@@ -626,7 +621,6 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
             # encoding, publish failure). The turn still commits, so without
             # a trace the answer would vanish exactly like the dead-letter
             # dotfiles #201 exists to fix. Preserve the bytes observably.
-            reason_path = reply_transport.refused_reason_path(draft)
             saved = reply_transport.preserve_refused_draft(draft) or draft
             # #162: beyond preserving the bytes, make the refusal ACTIONABLE -
             # a queryable sink record plus a real notice to the lead, since a
@@ -635,7 +629,7 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
             # failure change this function's own never-raise contract - the
             # whole block is already inside this function's outer try/except.
             _notify_reply_refusal(store, agent=agent, record=record, draft=draft,
-                                  reason_path=reason_path, saved=saved)
+                                  reason=record.get("refused", "(no reason known)"), saved=saved)
             return "reply_refused"
         if published is not None:
             # cold-review FIX 6: a real reply just landed for this head, so any
