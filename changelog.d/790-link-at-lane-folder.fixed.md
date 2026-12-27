@@ -14,6 +14,9 @@
     When it finds one, or cannot look, it says so and gives no removal command. Unsaved work alone gets the same advice
     as before. The refusals about a store or a link now say to deal with that one thing and run the cleanup again; if
     the folder is already gone, `lane abandon` and `lane status` name the command that closes the lane.
+  - The same holds when `.git` in the folder is not the ordinary small file that such a checkout has, for example a
+    folder (it may be a complete copy of a project, with data inside) or a link: agenttalk then does not remove the
+    checkout itself either, and gives no removal command.
   - A limit: `agenttalk janitor` (the general cleanup command) is not covered. It deletes a leftover lane folder that
     Git no longer lists, together with a store inside it, without a warning. A link in such a folder is removed as a
     link; what it points at stays.

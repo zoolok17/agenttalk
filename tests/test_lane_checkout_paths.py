@@ -5367,8 +5367,8 @@ def test_the_rollback_of_a_failed_assign_never_deletes_a_store_a_hook_made_in_th
 
 
 def test_only_the_checkouts_own_git_entry_is_skipped_by_the_scan(tmp_path):
-    """The root's `.git` (a file in a linked checkout) is Git's own metadata and is skipped; a `.git` folder anywhere
-    else is walked like any folder, and a store in it is found."""
+    """The root's `.git` FILE (a linked checkout) is Git's own metadata and is skipped; a `.git` folder anywhere else
+    is walked like any folder, and a store in it is found. A folder at the root's `.git` is not looked into (#790)."""
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     (checkout / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
@@ -5377,7 +5377,10 @@ def test_only_the_checkouts_own_git_entry_is_skipped_by_the_scan(tmp_path):
     assert cli._lane_checkout_hazard(str(checkout)) == ("store", str(checkout / "sub" / ".git" / ".agenttalk"))
     other = tmp_path / "other"
     (other / ".git" / ".agenttalk").mkdir(parents=True)  # the root's own `.git` is never entered
-    assert cli._lane_checkout_hazard(str(other)) is None
+    with pytest.raises(OSError, match="not an ordinary file"):
+        cli._lane_checkout_hazard(str(other))
+    (other / ".git" / ".agenttalk").rmdir()
+    (other / ".git").rmdir()
     (other / "deeper" / ".worktrees" / "inner" / ".git" / ".agenttalk").mkdir(parents=True)
     assert cli._lane_checkout_hazard(str(other)) is not None
 
