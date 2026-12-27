@@ -12,3 +12,5 @@ b033979a00770d0511f724b4084d4d5aae68114a:design/console-v2/prototype/Console Fut
 1bd8a88c1b980642317cb65ee7c5a6fbfa88bff9:tests/test_1346_no_hard_links.py:generic-api-key:171
 # Pull request #1364 (#1347): the invented content of a sign-in file in a test, "invented-sign-in-for-test-1347"; not a credential.
 87fb3383bf5ae4553407e2b27f4a94ba78f77eae:tests/test_1347_backup_sign_in.py:generic-api-key:20
+# Second package after 0.109.0 (#1063): an invented value, "ghp_MARKER1063" and then twenty times q, in a test that no such text reaches the board; not a credential.
+4863721b5fc025ccfe32ad51420ae5c07bd611a5:tests/test_1063_board_check_keys.py:generic-api-key:35
