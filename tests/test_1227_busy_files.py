@@ -469,3 +469,85 @@ def test_a_lock_error_after_delivery_writes_no_superseded_note(task, monkeypatch
     assert serve(store, finish, once=once) == 1
     delivered(task)
     assert not draft.exists() and not list(draft.parent.glob("*.superseded*"))
+
+
+@pytest.mark.parametrize("once", [False, True])
+@pytest.mark.parametrize("stale", [b"old error", b"\xff"], ids=["old-text", "unreadable-bytes"])
+@pytest.mark.parametrize("error", [TimeoutError("new"), ValueError("new")], ids=["unsent", "refused"])
+def test_a_held_reason_file_stops_neither_the_record_nor_the_message(task, monkeypatch, once, stale, error):
+    store, msg, draft = task
+    elapsed, reason = [], reply_transport.refused_reason_path(draft)
+    reason.parent.mkdir(parents=True, exist_ok=True)
+    reason.write_bytes(stale)
+
+    def fail(**kwargs):
+        raise error
+
+    monkeypatch.setattr(store, "send_operation", fail)
+    with held(store, reason, share=1):  # others may read it, nobody may write it
+        serve(store, finish, once=once, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300))
+    notice, = store.messages_for("lead")
+    now = f"{type(error).__name__}: new"
+    assert now in notice.body and "old error" not in notice.body
+    assert reply_refusals.read_reply_refusal(store, "worker", msg.id)["reason"] == now
+    assert reason.read_bytes() == stale
+
+
+def test_the_command_is_offered_only_when_it_opens_this_attempt(task, monkeypatch):
+    store, msg, draft = task
+    elapsed = []
+
+    def fail(**kwargs):
+        raise TimeoutError("busy")
+
+    monkeypatch.setattr(store, "send_operation", fail)
+    for _ in range(2):  # a one-request run leaves the request open, so it can be run again
+        serve(store, finish, once=True, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300))
+    first, second = store.messages_for("lead")
+    assert "reply-refusal show" in first.body
+    assert "reply-refusal show" not in second.body and ".earlier-2.md" in second.body
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_no_command_is_offered_without_a_record(task, monkeypatch, once):
+    store, msg, draft = task
+    elapsed = []
+
+    def fail(**kwargs):
+        raise TimeoutError("busy")
+
+    def broken(*args, **kwargs):
+        raise PermissionError("cannot write record")
+
+    monkeypatch.setattr(store, "send_operation", fail)
+    monkeypatch.setattr(reply_refusals, "_atomic_write_text", broken)
+    serve(store, finish, once=once, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300))
+    notice, = store.messages_for("lead")
+    assert "reply-refusal show" not in notice.body and ".earlier.md" in notice.body
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_a_stored_answer_that_turns_busy_is_not_called_superseded(task, monkeypatch, once):
+    store, msg, draft = task
+    real, inbox, sends, looks = store.send_operation, store.messages_for, [], []
+
+    def stored_then_busy(**kwargs):
+        sends.append(1)
+        result = real(**kwargs)
+        if len(sends) == 1:
+            raise LockContention("busy", what="wrapper operation publication")
+        return result
+
+    def busy_after_one_look(recipient, since_id=None):
+        found = inbox(recipient, since_id=since_id)
+        if sends and since_id == msg.id:
+            looks.append(1)
+        # the second read after the retry; a one-request run has one more read before it
+        return found if len(looks) < 2 + once else []
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "send_operation", stored_then_busy)
+        patch.setattr(store, "messages_for", busy_after_one_look)
+        assert serve(store, finish, once=once) == 1
+    assert looks and not list(draft.parent.glob("*.superseded*"))
+    delivered(task)

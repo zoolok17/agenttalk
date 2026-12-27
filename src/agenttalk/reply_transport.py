@@ -236,10 +236,10 @@ def landed_reply_exists(store: "Store", *, agent: str, record: dict) -> bool:
         if msg.sender != agent or not answer:
             continue
         if meta.get("in_reply_to") == inbound_id:
-            return True
+            return msg
         older = record.get("kind") in ("task", "question") and str(meta.get("in_reply_to") or inbound_id) < inbound_id
         if thread_rid and meta.get("request_id") == thread_rid and not older:
-            return True
+            return msg
     return False
 
 
@@ -304,7 +304,7 @@ def write_refused_reason(draft_path: Path, reason: str) -> Path | None:
     target = refused_reason_path(draft_path)
     try:
         target.write_text(reason, encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):
         return None
     return target
 
@@ -523,7 +523,7 @@ def deliver_draft_reply(
             # #162 review nit: a dangling symlink returns False from exists()
             # (it follows the link) but True from is_symlink() - without the
             # second check, a dangling-symlink draft would leave no sidecar.
-            write_refused_reason(draft_path, _classify_unreadable_draft(draft_path))
+            write_refused_reason(draft_path, record.setdefault("refused", _classify_unreadable_draft(draft_path)))
         return None
     kind = draft_reply_kind_for(record.get("kind"))
     record_meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
@@ -579,7 +579,7 @@ def deliver_draft_reply(
         if operation_nonce is not None and isinstance(error, OSError):
             raise error from None
         # Save the reason before the caller moves a bad draft aside.
-        write_refused_reason(draft_path, f"{type(e).__name__}: {e}")
+        write_refused_reason(draft_path, record.setdefault("refused", f"{type(e).__name__}: {e}"))
         return None
     try:
         draft_path.unlink(missing_ok=True)

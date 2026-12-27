@@ -245,8 +245,6 @@ def test_the_dead_letter_notice_for_an_ordinary_message_is_unchanged(tmp_path: P
 
 def test_the_reply_refusal_notice_prints_a_stored_reason_and_path_on_one_line(tmp_path: Path, hostile: str) -> None:
     s = base._store(tmp_path)
-    reason_path = tmp_path / "reason.txt"
-    reason_path.write_text(hostile, encoding="utf-8")
     draft = tmp_path / f"d{hostile}.md"  # the draft path itself carries the break too (a name may hold one on POSIX)
 
     wrapper_loop._notify_reply_refusal(
@@ -254,7 +252,7 @@ def test_the_reply_refusal_notice_prints_a_stored_reason_and_path_on_one_line(tm
         agent="beta",
         record={"id": "20990101-000000-000000-AbCd", "from": "alpha"},
         draft=draft,
-        reason_path=reason_path,
+        reason=hostile,
     )
 
     assert _forged(_notice_body(s, "reply-refusal notice")) == []
