@@ -16761,13 +16761,9 @@ def _restart_advice(store, agent: str, target: str, *, parked: bool) -> str:
             if agent not in store.protected_agents():
                 return (f"After repairing the {what}, run: "
                         + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=agent, f=target))
-            waits = ("The blocked copy keeps reporting (a heartbeat) while it runs, so with --force-protected alone "
-                     "the request waits and nothing happens by itself. Either stop that copy, so the waiting request "
-                     "can act once its last report gets old, or add --acknowledge-live-protected-kill to let the "
-                     f"supervisor stop it and start {agent} again now.") if parked else (
-                     f"The request waits while {agent} has a fresh heartbeat (a recent report). Once {agent}'s last "
-                     "report gets old, the supervisor may automatically stop the program, even if it is still "
-                     f"running, and start {agent} again. To allow an immediate stop, also add "
+            waits = (f"The request waits while the supervisor sees a recent report from {agent} (its heartbeat), and a "
+                     "blocked copy goes on reporting while it runs. Without a recent report, the supervisor may stop a "
+                     f"copy that still runs and start {agent} again. To skip that wait, also add "
                      "--acknowledge-live-protected-kill.")
             return (f"{agent} is protected, so restarting it is your decision. After repairing the {what}, see "
                     "agenttalk request-restart --help. To ask for a restart, name yourself with --from and add "

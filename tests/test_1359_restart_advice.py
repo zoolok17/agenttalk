@@ -2,6 +2,7 @@
 
 import json
 import time
+from pathlib import Path
 
 import pytest
 
@@ -116,19 +117,12 @@ def test_a_protected_agent_is_the_liaisons_decision_in_words(tmp_path, monkeypat
     store = _team(tmp_path, monkeypatch, liaison="desk", managed="lead")
     reader, body = _notice(store, kind, "lead")
     assert reader == "desk" and "--from desk" not in body and "--for lead" not in body, body
-    words = {
-        # a parked copy keeps reporting, so its report never gets old while it runs
-        "parked": ("keeps reporting (a heartbeat) while it runs", "with --force-protected alone the request waits and "
-                   "nothing happens by itself", "stop that copy, so the waiting request can act once its last report "
-                   "gets old", "or add --acknowledge-live-protected-kill to let the supervisor stop it and start lead "
-                   "again now"),
-        "launch": ("request waits while lead has a fresh heartbeat", "last report gets old",
-                   "automatically stop the program, even if it is still running", "start lead again",
-                   "allow an immediate stop, also add --acknowledge-live-protected-kill"),
-    }[kind]
-    for word in ("your decision", "--from", "--force-protected", *words):
+    for word in ("your decision", "--from", "--force-protected",
+                 "request waits while the supervisor sees a recent report from lead (its heartbeat)",
+                 "a blocked copy goes on reporting while it runs",
+                 "Without a recent report, the supervisor may stop a copy that still runs and start lead again",
+                 "To skip that wait, also add --acknowledge-live-protected-kill"):
         assert word in body, body
-    assert ("request waits while lead has" in body) is (kind == "launch")
     assert "agenttalk request-restart --help" in body
     with pytest.raises(SystemExit) as helped:
         cli.main(["request-restart", "--help"])
@@ -162,7 +156,7 @@ def test_the_notice_is_still_sent_when_the_check_fails(tmp_path, monkeypatch, ki
     assert "--from" not in body and "Ask the person to repair" in body, body
 
 
-def test_a_parked_protected_copy_is_refused_while_it_runs_and_waits_once_stopped(tmp_path, monkeypatch):
+def test_a_parked_protected_copy_waits_on_its_report_and_not_on_one_that_cannot_be_read(tmp_path, monkeypatch):
     """The advice for a parked copy, against the planner. The wrapper's own loop parks and keeps its report fresh."""
     store = _team(tmp_path, monkeypatch, liaison="desk", managed="lead")
     store.send(sender="desk", recipient="lead", kind="task", body="work")
@@ -175,7 +169,13 @@ def test_a_parked_protected_copy_is_refused_while_it_runs_and_waits_once_stopped
         report = sup.build_report(store, now_epoch=now, supervisor_config=config)
         return sup.plan_actions(report, {}, config, now_epoch=now, snapshot=[])["agents"]["lead"]["state"]
 
-    beats, plans = [], []
+    beats, plans, unread = [], [], []
+    read_text = Path.read_text
+
+    def cannot_read_the_report(path, *args, **kwargs):
+        if path.name == "lead.heartbeat":
+            raise PermissionError(13, "held by another program")
+        return read_text(path, *args, **kwargs)
 
     def while_parked(_seconds):
         beats.append(store.read_heartbeat("lead"))
@@ -184,10 +184,14 @@ def test_a_parked_protected_copy_is_refused_while_it_runs_and_waits_once_stopped
                              "--force-protected"]) == 0
         if len(beats) > 1:
             plans.append(planned())
+            with monkeypatch.context() as held:    # the copy still runs; one look cannot read its report
+                held.setattr(Path, "read_text", cannot_read_the_report)
+                unread.append(planned())
 
     loop.run_loop(store, "lead", lambda _record: blocked, sleep=while_parked, clock=lambda: 0.0, max_polls=4,
                   k_poison=0, k_escalate=0, on_escalate=lambda info: notify(info, disposed=False))
     [notice] = [m for m in store.messages_for("desk") if m.sender == "lead"]
-    assert "nothing happens by itself" in notice.body
+    assert "Without a recent report, the supervisor may stop a copy that still runs" in notice.body
     assert beats[-1] > beats[0] and plans and set(plans) == {"LIVE_PROTECTED_REFUSED"}
+    assert set(unread) == {"MANUAL_RESTART"}
     assert planned(later=3600) == "MANUAL_RESTART"    # the copy was stopped: no report since
