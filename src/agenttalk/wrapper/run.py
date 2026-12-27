@@ -3350,15 +3350,9 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 _capture_child_output("stdout", line)
                 _session.observe_event(session_state, raw)   # capture codex thread_id
                 sig["conversation_fold"].note(raw)           # W1: this conversation's size
-                if isinstance(raw, dict) and cli == "claude" and raw.get("type") == "assistant":
-                    sig["connection_error"] = (active_checked and raw.get("error") == "server_error" and
-                                               (raw.get("isApiErrorMessage") is True or
-                                                raw.get("is_api_error_message") is True))
-                elif isinstance(raw, dict) and cli == "claude" and raw.get("type") == "result":
-                    sig["connection_error"] = (sig.get("connection_error") and raw.get("is_error") is True and
-                                               _result_api_status(raw) is None and
-                                               str(raw.get("result") or "").startswith(
-                                                   "API Error: Can't reach the API server"))
+                if isinstance(raw, dict) and cli == "claude" and raw.get("type") == "result":
+                    sig["connection_error"] = (active_checked and raw.get("is_error") is True and
+                                               raw.get("api_error") == "connection_failed")
                 if trace is not None and cli == "claude":
                     usage = _result_usage(raw)
                     if usage is not None:

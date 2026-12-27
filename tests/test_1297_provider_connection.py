@@ -1,6 +1,7 @@
 """A checked question survives a proven provider connection failure."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -20,8 +21,8 @@ from test_1258_allowance_stop_waits import (
 from test_usage_park_loop import T0
 
 
-CLAUDE_ERROR = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"
 CODEX_ERROR = "stream disconnected before completion: No such host is known. (os error 11001)"
+SAMPLES = Path(__file__).parent / "data" / "claude_lost_connection"
 
 
 @pytest.fixture(autouse=True)
@@ -31,15 +32,11 @@ def prior_wrapper_exited(monkeypatch):
 
 def events(provider):
     assert provider == "claude"
-    return [
-        {
-            "type": "assistant",
-            "error": "server_error",
-            "isApiErrorMessage": True,
-            "message": {"content": [{"type": "text", "text": CLAUDE_ERROR}]},
-        },
-        {"type": "result", "is_error": True, "result": CLAUDE_ERROR},
-    ]
+    return sample("dns")
+
+
+def sample(name):
+    return [json.loads(line) for line in (SAMPLES / f"{name}.jsonl").read_text(encoding="utf-8").splitlines()]
 
 
 class TimedModel(Model):
@@ -105,36 +102,47 @@ def outcome(tmp_path, provider, payload, *, checked=True):
     return drive(record)
 
 
-@pytest.mark.parametrize("provider", ["claude", "codex"])
-def test_unmarked_or_authentication_errors_are_not_outages(tmp_path, provider):
-    if provider == "claude":
-        payload = [{"type": "result", "is_error": True, "result": CLAUDE_ERROR, "api_error_status": 401}]
-    else:
-        payload = [{"type": "turn.failed", "error": {"message": "Please sign in (401)"}}]
-    assert outcome(tmp_path, provider, payload).limit_fact != "outage"
+@pytest.mark.parametrize("name", ["dns", "refused", "hangup", "cut", "default"])
+def test_real_connection_failure_samples_are_outages(tmp_path, name):
+    assert outcome(tmp_path, "claude", sample(name)).limit_fact == "outage"
 
 
-def test_prior_server_error_followed_by_other_failure_is_not_an_outage(tmp_path):
-    payload = events("claude") + [{"type": "result", "is_error": True, "api_error_status": 400}]
+@pytest.mark.parametrize("name", ["headers", "idle", "401"])
+def test_other_real_failure_samples_are_not_connection_outages(tmp_path, name):
+    assert outcome(tmp_path, "claude", sample(name)).limit_fact != "outage"
+
+
+def test_real_500_sample_keeps_existing_outage_handling(tmp_path):
+    result = outcome(tmp_path, "claude", sample("500"))
+    assert result.limit_fact == "outage"
+    assert result.limit_detail != "connection"
+
+
+def test_connection_field_does_not_depend_on_assistant_or_words(tmp_path):
+    payload = [event for event in sample("dns") if event.get("type") == "result"]
+    payload[0]["result"] = "different wording"
+    assert outcome(tmp_path, "claude", payload).limit_fact == "outage"
+
+
+def test_connection_field_requires_marked_error_result(tmp_path):
+    payload = sample("dns")
+    payload[-1]["is_error"] = False
     assert outcome(tmp_path, "claude", payload).limit_fact != "outage"
 
 
-@pytest.mark.parametrize("status", [400, 401, 429])
-def test_server_error_does_not_hide_a_specific_non_outage_status(tmp_path, status):
-    payload = events("claude")
-    payload[-1]["api_error_status"] = status
+def test_older_claude_without_connection_field_keeps_ordinary_failure(tmp_path):
+    payload = sample("dns")
+    del payload[-1]["api_error"]
     assert outcome(tmp_path, "claude", payload).limit_fact != "outage"
+
+
+def test_prior_connection_result_does_not_override_later_failure(tmp_path):
+    assert outcome(tmp_path, "claude", sample("dns") + sample("401")).limit_fact != "outage"
 
 
 def test_unverified_codex_terminal_connection_error_stays_an_ordinary_failure(tmp_path):
     payload = [{"type": "turn.failed", "error": {"message": CODEX_ERROR}}]
     assert outcome(tmp_path, "codex", payload).limit_fact != "outage"
-
-
-def test_server_error_followed_by_a_sign_in_error_is_not_an_outage(tmp_path):
-    payload = events("claude")
-    payload[-1]["result"] = "Please sign in; authentication failed"
-    assert outcome(tmp_path, "claude", payload).limit_fact != "outage"
 
 
 def test_retry_text_without_a_terminal_connection_failure_is_not_an_outage(tmp_path):
@@ -148,11 +156,7 @@ def test_retry_text_without_a_terminal_connection_failure_is_not_an_outage(tmp_p
 def test_alternating_server_and_connection_outages_send_only_one_notice(tmp_path):
     class AlternatingModel(Model):
         def spawn(self, argv, stdin):
-            self.limit = (
-                events("claude")
-                if len(self.turns) == 1
-                else [{"type": "result", "is_error": True, "api_error_status": 500}]
-            )
+            self.limit = events("claude") if len(self.turns) == 1 else sample("500")
             return super().spawn(argv, stdin)
 
     store = _store(tmp_path)
@@ -199,17 +203,27 @@ def test_server_500_keeps_its_existing_wait_after_two_hours(tmp_path):
     store = _store(tmp_path)
     question = _question(store)
     clock = Steps(T0)
-    payload = [{"type": "result", "is_error": True, "api_error_status": 500}]
+    payload = sample("500")
     model = Model(tmp_path, "claude", "limit", limit=payload)
     serve(store, model, clock, "wrapper", polls=40)
     assert clock.now() >= T0 + 7200
     assert (store.attempt_record(SEAT, question.id) or {}).get("park_state") == "parked"
 
 
-def test_the_assistant_error_marker_is_required(tmp_path):
-    payload = events("claude")
-    del payload[0]["isApiErrorMessage"]
-    assert outcome(tmp_path, "claude", payload).limit_fact != "outage"
+def test_sleeping_through_connection_deadline_ends_the_wait(tmp_path):
+    store = _store(tmp_path)
+    question = _question(store)
+    clock = Steps(T0)
+    model = Model(tmp_path, "claude", "limit", limit=events("claude"))
+    notices = []
+    serve(store, model, clock, "first", polls=1, notices=notices)
+    assert (store.attempt_record(SEAT, question.id) or {}).get("park_state") == "parked"
+    clock.t = T0 + 8 * 60 * 60
+    serve(store, model, clock, "second", polls=40, notices=notices)
+    assert replies(store, question.id) == []
+    assert (store.attempt_record(SEAT, question.id) or {}).get("park_state") != "parked"
+    assert admission(store)["state"] == "delivery_failed"
+    assert len(notices) <= 1
 
 
 def test_unchecked_connection_error_keeps_ordinary_failure_class(tmp_path):
@@ -222,7 +236,7 @@ def test_deadline_starts_with_first_server_failure(tmp_path):
     store = _store(tmp_path)
     question = _question(store)
     clock = Steps(T0)
-    first_error = [{"type": "result", "is_error": True, "api_error_status": 500}]
+    first_error = sample("500")
     model = Model(tmp_path, "claude", "limit", limit=first_error)
     serve(store, model, clock, "first", polls=1)
     model.limit = events("claude")
