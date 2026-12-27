@@ -177,6 +177,7 @@ def test_doctor_check_warns_when_routable(tmp_path: Path) -> None:
     check = doctor._check_reply_refused(s)
     assert check is not None
     assert check.status == "warn"
+    assert check.details.startswith("1 answer(s) not confirmed as sent. The saved copies are available for review.")
     assert mid in check.details
 
 
@@ -187,19 +188,19 @@ def test_doctor_check_errors_loud_when_unroutable(tmp_path: Path) -> None:
     check = doctor._check_reply_refused(s)
     assert check is not None
     assert check.status == "error"
-    assert "NO escalation target resolves" in check.details
+    assert check.details.startswith("1 answer(s) not confirmed as sent. The saved copies are available for review.")
+    assert "No liaison or sole lead" in check.details
 
 
-def test_doctor_check_errors_loud_when_only_target_is_the_refusing_seat(
-    tmp_path: Path,
-) -> None:
+def test_doctor_check_errors_when_only_target_is_the_sender(tmp_path: Path) -> None:
     s = _store(tmp_path)
-    s.set_role("beta", "lead")  # beta is BOTH the refusing seat and the sole lead
+    s.set_role("beta", "lead")
     _seed(s, agent="beta")
     check = doctor._check_reply_refused(s)
     assert check is not None
     assert check.status == "error"
-    assert "cannot escalate to itself" in check.details
+    assert check.details.startswith("1 answer(s) not confirmed as sent. The saved copies are available for review.")
+    assert "beta cannot notify itself" in check.details
 
 
 def test_doctor_check_clears_once_resolved(tmp_path: Path) -> None:
@@ -218,7 +219,8 @@ def test_status_summary_line_and_json(tmp_path: Path, capsys) -> None:
     _seed(s)
     assert _run(tmp_path, "status") == 0
     out = capsys.readouterr().out
-    assert "reply-refused: 1 refused reply draft(s)" in out
+    assert "reply-refused: 1 answer(s) not confirmed as sent" in out
+    assert "agenttalk reply-refusal list" in out
     assert _run(tmp_path, "status", "--json") == 0
     import json
     payload = json.loads(capsys.readouterr().out)

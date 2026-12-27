@@ -131,8 +131,10 @@ def test_package_acquisition_site_inventory():
     # lock. `reset` does not come through here: it already holds 110 and 160 and calls the unguarded
     # `_finish_stopped_reset_locked` itself, so neither lock is asked for twice. Inside, no lock is taken (config
     # read, folder renames and removals, the new session and cursor files). 110 -> 160 is ascending.
+    # cli.py 36 -> 37 (#1339): status takes the selection lock (50) alone for a shorter wait.
+    # read_selected_host_locked validates the same host without taking another lock.
     assert found == {
-        "assurance.py": 7, "attention.py": 2, "checkpoint.py": 1, "cli.py": 36,
+        "assurance.py": 7, "attention.py": 2, "checkpoint.py": 1, "cli.py": 37,
         "close.py": 3, "doctor.py": 1, "gates.py": 1, "knowledge.py": 2, "knowledge_pack.py": 2, "lanes.py": 1,
         "lead_routine.py": 2, "lesson_context.py": 1, "onboarding.py": 2, "recovery.py": 1, "store.py": 73,
 

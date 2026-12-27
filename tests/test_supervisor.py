@@ -29,6 +29,7 @@ from agenttalk import (
     checkpoint,
     cli,
     ephemeral as eph,
+    git_job,
     health as hm,
     launch_admission,
     store as store_mod,
@@ -4064,6 +4065,32 @@ def test_install_activity_hook_repairs_managed_hook_types(
     assert settings.read_text(encoding="utf-8") == repaired
 
 
+@pytest.mark.parametrize("content", ["{broken", "[]"], ids=["not-json", "not-an-object"])
+@pytest.mark.parametrize(
+    ("flag", "name"),
+    [([], ".claude/settings.json"), (["--codex-only"], ".codex/hooks.json")],
+    ids=["claude", "codex"],
+)
+def test_install_activity_hook_fails_and_names_a_settings_file_it_cannot_read(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture,
+    flag: list[str],
+    name: str,
+    content: str,
+) -> None:
+    s = _team(tmp_path)
+    settings = s.root / name
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(content, encoding="utf-8")
+
+    assert _run(["supervise", "--install-activity-hook", *flag], tmp_path) == 1
+
+    err = capsys.readouterr().err
+    assert f"repair {settings}, which cannot be read" in err
+    assert ("or name another file with --settings-file" in err) == (not flag)
+    assert settings.read_text(encoding="utf-8") == content
+
+
 def test_claude_hook_snippet_includes_all_managed_hooks() -> None:
     hooks = json.loads(sup.claude_hook_snippet())["hooks"]
 
@@ -5218,7 +5245,20 @@ def _wait_for_live_supervisor(
     pytest.fail(f"timed out waiting for live supervisor; log={log!r}")
 
 
-def _stop_live_supervisor(proc: subprocess.Popen) -> None:
+def _stop_live_supervisor(proc: subprocess.Popen, job: git_job.GitJob | None = None) -> None:
+    if job is not None:  # #697: end the host and all it started (its plan run), so nothing keeps the log open
+        try:
+            if not job.stop():
+                proc.kill()
+            proc.wait(timeout=10)
+            left = job.count_after_stop(git_job.Deadline())
+        except BaseException as exc:
+            if not (job.close() or job.close()) and isinstance(exc, Exception):  # keep this error, say what stays open
+                raise AssertionError(f"the live supervisor's job could not be closed either, after {exc!r}") from exc
+            raise
+        closed = job.close() or job.close()  # one more try: close keeps the handle when it fails
+        assert left == 0 and closed, f"the live supervisor's job after its stop: running {left}, closed {closed}"
+        return
     if proc.poll() is not None:
         return
     proc.terminate()
@@ -5265,7 +5305,7 @@ def _replace_text_when_unlocked(path: Path, text: str, *, timeout: float = 5) ->
 def _start_live_generated_supervisor(
     tmp_path: Path,
     shell: str,
-) -> tuple[Store, subprocess.Popen, object, Path]:
+) -> tuple[Store, subprocess.Popen, git_job.GitJob | None, object, Path]:
     store = _team(tmp_path)
     store.set_role("lead", "lead")
     (store.dir / "supervisor.json").write_text(
@@ -5275,34 +5315,37 @@ def _start_live_generated_supervisor(
     assert _init_checkout_supervisor(tmp_path) == 0
     _select_test_powershell(tmp_path, shell)
     log_path = tmp_path / "live-supervisor.log"
+    cmd = [shell, "-NoProfile", "-File", str(store.dir / "supervisor.ps1")]
+    options = {"stderr": subprocess.STDOUT, "text": True, "cwd": str(tmp_path), "env": _checkout_runtime_env()}
     log_handle = log_path.open("w", encoding="utf-8")
-    proc = subprocess.Popen(
-        [shell, "-NoProfile", "-File", str(store.dir / "supervisor.ps1")],
-        stdout=log_handle,
-        stderr=subprocess.STDOUT,
-        text=True,
-        cwd=str(tmp_path),
-        env=_checkout_runtime_env(),
-    )
-    return store, proc, log_handle, log_path
+    try:
+        if os.name == "nt":  # #697: in a job of its own from its first instruction, so its teardown ends the whole tree
+            proc, job = git_job.start_in_job(cmd, stdout=log_handle, **options)  # it ends what it started if it raises
+        else:
+            proc, job = subprocess.Popen(cmd, stdout=log_handle, **options), None
+    except BaseException:
+        log_handle.close()
+        raise
+    return store, proc, job, log_handle, log_path
 
 
 @pytest.mark.source_layout
+@pytest.mark.real_git_job
 def test_generated_ps1_holds_malformed_config_poll_until_refresh_recovers(
     tmp_path: Path,
 ) -> None:
     shell = _pick_powershell()
     if not shell:
         return
-    store, proc, log_handle, log_path = _start_live_generated_supervisor(
+    store, proc, job, log_handle, log_path = _start_live_generated_supervisor(
         tmp_path,
         shell,
     )
     state_path = store.dir / "supervisor-state.json"
     warning = "supervisor.json refresh failed; holding this poll"
     config_path = store.dir / "supervisor.json"
-    valid_config = config_path.read_text(encoding="utf-8")
     try:
+        valid_config = config_path.read_text(encoding="utf-8")
         _wait_for_live_supervisor(
             proc,
             log_path,
@@ -5333,16 +5376,19 @@ def test_generated_ps1_holds_malformed_config_poll_until_refresh_recovers(
             lambda: _state_has_agent(state_path, "lead"),
         )
     finally:
-        _stop_live_supervisor(proc)
-        log_handle.close()
+        try:
+            _stop_live_supervisor(proc, job)
+        finally:
+            log_handle.close()
 
 
 @pytest.mark.source_layout
+@pytest.mark.real_git_job
 def test_generated_ps1_hot_adds_agent_across_live_polls(tmp_path: Path) -> None:
     shell = _pick_powershell()
     if not shell:
         return
-    store, proc, log_handle, log_path = _start_live_generated_supervisor(
+    store, proc, job, log_handle, log_path = _start_live_generated_supervisor(
         tmp_path,
         shell,
     )
@@ -5371,8 +5417,10 @@ def test_generated_ps1_hot_adds_agent_across_live_polls(tmp_path: Path) -> None:
         state = json.loads(state_path.read_text(encoding="utf-8-sig"))
         assert state["agents"]["hot-added"]["pid_alive"] is False
     finally:
-        _stop_live_supervisor(proc)
-        log_handle.close()
+        try:
+            _stop_live_supervisor(proc, job)
+        finally:
+            log_handle.close()
 
 
 @pytest.mark.source_layout

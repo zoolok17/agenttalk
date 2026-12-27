@@ -68,8 +68,7 @@ def test_watchdog_cache_uses_new_selection_or_unavailable_never_cached_a(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("AGENTTALK_ROOT", str(tmp_path))
-    monkeypatch.setattr(twd, "Store", _WatchdogSelectionStore)
+    store = _WatchdogSelectionStore(tmp_path)
     twd._PWSH_CACHE = None
     spawned: list[str] = []
     monkeypatch.setattr(
@@ -86,8 +85,8 @@ def test_watchdog_cache_uses_new_selection_or_unavailable_never_cached_a(
         lambda store: next(reads),
     )
 
-    assert twd._run_selected_pwsh("one", 1.0) == "ok"
-    assert twd._run_selected_pwsh("two", 1.0) == "ok"
+    assert twd._run_selected_pwsh("one", 1.0, store) == "ok"
+    assert twd._run_selected_pwsh("two", 1.0, store) == "ok"
     assert spawned == [a["path"], b["path"]]
     assert twd._PWSH_CACHE["key"][1:] == (2, "b" * 64)
 
@@ -96,8 +95,7 @@ def test_watchdog_selection_change_during_final_recheck_fails_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("AGENTTALK_ROOT", str(tmp_path))
-    monkeypatch.setattr(twd, "Store", _WatchdogSelectionStore)
+    store = _WatchdogSelectionStore(tmp_path)
     twd._PWSH_CACHE = None
     spawned: list[str] = []
     monkeypatch.setattr(
@@ -114,7 +112,7 @@ def test_watchdog_selection_change_during_final_recheck_fails_open(
         lambda store: next(reads),
     )
 
-    assert twd._run_selected_pwsh("probe", 1.0) is None
+    assert twd._run_selected_pwsh("probe", 1.0, store) is None
     assert spawned == []
     assert twd._PWSH_CACHE is None
 
@@ -125,8 +123,7 @@ def test_watchdog_selection_validation_error_fails_open(
     monkeypatch: pytest.MonkeyPatch,
     reason: str,
 ) -> None:
-    monkeypatch.setenv("AGENTTALK_ROOT", str(tmp_path))
-    monkeypatch.setattr(twd, "Store", _WatchdogSelectionStore)
+    store = _WatchdogSelectionStore(tmp_path)
     twd._PWSH_CACHE = {"key": ("old", 1, "a" * 64), "path": "A"}
     monkeypatch.setattr(
         twd.supervisor_lifecycle,
@@ -140,7 +137,7 @@ def test_watchdog_selection_validation_error_fails_open(
         "_run",
         lambda *args, **kwargs: pytest.fail("an invalid selection must never execute"),
     )
-    assert twd._run_selected_pwsh("probe", 1.0) is None
+    assert twd._run_selected_pwsh("probe", 1.0, store) is None
     assert twd._PWSH_CACHE is None
 
 
@@ -148,7 +145,7 @@ def test_windows_proc_start_selection_failure_is_no_kill_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(twd.sys, "platform", "win32")
-    monkeypatch.setattr(twd, "_run_selected_pwsh", lambda command, timeout: None)
+    monkeypatch.setattr(twd, "_run_selected_pwsh", lambda command, timeout, store: None)
     assert twd.proc_start(1234) is None
 
 
@@ -198,9 +195,9 @@ def test_non_codex_descendant_above_age_fires_and_kills_leaves_first() -> None:
 
 
 def test_only_deep_descendant_aged_fires_on_it() -> None:
-    # pwsh is YOUNG (recent create), only the node REPL is aged -> node is the trigger
+    # The older runner is excluded, but its tool can still trigger the watchdog.
     snap = _snap((ROOT, 1, "codex.exe", 0.0),
-                 (2001, ROOT, "pwsh.exe", 9950.0),
+                 (2001, ROOT, "codex-command-runner.exe", 8950.0),
                  (2002, 2001, "node.exe", 9000.0))
     d = evaluate(snap, root_pid=ROOT, root_start=0.0, elapsed=9999.0, now=10_000.0, cfg=CFG)
     assert d.fire and d.trigger["name"] == "node.exe"
@@ -220,13 +217,11 @@ def test_root_start_mismatch_fails_open() -> None:
     assert not d.fire and "start mismatch" in d.reason
 
 
-def test_descendant_pid_reuse_reads_young_via_create_time() -> None:
-    # a descendant pid present with a RECENT create_epoch (pid reused) reads as young even if
-    # it was first-seen long ago -> create-time wins -> not eligible.
-    snap = _snap((ROOT, 1, "codex.exe", 0.0), (2002, ROOT, "node.exe", 9950.0))
-    d = evaluate(snap, root_pid=ROOT, root_start=0.0, elapsed=9999.0, now=10_000.0,
-                 cfg=CFG, first_seen={2002: 0.0})   # first-seen old, but create-time recent
-    assert not d.fire
+@pytest.mark.parametrize("start", [9950.0, None], ids=["recent", "unknown"])
+def test_tool_with_recent_or_unknown_start_does_not_trigger_stop(start) -> None:
+    snap = _snap((ROOT, 1, "codex.exe", 0.0), (2002, ROOT, "node.exe", start))
+    d = evaluate(snap, root_pid=ROOT, root_start=0.0, elapsed=9999.0, now=10_000.0, cfg=CFG)
+    assert not d.fire and not d.kill_order
 
 
 def test_unnamed_descendant_is_not_a_candidate() -> None:
@@ -241,12 +236,35 @@ def test_unknown_named_descendant_is_a_candidate() -> None:
                     now=10_000.0, cfg=CFG).fire
 
 
-def test_first_seen_fallback_ages_when_create_time_missing() -> None:
-    snap = _snap((ROOT, 1, "codex.exe", 0.0), (2001, ROOT, "node.exe", None))
-    # no create_epoch -> use first_seen (700s ago >= 600) to age it
-    d = evaluate(snap, root_pid=ROOT, root_start=0.0, elapsed=9999.0, now=10_000.0,
-                 cfg=CFG, first_seen={2001: 9300.0})
-    assert d.fire
+@pytest.mark.parametrize("start", [50_000, 94_999, None, float("nan")])
+def test_unverified_branch_cannot_trigger_stop(start) -> None:
+    snap = _snap((10, 1, "codex", 95_000), (90, 10, "tool", start), (91, 90, "worker", 96_000))
+    d = evaluate(snap, root_pid=10, root_start=95_000, elapsed=5000, now=100_000, cfg=CFG)
+    assert not d.fire and not d.kill_order
+
+
+@pytest.mark.parametrize("start", [95_499, None])
+def test_valid_tool_triggers_stop_without_unverified_middle_branch(start) -> None:
+    snap = _snap((10, 1, "codex", 95_000), (11, 10, "tool", 95_000),
+                 (12, 10, "codex", 95_500), (90, 12, "other", start), (91, 90, "worker", 96_000))
+    d = evaluate(snap, root_pid=10, root_start=95_000, elapsed=5000, now=100_000, cfg=CFG)
+    stopped = []
+    twd.kill_targets(d.kill_order, start_fn=lambda pid: snap[pid]["create_epoch"],
+                     killer=lambda pid: stopped.append(pid) or True)
+    assert sorted(stopped[:-1]) == [11, 12] and stopped[-1] == 10
+    assert d.trigger["pid"] == 11
+
+
+def test_unknown_parent_start_cannot_establish_a_link() -> None:
+    snap = _snap((10, 1, "codex", None), (90, 10, "tool", 95_000))
+    assert twd.descendants_of(snap, 10) == []
+
+
+def test_ps_keeps_equal_whole_seconds_and_skips_unreadable_times(monkeypatch) -> None:
+    rows = "10 1 5000 codex\n11 10 5000 tool\n12 10 - other\n13 12 4000 worker\n14 10 5001 older"
+    monkeypatch.setattr(twd, "_run", lambda argv, timeout: rows)
+    monkeypatch.setattr(twd.time, "time", lambda: 100_000.75)
+    assert twd.descendants_of(twd._snapshot_posix(5), 10) == [11]
 
 
 # ----------------------------------------------------------- config resolution
@@ -486,6 +504,47 @@ _WD_RESULT = {"fired": True, "summary": "turn watchdog killed hung tool descenda
               "name=node.exe pid=2002 age=900s elapsed=1800s", "trigger": {"name": "node.exe"}}
 
 
+@pytest.mark.parametrize("inherited", [False, True])
+def test_watchdogs_keep_their_own_project_through_final_checks(tmp_path, monkeypatch, inherited):
+    watches, probes, stopped = [], [], []
+    monkeypatch.setattr(twd, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(twd, "_PWSH_CACHE", None)
+    monkeypatch.setattr(twd, "_kill_one", lambda pid: stopped.append(pid) or True)
+    monkeypatch.setattr(twd.TurnWatchdog, "start", lambda self: watches.append(self))
+    monkeypatch.setattr(run.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(pid=10, stdin=None))
+    monkeypatch.setattr(run._ProcStream, "__iter__", lambda self: iter(_COMPLETED))
+    monkeypatch.setattr(twd.supervisor_lifecycle, "read_selected_host_locked",
+                        lambda store: _watchdog_selection(store.root.name, 1, "a" * 64))
+
+    def probe(argv, timeout, env):
+        probes.append(argv[0])
+        return "95000" if "-Filter" in argv[-1] else "10|1|codex|95000\n11|10|tool|95000"
+
+    monkeypatch.setattr(twd, "_run", probe)
+    if inherited:
+        monkeypatch.setenv("AGENTTALK_ROOT", str(_store(tmp_path / "other").root))
+    else:
+        monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
+
+    def wrap(name):
+        store = _store(tmp_path / name)
+        state = wsession.load_session(store, "beta", "codex")
+        drive = run.make_drive(store, "beta", "codex", state, ["codex"], turn_watchdog=CFG,
+                               agenttalk_preflight=lambda: None, render=False)
+        drive({"id": "m1", "body": "hi"})
+        return watches[-1]
+
+    first = wrap("first")
+    snap = first._snapshot_fn()
+    second = wrap("second")
+    second._snapshot_fn()
+    decision = evaluate(snap, root_pid=10, root_start=95_000, elapsed=5000, now=100_000, cfg=CFG)
+    first._kill_fn(decision.kill_order)
+    first._snapshot_fn()
+    assert probes == ["first", "second", "first", "first", "first"]
+    assert stopped == [11, 10]
+
+
 def test_make_drive_watchdog_classifies_ambiguous_and_wins_over_noise(tmp_path: Path) -> None:
     s = _store(tmp_path)
     s.send(sender="lead", recipient="beta", body="hi")
@@ -666,7 +725,7 @@ def test_proc_stream_watchdog_stays_armed_after_stdout_eof_until_root_exit() -> 
         root = int(spawned["pid"])
         return _snap(
             (root, 1, "codex.exe", 1000.0),
-            (root + 1_000_000, root, "node.exe", 0.0),
+            (root + 1_000_000, root, "node.exe", 1000.0),
         )
 
     def kill(targets):
@@ -1079,7 +1138,7 @@ def test_proc_stream_does_not_wake_until_reported_root_kill_is_confirmed() -> No
         root = spawned["pid"]
         return _snap(
             (root, 1, "codex.exe", 1000.0),
-            (root + 1_000_000, root, "node.exe", 0.0),
+            (root + 1_000_000, root, "node.exe", 1000.0),
         )
 
     # Model the real signal-vs-exit race: kill_targets reports every requested PID
@@ -1153,7 +1212,7 @@ def test_proc_stream_watchdog_reaps_stdout_when_inherited_writer_survives() -> N
         return _snap(
             (root, 1, "codex.exe", 1000.0),
             (writer, root, "conhost.exe", 1000.0),
-            (root + 1_000_000, root, "node.exe", 0.0),
+            (root + 1_000_000, root, "node.exe", 1000.0),
         )
 
     def kill(targets):
@@ -1390,7 +1449,7 @@ def _run_held_pipe_wrapper(
             now = time.time()
             return _snap(
                 (ROOT, 1, "codex.exe", now),
-                (2001, ROOT, "node.exe", 0.0),
+                (2001, ROOT, "node.exe", now),
             )
 
         def kill(targets):

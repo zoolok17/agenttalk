@@ -24,15 +24,12 @@ failure anywhere in the turn's own disposition.
   `broadcast_id` from the anchor exactly as a CLI `agenttalk reply --kind task-response` would.
   Subject is empty on both paths already (`deliver_draft_reply`'s own hardcoded `subject=""`,
   matching `cmd_reply`'s own comment "byte-parity with a CLI-path reply").
-- New supersede path in `loop._deliver_reply_draft`: when `landed_reply_exists` is true (a CLI
-  reply for the same thread already published before the wrapper's end-of-turn check ran) AND the
-  inbound record's kind is `"task"`, the draft is **left in place at its live path** and a new
-  `<id>.superseded.md` sidecar (`reply_transport.write_superseded_note`) is written beside it,
-  instead of the existing silent `draft.unlink()` that question/message/wake still get unchanged.
-  Rationale: a silently deleted draft on this specific race would erase the only trace that two
-  channels almost double-posted a task-response on the same thread — worth surfacing, unlike the
-  ordinary (non-obligatory) freeform-reply case the existing silent unlink already correctly
-  handles.
+- New supersede path in `loop._deliver_reply_draft`: when `landed_reply_exists` is true (the task
+  already has an answer) AND the inbound record's kind is `"task"`, the draft is **left in place at its
+  live path** and a new `<id>.superseded.md` sidecar (`reply_transport.write_superseded_note`) is written
+  beside it, instead of the silent `draft.unlink()` that question/message/wake still get. A draft whose
+  own answer is the one found is removed. The sidecar says only that the task has an answer and the
+  draft was kept: its text may or may not be the text that was sent.
 
 ## Enumerated readers — `record["reply_draft"]`
 

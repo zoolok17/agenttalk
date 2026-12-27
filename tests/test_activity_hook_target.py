@@ -181,7 +181,7 @@ def test_control_default_install_writes_settings_json_as_today(tmp_path, capsys)
 
 @pytest.mark.parametrize("placeholder", ["empty", "empty-read-only"])
 def test_control_default_install_is_blocked_by_a_placeholder_today(tmp_path, capsys, placeholder) -> None:
-    """The problem #1024 reports, pinned as today's default behaviour: the placeholder is skipped."""
+    """The problem #1024 reports: the default install skips the placeholder. Since #1365 it also exits 1."""
     root = tmp_path / "project"
     _team(root)
     settings = root / ".claude" / "settings.json"
@@ -190,12 +190,15 @@ def test_control_default_install_is_blocked_by_a_placeholder_today(tmp_path, cap
     if placeholder == "empty-read-only":
         _read_only(settings)
     try:
-        assert _install(root) == 0
+        assert _install(root) == 1
     finally:
         _writable(settings)
 
     assert settings.read_bytes() == b""
-    assert f"skipped (unreadable - merge by hand): {settings} [PostToolUse]" in capsys.readouterr().out
+    printed = capsys.readouterr()
+    assert f"skipped (unreadable - merge by hand): {settings} [PostToolUse]" in printed.out
+    assert (f"repair {settings}, which cannot be read as settings, or name another file with --settings-file; "
+            "then run the command again (exit 1).") in printed.err
 
 
 # ------------------------------------------------------------------ doctor's hook check

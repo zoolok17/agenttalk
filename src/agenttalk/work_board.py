@@ -120,7 +120,8 @@ def _request(rid, copies, responses, running, descends, parse=True, *, history=N
                 ob["accepted"] = True
             else:
                 ob["holds"].append(reply.id)  # native needs-info is a HOLD (design section 2)
-                ob["hold_heads"][reply.id] = _reply_head(reply)    # ... that keeps the commit it named
+                # ... that keeps the commit it named, else the one its request named, else none (#415)
+                ob["hold_heads"][reply.id] = _reply_head(reply) or req["head"]
         ob["holds"].sort()
         ob["hold_open"] = bool(ob["holds"])  # a rescind or silence never answers a HOLD
         if rescinds and terminal:
@@ -480,8 +481,8 @@ def _evaluate_item(slug, reqs, orphans, facts):
     for r in cur:
         for o in r["obligations"] if r["stage"] in work_tags.REVIEWS else ():
             final = [(o["verdict"], o["reply"])] if o["state"] == "done" and o["verdict"] else []
-            filed = [(v, r, o["head"]) for v, r in final] + [  # every HOLD stays as evidence, under its own commit
-                ("HOLD", h, o["hold_heads"].get(h) or o["head"]) for h in o["holds"]]
+            # every HOLD stays as evidence, under its own commit: never one adopted from another reply (#415)
+            filed = [(v, r, o["head"]) for v, r in final] + [("HOLD", h, o["hold_heads"][h]) for h in o["holds"]]
             for verdict, reply, head in filed:
                 item["verdicts"].setdefault(head, []).append(
                     {"reviewer": o["recipient"], "verdict": verdict, "reply": reply,

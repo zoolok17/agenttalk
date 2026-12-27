@@ -1237,10 +1237,12 @@ def _gather_status(store: Store) -> dict:
     }
     if os.name == "nt" and (
         (store.dir / psh.SELECTION_FILENAME).exists()
-        or (store.dir / "supervisor.ps1").exists()
+        or any((store.dir / name).exists() for name in ("supervisor.json", *_sup.ARTIFACT_RELATIVE_PATHS))
+        or dr._wrapper_loop_evidence(store)[0]
     ):
         try:
-            host = supervisor_lifecycle.read_selected_host(store)
+            with store._powershell_selection_lock(timeout=1.0):
+                host = supervisor_lifecycle.read_selected_host_locked(store)
             payload["powershell_host"] = {
                 **psh.selection_public_view(host),
                 "status": "warn" if host.get("_warning") else "ok",
@@ -1248,10 +1250,10 @@ def _gather_status(store: Store) -> dict:
                 "age_seconds": host.get("_age_seconds"),
             }
         except (OSError, supervisor_lifecycle.SupervisorLifecycleError) as exc:
-            payload["powershell_host"] = {
-                "status": "error",
-                "warning": str(exc),
-            }
+            warning = str(exc) if isinstance(exc, TimeoutError) else f"{psh.HANG_EFFECT} because {exc}"
+            if isinstance(exc, store_mod.LockContention):
+                warning = "The PowerShell selection lock was busy. Run agenttalk status again."
+            payload["powershell_host"] = {"status": "error", "warning": warning}
     if coordination_items:
         payload["coordination_stalls"] = coordination_items
     if quarantined:
@@ -1753,7 +1755,7 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
                  if isinstance(m.meta.get("request_id"), str) and m.meta["request_id"] in unfinished}
         owner.update({m.id: rid for rid in withdrawn for m in groups[rid]})
         newest = {m.recipient: m.id for m in sorted(msgs, key=lambda m: m.id)}
-        details.update(ids=ids, active=active, cursors=dict(zip(active, cursors, strict=False)),
+        details.update(ids=ids, active=active, cursors=dict(zip(active, cursors, strict=False)), groups=groups,
                        owner=owner, newest=newest, withdrawn=withdrawn, unfinished=unfinished, links=links)
     return keep_floor, capped_by, components
 
@@ -1770,6 +1772,15 @@ def _held_request(floor: str, details: dict) -> dict:
     rid = owner[pending[0]]
     name, more = pc.meta_text(rid), " Later requests may hold messages too."
     if rid in details["withdrawn"]:
+        group = details["groups"][rid]
+        older = next((pair for m in group if m.kind in OPENER_KINDS
+                      and (pair := th.cancelled_request(group, m.kind, m.sender, m.recipient, rid))
+                      and any(n.kind in OPENER_KINDS and n.id > pair[0].id and not
+                              th.cancelled_request(group, n.kind, n.sender, n.recipient, rid) for n in group)), None)
+        if older and any(state != "closed-superseded" for state in details["unfinished"].get(rid, {})):
+            return {"kind": "withdrawn", "request": rid,
+                    "text": f"request {name} kept because an older request under the same number was withdrawn "
+                            f"(message {pc.meta_text(older[0].id)}).{more}"}
         return {"kind": "withdrawn", "request": rid,
                 "text": f"request {name} has a withdrawal; its messages are kept on purpose.{more}"}
     states = details["unfinished"][rid]
@@ -2481,7 +2492,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"dead-letter: {payload['dead_lettered_count']} poison message(s) "
               "(see `agenttalk dead-letter list`; recoverable via requeue)")
     if payload.get("reply_refused_count"):
-        print(f"reply-refused: {payload['reply_refused_count']} refused reply draft(s) "
+        print(f"reply-refused: {payload['reply_refused_count']} answer(s) not confirmed as sent "
               "(see `agenttalk reply-refusal list`; draft bytes preserved, resolvable)")
     for a in payload["agents"]:
         cursor = a["cursor"] or "(none)"
@@ -2893,6 +2904,17 @@ def _rescinded_hint(what: str, by: str, opener) -> str:
         f"the withdrawal: `{pc.cmd('agenttalk reply --to-id {m} --file <message-file>', m=opener.id)}`."
     )
 
+def _validate_review_evidence(store, kind, meta, sender, recipient):
+    try:
+        gate_mod.validate_review_result_evidence(kind, meta)
+    except ValueError:
+        from agenttalk import work_tags
+        history = store.valid_messages()
+        rid = work_tags.answer_request(meta, next((m for m in history if m.id == meta.get("in_reply_to")), None))
+        if cancelled := th.cancelled_request(history, "review-request", recipient, sender, rid):
+            raise store_mod.RescindedResponseRefused(f"request {pc.meta_text(rid)} was rescinded by "
+            f"{pc.meta_text(cancelled[1].sender)} at {pc.meta_text(cancelled[1].ts)}; nothing was published") from None
+        raise
 
 def _review_request_hint() -> str:
     from agenttalk import work_tags
@@ -2974,7 +2996,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     )
     _warn_missing_request_id(args.kind, meta)
     _validate_response_status_with_guidance(args.kind, meta, store=store, recipient=recipient, sender=sender)
-    gate_mod.validate_review_result_evidence(args.kind, meta)
+    _validate_review_evidence(store, args.kind, meta, sender, recipient)
     owed_notices: list[str | None] = []
     msg = store.send(
         sender=sender,
@@ -11212,6 +11234,9 @@ def cmd_escalate(args: argparse.Namespace) -> int:
                 meta=meta,
             )
             published = True
+    except store_mod.AnsweredGroupQuestionRefused as exc:
+        sys.stderr.write(f"agenttalk escalate: {exc}.\n")
+        return 3
     except ValueError as exc:
         sys.stderr.write(f"agenttalk escalate: {exc}.\n")
         return 2
@@ -15553,7 +15578,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
         print(f"(dry-run) reply {sender} -> {anchor.sender}  thread={rid}  kind={kind}; nothing sent.")
         return 0
     _validate_response_status_with_guidance(kind, meta, messages=messages, anchor=anchor, sender=sender)
-    gate_mod.validate_review_result_evidence(kind, meta)
+    _validate_review_evidence(store, kind, meta, sender, anchor.sender)
     try:
         if operation_nonce is not None:
             msg, published = store.send_operation(
@@ -17713,6 +17738,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         )
 
     one_shot_busy: list[str] = []
+    one_shot_unsent: list[str] = []
 
     def _one_shot_contention(exc):
         one_shot_busy[:] = [f"{exc.what or 'store lock'}: {exc}"] if exc is not None else []
@@ -17785,6 +17811,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             on_health_parked=health_writer.parked,  # #58: config-blocked park is visible, not a frozen 'idle'
             on_health_contention=health_writer.lock_contention,  # #154
             on_one_shot_contention=_one_shot_contention if one_shot_request_id else None,
+            on_one_shot_unsent=one_shot_unsent.append,
             on_contention_persisting=_on_contention_persisting,  # #154
             on_runtime_idle=runtime_writer.idle,
             on_idle_poll=_apply_fresh_when_idle,
@@ -17821,6 +17848,8 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         if journal is not None:
             journal.close()  # bounded by one deadline; never raises
     if one_shot_request_id and turns < 1:
+        if one_shot_unsent:
+            return _wrapper_exit(1, one_shot_unsent[-1])
         # Distinguish a dead thread from a never-arriving request for the diagnostic
         # (read-only scoped poll; either way it is a nonzero one-shot exit).
         from .wrapper import recv_api as _recv_api
@@ -19171,8 +19200,12 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
                 _requeue_again=reason if again else None,
             )
         except PreparedMessageRefused as e:
+            if not e.same_send_can_work:  # no retry is offered that would be refused again (#1287)
+                sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))} {_requeue_route(args, orig)}\n")
+                return 2
             note, command = _requeue_retry_command(store, args, reason, reopen_event)
             route = (
+                "If files were damaged, use this retry only if repair ruled out withdrawal and no reset was needed. "
                 "Retry the same dead letter: run this command once in PowerShell "
                 "or a POSIX shell to keep the dead letter's original correlation.\n" + note + "  " + command
             )
@@ -19445,7 +19478,7 @@ def cmd_reply_refusal(args: argparse.Namespace) -> int:
         print(f"---- resolved: {resolved} ----")
         print(f"reason: {pc.line(record.get('reason'))}")
         print(f"draft path: {pc.line(record.get('draft_path'))}")
-        print("---- re-publish recipe (run as the affected seat) ----")
+        print("---- an answer may already be there: look first. Re-publish recipe (run as the affected seat) ----")
         print(pc.cmd("agenttalk reply --from {a} --to-id {m} --file {f}", a=args.agent,
                      m=record.get("original_message_id"), f=record.get("draft_path"),
                      lookup="the whole path is on the draft path: line above",
@@ -19725,7 +19758,15 @@ def cmd_supervise(args: argparse.Namespace) -> int:
         print(f"install-activity-hook: {scope}; the per-hook results above are authoritative. "
               "Now set activity_hook=true for the instrumented agents in "
               "supervisor.json to enable stuck-recovery.")
-        return 0
+        unread = ("skipped (unreadable", "skipped (malformed settings root")
+        damaged = [path for path, events in res.items() if any(s.startswith(unread) for s in events.values())]
+        for path in damaged:
+            # --settings-file names a Claude file, so it is no way round a damaged Codex file
+            other = ("," if path == str(store.root / ".codex" / "hooks.json")
+                     else ", or name another file with --settings-file;")
+            sys.stderr.write(f"agenttalk supervise --install-activity-hook: repair {path}, which cannot be read as "
+                             f"settings{other} then run the command again (exit 1).\n")
+        return 1 if damaged else 0
     if args.seed_codex_config:
         # Overlay the unattended-auto-mode keys onto a (already-COPIED) config.toml
         # in the isolated CODEX_HOME. --home is the isolated home; the repo abs

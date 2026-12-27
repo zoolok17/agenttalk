@@ -188,13 +188,24 @@ def run(project_root: Path | None = None, *, settings_file: Path | None = None) 
     # ValueError and crash `doctor` instead of returning a report. The init
     # error IS the registry-hygiene finding for that case.
     if init_check.status != "error" and store.initialized():
-        report.checks.append(_check_operator_facing(store, settings_file=settings_file))
+        try:
+            report.checks.append(_check_operator_facing(store, settings_file=settings_file))
+        except OSError:
+            report.checks.append(Check(name="operator_facing", status="warn", details="Cannot inspect operator status.",
+                                       fix="Check file access and try again."))
         esc_target = _check_escalation_target(store)
         if esc_target is not None:  # additive: absent for solo/healthy rosters
             report.checks.append(esc_target)
         report.checks.append(_check_identity_registry(store))
         history = _read_history(store)
-        report.checks.append(_check_store_hygiene(store, history))
+        try:
+            report.checks.append(_check_store_hygiene(store, history))
+        except OSError as exc:
+            if exc.filename and Path(exc.filename) != store.messages_dir:
+                raise
+            report.checks.append(Check(name="store_hygiene", status="error",
+                                       details=f"Cannot read message folder {pc.line(str(store.messages_dir))}.",
+                                       fix="Check permissions on the messages folder and try again."))
         deadman_config = _check_deadman_config_source(store)
         if deadman_config is not None:
             report.checks.append(deadman_config)
@@ -1182,6 +1193,8 @@ def _check_powershell_host(store: Store) -> Check:
             record = supervisor_lifecycle.read_selected_host_locked(store)
     except NoHardLinks:
         return Check(name="powershell_host", status="warn", details="not checked: see the hard_links finding")
+    except TimeoutError as exc:
+        return _host_unknown_check(str(exc), "Run agenttalk doctor again when the lock is free.")
     except (OSError, supervisor_lifecycle.SupervisorLifecycleError) as exc:
         message = str(exc)
         fix = psh.INSTALL_REMEDIATION
@@ -1207,7 +1220,7 @@ def _check_powershell_host(store: Store) -> Check:
         return Check(
             name="powershell_host",
             status="error",
-            details=f"PowerShell Core host unavailable: {message}{loops}; task status UNKNOWN",
+            details=f"{psh.HANG_EFFECT} because {message}{loops}. Task status UNKNOWN",
             fix=fix,
             data={"status": "error", "task_status": "unknown"},
         )
@@ -1815,16 +1828,7 @@ def _check_attention_dispositions(store) -> Check | None:
 
 
 def _check_reply_refused(store) -> Check | None:
-    """#162: surface wrapper-refused reply drafts; absent when there are none
-    unresolved. WARN that a freeform reply was written but never published
-    (recoverable via `reply-refusal show` + a manual re-publish), and go to a
-    LOUD ERROR when refusals exist but NO escalation target resolves
-    (operator_facing / sole_lead both unset, or the only resolvable target IS
-    the refusing seat itself) - mirrors `_check_dead_letter`'s own escalation
-    logic exactly, but against the SEPARATE reply-refusals sink (a refused
-    reply is an outbound publish failure, not a poison inbound message - see
-    `reply_refusals.py`'s own module docstring for why the two sinks are not
-    the same thing)."""
+    """Warn about answers not confirmed as sent. Report an error if a sender has nobody else to notify."""
     try:
         from agenttalk import reply_refusals
         items = reply_refusals.list_reply_refusals(store)
@@ -1842,28 +1846,20 @@ def _check_reply_refused(store) -> Check | None:
         f"{pc.meta_text(m.get('_agent'))}/{pc.meta_text(m.get('original_message_id'))} "
         f"(reason={pc.line(str(m.get('reason') or '')[:40])})" for m in unresolved[:5])
     target = store.operator_facing() or store.sole_lead()
-    rr_agents = sorted({m.get("_agent") for m in unresolved if m.get("_agent")})
-    self_only = [a for a in rr_agents if target == a]
+    details = f"{n} answer(s) not confirmed as sent. The saved copies are available for review."
     data = {"count": n, "messages": unresolved}
-    if target is None or self_only:
-        if target is None:
-            why = ("NO escalation target resolves (no operator_facing liaison and no sole "
-                   "lead) - the reply-refusal notice cannot route.")
-        else:
-            why = (f"the only escalation target ({target}) is the refusing agent itself "
-                   f"for {', '.join(self_only)} - an agent cannot escalate to itself, so "
-                   "the notice does not route.")
+    if any(not store.stopped_agent_notice_recipient(m.get("_agent")) for m in unresolved):  # the sender's rule
+        why = ("No liaison or sole lead is set to receive the notice." if target is None
+               else f"{target} cannot notify itself. No other recipient is set.")
         return Check(
             name="reply_refused", status="error",
-            details=f"{n} unresolved reply-refusal(s) but {why} " + summary,
-            fix=("Set a DIFFERENT liaison (`agenttalk roster --set-operator-facing "
-                 "<other-agent>`) or add a second non-refusing lead, then review "
-                 "`agenttalk reply-refusal list`."),
+            details=f"{details} {why} {summary}",
+            fix=("Choose a different liaison with `agenttalk roster set-operator-facing <other-agent>`, "
+                 "then review `agenttalk reply-refusal list`."),
             data=data)
     return Check(
         name="reply_refused", status="warn",
-        details=(f"{n} unresolved reply-refusal(s) (a child wrote a reply, the wrapper's "
-                 f"own publish step refused it, the draft is preserved). {summary}"),
+        details=f"{details} {summary}",
         fix="Review with `agenttalk reply-refusal list`; `reply-refusal show --agent A "
             "--id ID` for the reason, draft path and a re-publish recipe; "
             "`reply-refusal resolve --reason ...` once handled to quiet this warning.",

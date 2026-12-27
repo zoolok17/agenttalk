@@ -1323,6 +1323,11 @@
     if (!stateFresh()) {
       return { label: 'Stale', tone: 'stale', title: 'The last successful server snapshot is stale' };
     }
+    // A server that answers can still hand out old data. Never "Current" above a banner that says so (#1365).
+    var note = keptRootNote(currentRoot());
+    if (note) {
+      return { label: note.warn ? 'Stale' : 'Last known', tone: note.warn ? 'stale' : 'waiting', title: note.text };
+    }
     return { label: 'Current', tone: 'current', title: 'The latest server snapshot is current' };
   }
   function teamHealthVerdict(root) {

@@ -41,6 +41,7 @@ from datetime import datetime, timedelta, timezone
 from functools import partial, wraps
 from pathlib import Path
 
+from agenttalk import barrier_advice
 from agenttalk import health as _health
 from agenttalk import printed_commands as pc
 from agenttalk import gates as _gates
@@ -57,6 +58,16 @@ else:
 
 _id_boundary = threading.local()
 logger = logging.getLogger(__name__)
+
+
+def write_observation(name, write, *args) -> bool:
+    """A missing status update must not interrupt a turn or its answer."""
+    try:
+        write(*args)
+        return True
+    except OSError as exc:
+        print(f"agenttalk: could not save {name}. {exc}", file=sys.stderr)
+        return False
 
 
 def _write_waiting_warning(text):
@@ -1378,6 +1389,7 @@ def report_line(value: object) -> str:
 
 class PreparedMessageRefused(ValueError):
     """The prepared payload no longer belongs to this send."""
+    same_send_can_work = True
 
 
 _fresh_request_ids: set[str] = set()
@@ -1423,6 +1435,10 @@ class CancelledBroadcastRefused(RescindedResponseRefused):
 
 class RescindedTaskRefused(RescindedResponseRefused):
     """A direct task under a rescinded request id, or any request prepared before the rescind (#1104)."""
+
+
+class AnsweredGroupQuestionRefused(RescindedResponseRefused):
+    """A direct question hidden behind an already answered group question."""
 
 
 class RequeueRefused(ValueError):
@@ -1921,10 +1937,11 @@ def _damaged_advice(names, idless, *, warning=False, broadcast=False):
     invalid = ""
     if set(names) - idless:  # prune moves EVERY damaged file, so another request's withdrawal would be lost too (#1354)
         invalid = (" Each damaged file may be a withdrawal (rescind), of this request or of another one: "
-                   "agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders.")
-        if not warning:
-            invalid += " If one is a withdrawal, leave the files and send work that is still wanted as a new request."
-        invalid += " Only when none is, set them aside with agenttalk prune --invalid."
+                   "look into each, or ask the senders. ")
+        follow_up = "leave new requests to the lead" if warning else "use a new request id for work still wanted"
+        invalid += barrier_advice.damaged_barrier_steps(follow_up).replace("\n", " ")
+        if not warning and not idless.intersection(names):  # a valid rescind would refuse the same send again
+            invalid += " If the repair was enough, send it again."
     valid = ""
     if idless.intersection(names):
         valid = " A valid rescind (cancellation) has no request id; "
@@ -1932,7 +1949,8 @@ def _damaged_advice(names, idless, *, warning=False, broadcast=False):
                   "check whether you meant to cancel the request.")
         if not warning:
             valid += " If not, use a new request id and omit supersedes."
-    return f"{prefix}inspect message files {files}.{invalid}{valid}" + (" Then send it again." if not warning else "")
+    retry = "" if warning or invalid else " Then send it again."
+    return f"{prefix}inspect message files {files}.{invalid}{valid}{retry}"
 
 
 class CompactMoveError(OSError):
@@ -4686,6 +4704,15 @@ class Store:
                 view, agent=task.recipient, cursor="", closed_rids=set())]
             at = next((row.rescind_at for row in rows if row.rescind_at), None)
         if at is None:
+            if task.kind == "question" and not broadcast_copy and rid and rid not in _fresh_request_ids:
+                group = [m for m in history if m.meta.get("request_id") == rid]
+                if any(m.kind == "question" and m.sender == task.sender and m.recipient == task.recipient
+                       and m.meta.get("broadcast_id") for m in group):
+                    rows = _threads.derive_threads([*group, task], agent=task.recipient, cursor="", closed_rids={})
+                    if not any(row.opener_sender == task.sender and row.state != "closed" for row in rows):
+                        raise AnsweredGroupQuestionRefused(
+                            f"request {pc.meta_text(rid)} was already answered by {pc.meta_text(task.recipient)}; "
+                            "nothing was published. Send the question with a new request id")
             return
         raise (CancelledBroadcastRefused if broadcast_copy else RescindedTaskRefused)(
             f"request {pc.meta_text(rid)} was rescinded by {pc.meta_text(task.sender)} at "
@@ -4730,18 +4757,20 @@ class Store:
         rid, meta = msg.meta.get("request_id"), msg.meta
         if not checked:
             self._refuse_rescinded_task(history, msg, before, broadcast_copy)
-        if rid not in _fresh_request_ids:
+        damaged, idless = _damaged_after_opener(
+            history, meta.get("supersedes") or rid, original_request.sender if original_request else msg.sender,
+            opener_id=original_request.id if original_request else None,
+            kind=msg.kind, broadcast_id=meta.get("broadcast_id"))
+        if rid not in _fresh_request_ids and not idless.intersection(damaged):  # a known withdrawal decides (#1287)
             self._refuse_unread(
                 history, msg.kind, msg.sender, msg.recipient, rid,
                 lambda messages: self._refuse_rescinded_task(messages, msg, before, broadcast_copy),
                 batch=meta.get("broadcast_id"),
             )
-        damaged, idless = _damaged_after_opener(
-            history, meta.get("supersedes") or rid, original_request.sender if original_request else msg.sender,
-            opener_id=original_request.id if original_request else None,
-            kind=msg.kind, broadcast_id=meta.get("broadcast_id"))
         if damaged:
-            raise PreparedMessageRefused(_damaged_advice(damaged, idless))
+            refusal = PreparedMessageRefused(_damaged_advice(damaged, idless))
+            refusal.same_send_can_work = not idless.intersection(damaged)  # a valid rescind stays
+            raise refusal
 
     def send(
         self,
@@ -7178,6 +7207,7 @@ class Store:
         self,
         *,
         since_id: str | None = None,
+        locked: bool = True,
     ) -> tuple[list[Message], list[dict[str, str | None]]]:
         """Return one full-validation snapshot as ``(valid, problems)``.
 
@@ -7197,7 +7227,10 @@ class Store:
         # prevents that legitimate interval from looking like deleted history.
         # Retirement uses the same outer lock ordering, so roster removal cannot
         # race the gate and manufacture a mixed-roster snapshot.
-        with self._retirement_lock(), self._message_publication_lock():
+        # Unlocked readers can observe an in-progress publication as a missing ordered message.
+        with (self._retirement_lock() if locked else contextlib.nullcontext()), (
+            self._message_publication_lock() if locked else contextlib.nullcontext()
+        ):
             valid, problems, present_stems, _scanned, _scan_failures = self._validated_message_snapshot(
                 since_id=since_id,
                 collect_problems=True,
@@ -7425,7 +7458,7 @@ class Store:
         _atomic.write_text.)
         """
         p = self.state_dir / f"{agent}.heartbeat"
-        _atomic_write_text(p, _now_iso())
+        write_observation(p.name, _atomic_write_text, p, _now_iso())
 
     def read_heartbeat(self, agent: str) -> datetime | None:
         """Return the parsed heartbeat timestamp, or None if absent/unreadable."""
@@ -9694,10 +9727,14 @@ class Store:
                             parse_error = "intent_id does not match active filename"
                 except FileNotFoundError:
                     continue
-                except OSError:
+                except OSError as e:
                     if not invalid:
-                        sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(p))} may be in use "
-                                         "by another program; agenttalk will try again on its next pass.\n")
+                        why = ("may be in use by another program" if getattr(e, "winerror", None) in (32, 33)
+                               else "could not be read (access denied: another program may hold it open, "
+                                    "or agenttalk may not have the right to read it)" if isinstance(e, PermissionError)
+                               else f"could not be read: {pc.line(e.strerror or type(e).__name__)}")
+                        sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(p))} {why}; "
+                                         "agenttalk will try again on its next pass.\n")
                         unreadable.append(p.name)
                         continue
                 if invalid:
@@ -9811,6 +9848,7 @@ class Store:
         from agenttalk.health import parse_iso as _parse_iso_dt
         now = now_epoch if now_epoch is not None else time.time()
         moved = dropped = quarantined_invalid = 0
+        failed = []
         quarantined_at = datetime.fromtimestamp(
             now, timezone.utc).isoformat(
                 timespec="microseconds").replace("+00:00", "Z")
@@ -9841,6 +9879,7 @@ class Store:
                         p.unlink()
                         moved += 1
                     except OSError:
+                        failed.append(p.name)
                         continue
         # Retention on the audit sink (outside the config lock: audit-only).
         audit = self.control_audit_dir / "intents"
@@ -9866,8 +9905,8 @@ class Store:
                         total -= size
                     except OSError:
                         pass
-        return {"rotated": moved, "audit_dropped": dropped,
-                "quarantined_invalid": quarantined_invalid}
+        return {"rotated": moved, "audit_dropped": dropped, "quarantined_invalid": quarantined_invalid,
+                **({"failed_count": len(failed), "failed_files": failed} if failed else {})}
 
     # ---------------------------------- supervisor kill-switch + instance lock
 

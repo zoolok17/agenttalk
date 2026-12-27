@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from agenttalk.store import _windows_filetime_ticks, validate_agent_name
+from agenttalk.store import _windows_filetime_ticks, validate_agent_name, write_observation
 
 SCHEMA_VERSION = 2
 LEGACY_SCHEMA_VERSION = 1
@@ -574,12 +574,11 @@ class WrapperRuntimeWriter:
     def _write(self, at: float) -> dict:
         record = self._record(at)
         validate_record(record, expected_agent=self.agent, now_epoch=at)
-        _atomic_write(self.path, record)
-        return dict(record)
+        return dict(record) if write_observation(self.path.name, _atomic_write, self.path, record) else {}
 
     def _transition(self, transition: str, record: dict) -> dict:
         """Report a factual transition only after its durable record exists."""
-        if self._on_transition is not None:
+        if record and self._on_transition is not None:
             try:
                 self._on_transition(transition, dict(record))
             except Exception as exc:

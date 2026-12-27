@@ -44,7 +44,7 @@ from agenttalk import lane_occupancy, launch_admission
 from agenttalk import threads as _threads
 from agenttalk.interpreter_path import launch_path
 from agenttalk.redaction import normalize_child_output_tail
-from agenttalk.store import LEAD_LOOP_LEASE_ENV, fresh_request_id
+from agenttalk.store import LEAD_LOOP_LEASE_ENV, fresh_request_id, write_observation
 
 from . import claude_adapter, codex_adapter
 from . import usage_park as _usage_park
@@ -3094,7 +3094,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         health_writer = WrapperHealthWriter(
             store, agent, cli, mode="wrapper-loop", min_interval=min_interval)
     restart = _default_escalate(store, agent, sender or agent)
-    persist = _persist_ending_unsaved(persist, health_writer)
+    strict_save = _persist_ending_unsaved(persist, health_writer)
+    persist = partial(write_observation, "wrapper-session.json", strict_save) if strict_save else None
 
     def _notify_resume_continuity_loss(record: dict | None) -> None:
         if not _session.should_notify_continuity_loss(session_state):
@@ -3175,6 +3176,10 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
     if spawn is not None:
         spawner = spawn                     # tests inject their own (argv, stdin) spawner
     else:
+        from . import turn_watchdog as twd
+        watchdog_snapshot_fn = watchdog_snapshot_fn or partial(twd.snapshot_processes, store=store)
+        check_start = partial(twd.proc_start, store=store)
+        watchdog_kill_fn = watchdog_kill_fn or partial(twd.kill_targets, start_fn=check_start)
         # The work-heartbeat ticker stamps the SAME callable as the progress/success
         # paths (the lead-loop's injected renew-then-stamp included, so the lease is
         # never outlived by a bus heartbeat) and persists a best-effort diagnostics
@@ -3287,7 +3292,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                "child_output_tail": None, "discarded_output_tail": None,
                "produced_model_output": False, "result_num_turns": None,
                "lesson_exposure_error": None,
-               "conversation_fold": _DispatchFold(_compaction_seen(session_state, persist, health_writer))}
+               "conversation_fold": _DispatchFold(_compaction_seen(session_state, strict_save, health_writer))}
         failed_lines: list = []  # #1282: this turn's failed bus command lines, held only here
         runtime_started = False
 
@@ -3680,7 +3685,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             relay_notice=relay_notice, source=source, answer_id=answer_id, review_answer_id=review_answer_id,
             operator_question=_prompt.operator_question_state(store, agent, record),
             reply_by_id=_prompt.reply_needs_message_id(store, agent, record))
-        _apply_fresh_request(store, agent, session_state, persist,
+        _apply_fresh_request(store, agent, session_state, strict_save,
                              _fresh_owner_check(store, agent, wrapper_generation), lifecycle_log)  # #475
         spec = _session.build_turn(session_state, prompt)
         cli = session_state.cli
@@ -3912,7 +3917,8 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
     mapper = _ADAPTERS.get(cli)
     if mapper is None:
         raise ValueError(f"no wrapper adapter for cli {cli!r}")
-    persist = _persist_ending_unsaved(persist, health_writer)
+    strict_save = _persist_ending_unsaved(persist, health_writer)
+    persist = partial(write_observation, "wrapper-session.json", strict_save) if strict_save else None
     cfg = DegradedConfig(telemetry_only=_TELEMETRY_ONLY.get(cli, False))
     detector = DegradedDetector(cli, cfg)
     engine = WrapperEngine(
@@ -3986,7 +3992,7 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
                "config_blocked": False, "config_blocked_text": "", "bus_failure": None,
                "setup_failure": None, "usage_stream": {},
                "child_output_tail": None, "discarded_output_tail": None,
-               "conversation_fold": _DispatchFold(_compaction_seen(session_state, persist, health_writer))}
+               "conversation_fold": _DispatchFold(_compaction_seen(session_state, strict_save, health_writer))}
         _capture_child_output, _finalize_child_output = _child_output_capture(sig)
         failed_lines: list = []  # #1282: the same rule as a message turn
         nonlocal preflight_ok
@@ -4088,7 +4094,7 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
     def cadence_drive(snapshot: dict, items: list) -> bool:
         prompt = _prompt.assemble_cadence_prompt(
             snapshot, items, rules=rules, reply_shell=reply_shell, reply_invocation=reply_invocation, source=source)
-        _apply_fresh_request(store, agent, session_state, persist,
+        _apply_fresh_request(store, agent, session_state, strict_save,
                              _fresh_owner_check(store, agent, wrapper_generation), lifecycle_log)  # #475
         spec = _session.build_turn(session_state, prompt)
         cli_name = session_state.cli
