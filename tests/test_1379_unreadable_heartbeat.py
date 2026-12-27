@@ -3,6 +3,7 @@
 import ctypes
 import json
 import os
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -45,7 +46,7 @@ def poll(bus, phase="idle", *, previous=None, elapsed=0, generation="wrapper-1",
     )
     if phase == "parked":
         row["usage_limit_park"] = {"state": "parked", "fresh": True}
-    snapshot = ts._wrap_snap(cli="claude", root=str(bus.root))[:2 if active else 1]
+    snapshot = ts._wrap_snap(cli=config["agents"][WORKER]["cli"], root=str(bus.root))[:2 if active else 1]
     entry = ts._wrap_ready() if previous is None else json.loads(json.dumps(previous["next_state"]))
     return sup.plan_actions(report, {"agents": {WORKER: entry}}, config,
                             now_epoch=now, snapshot=snapshot)["agents"][WORKER]
@@ -126,7 +127,8 @@ def test_configured_limit_survives_a_turn_change_and_resets_on_launch(bus):
     (bus.state_dir / "worker.heartbeat").write_bytes(b"")
     first = poll(bus, config=config)
     check(first, sup.NONE)
-    later = poll(bus, previous=first, elapsed=399, config=config, turn=2)
+    middle = poll(bus, previous=first, elapsed=200, config=config)
+    later = poll(bus, previous=middle, elapsed=399, config=config, turn=2)
     check(later, sup.NONE)
     check(poll(bus, previous=later, elapsed=400, config=config, turn=2), sup.STUCK_RECOVER)
     sup.record_launch({"agents": {WORKER: later["next_state"]}}, WORKER, cli="claude",
@@ -204,3 +206,80 @@ def test_false_exists_during_replacement_cannot_hide_a_fresh_file(bus, monkeypat
     exists = Path.exists
     monkeypatch.setattr(Path, "exists", lambda self: self != path and exists(self))
     assert poll(bus)["state"] == "HEALTHY_IDLE"
+
+
+@pytest.mark.parametrize("phase", ["idle", "parked", "terminal"])
+@pytest.mark.parametrize("request_kind", ["ordinary", "protected", "force"])
+def test_long_pause_restarts_the_wait(bus, phase, request_kind):
+    if request_kind != "ordinary":
+        bus.set_role(WORKER, "lead")
+    if request_kind == "force":
+        bus.write_restart_request(WORKER, ts._auth_marker(force_protected=True))
+    (bus.state_dir / "worker.heartbeat").write_bytes(b"")
+    first = poll(bus, phase)
+    resumed = poll(bus, phase, previous=first, elapsed=301)
+    check(resumed, sup.NONE)
+    before = poll(bus, phase, previous=resumed, elapsed=301 + LIMIT - 1)
+    check(before, sup.NONE)
+    expected = {"ordinary": sup.STUCK_RECOVER, "protected": sup.WARN_ONLY, "force": sup.RELAUNCH}
+    check(poll(bus, phase, previous=before, elapsed=301 + LIMIT), expected[request_kind])
+
+
+@pytest.mark.parametrize("bad", [None, "old", [], True, -1, NOW - 1, NOW + 181,
+                                 float("nan"), float("inf"), 10**400])
+def test_untrusted_last_read_starts_a_new_wait(bus, bad):
+    (bus.state_dir / "worker.heartbeat").write_bytes(b"")
+    first = poll(bus)
+    if bad is None:
+        first["next_state"].pop("heartbeat_unreadable_last", None)  # State from the previous version.
+    else:
+        first["next_state"]["heartbeat_unreadable_last"] = bad
+    check(poll(bus, previous=first, elapsed=LIMIT), sup.NONE)
+
+
+@pytest.mark.parametrize("seconds", [15, 150])
+def test_codex_wait_uses_the_gap_between_adjacent_checks(bus, seconds):
+    config = {"agents": {WORKER: {"cli": "codex", "wrapped": True, "auto_restart": True}}, "poll_seconds": seconds}
+    (bus.state_dir / "worker.heartbeat").write_bytes(b"")
+    gap = max(300, 3 * seconds)
+    first = poll(bus, config=config)
+    previous = first
+    for elapsed in range(gap, 2400, gap):
+        previous = poll(bus, previous=previous, elapsed=elapsed, config=config)
+        check(previous, sup.NONE)
+    check(poll(bus, previous=previous, elapsed=2400, config=config), sup.STUCK_RECOVER)
+    check(poll(bus, previous=previous, elapsed=elapsed + gap + 1, config=config), sup.NONE)
+
+
+def test_console_announces_each_wait_once_and_names_a_pending_restart(bus):
+    shell = ts._pick_powershell()
+    if not shell:
+        pytest.skip("Windows PowerShell Core is required for the generated console log")
+    (bus.state_dir / "worker.heartbeat").write_bytes(b"")
+    bus.set_role(WORKER, "lead")
+    first = poll(bus)
+    second = poll(bus, previous=first, elapsed=15)
+    bus.write_restart_request(WORKER, ts._auth_marker(force_protected=True))
+    pending = poll(bus, previous=second, elapsed=30)
+    resumed = poll(bus, previous=pending, elapsed=3600)
+    repeated = poll(bus, previous=resumed, elapsed=3615)
+    # Run only the generated log block, including its memory across rounds.
+    start = sup.PS_TEMPLATE.index("# Console action log: announce")
+    block = sup.PS_TEMPLATE[start:sup.PS_TEMPLATE.index("switch ($p.action)", start)]
+    rows = [{"action": p["action"], "state": p["state"], "reason": p["reason"]}
+            for p in (first, second, pending, resumed, repeated)]
+    path = bus.root / "plans.json"
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    script = bus.root / "log.ps1"
+    script.write_text("$lastLogged = @{}\n$name = 'worker'\n"
+                      "foreach ($p in (Get-Content -Raw plans.json | ConvertFrom-Json)) {\n"
+                      + block + "\n}\n", encoding="utf-8")
+    result = subprocess.run([shell, "-NoProfile", "-File", str(script)], cwd=bus.root, capture_output=True,
+                            text=True, check=True, timeout=30)
+    assert result.stdout.splitlines() == [
+        f"Cannot read the sign of life of worker. The supervisor will wait until {ts._iso(NOW + LIMIT)} at most.",
+        f"Cannot read the sign of life of worker. The supervisor will wait until {ts._iso(NOW + LIMIT)} "
+        "at most. A restart request is waiting.",
+        f"Cannot read the sign of life of worker. The supervisor will wait until {ts._iso(NOW + 3600 + LIMIT)} "
+        "at most. A restart request is waiting.",
+    ]

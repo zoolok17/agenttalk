@@ -9481,10 +9481,14 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
     waiting_for_heartbeat = False
     if rpt.get("heartbeat_evidence") == HEARTBEAT_EVIDENCE_UNREADABLE:
         since = _epoch(st.get("heartbeat_unreadable_since"))
-        if next_wrapper_generation != prior_wrapper_generation or since is None or not 0 <= since <= now_epoch:
+        last = st.get("heartbeat_unreadable_last")
+        if (next_wrapper_generation != prior_wrapper_generation or since is None or type(last) not in (int, float)
+                or not 0 <= since <= last <= now_epoch or now_epoch - last > budget_max_gap):
             since = now_epoch
         nxt["heartbeat_unreadable_since"] = since
+        nxt["heartbeat_unreadable_last"] = now_epoch
         waiting_for_heartbeat = since == now_epoch or now_epoch - since < stuck_after
+        wait_message = f"Cannot read the sign of life of {name}. The supervisor will wait until {_event_now(since + stuck_after)} at most."
     if "revoked_wrapper_runtime" in st:
         # Keep the fixed-size revocation boundary across reset, relaunch
         # reservation, and the window before the new wrapper publishes its
@@ -9845,7 +9849,7 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
                 and marker.get("acknowledge_live_protected_kill_still_authorized", True) is True
             )
             if protected and waiting_for_heartbeat and not live_kill_ack:
-                return _result(NONE, state="HEARTBEAT_UNREADABLE", reason="Cannot read the heartbeat. Restart pending.")
+                return _result(NONE, state="HEARTBEAT_UNREADABLE", reason=wait_message + " A restart request is waiting.")
             if protected and not hb_stale and not live_kill_ack:
                 nxt["last_warn_epoch"] = now_epoch
                 return _result(REFUSE_PROTECTED, state="LIVE_PROTECTED_REFUSED",
@@ -10210,7 +10214,7 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
     # behavior.
     if hb_stale or child_recovery_reason is not None:
         if waiting_for_heartbeat and child_recovery_state in (None, "STUCK_OR_DEAD"):
-            return _result(NONE, state="HEARTBEAT_UNREADABLE", reason="Cannot read the heartbeat. Will check again.")
+            return _result(NONE, state="HEARTBEAT_UNREADABLE", reason=wait_message)
         config_blocked_hold = (
             rpt.get("config_blocked_hold")
             if isinstance(rpt.get("config_blocked_hold"), dict) else None
@@ -15170,6 +15174,8 @@ $pollNum = 0
     if (-not $Quiet) {
       if (($p.action -ne 'none') -and ('warn_only','suspect_warn','refuse_protected','snapshot_unavailable','readiness_gave_up','restart_budget_exhausted' -notcontains $p.action)) {
         Write-Host ("supervisor: {0}: {1} -> {2}: {3}" -f $name, $p.state, $p.action, $p.reason)
+      } elseif ($p.state -eq 'HEARTBEAT_UNREADABLE') {
+        if ($lastLogged[$name] -ne $p.reason) { Write-Host $p.reason }
       } elseif (($p.action -eq 'none') -and ($lastLogged[$name] -ne $p.state)) {
         Write-Host ("supervisor: {0}: {1} ({2})" -f $name, $p.state, $p.reason)
       }
@@ -15178,7 +15184,7 @@ $pollNum = 0
     # state (which also covers launch grace, child-unknown, and rate-limited
     # ACTIVE_OR_BUSY).
     $total++; if ($p.state -in 'HEALTHY_IDLE','HEALTHY_WORKING') { $healthy++ }
-    $lastLogged[$name] = $p.state
+    $lastLogged[$name] = if ($p.state -eq 'HEARTBEAT_UNREADABLE') { $p.reason } else { $p.state }
     switch ($p.action) {
       { $_ -in 'relaunch','stuck_recover' } {
         # Validate the exact typed admission before barrier-state writes, tree
