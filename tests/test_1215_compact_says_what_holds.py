@@ -244,13 +244,17 @@ def test_a_hand_off_line_says_what_to_do_without_a_result(team, capsys):
     assert "record it as unresolved" in compact(team, capsys)
 
 
-def test_reused_request_number_names_the_older_withdrawn_message(tmp_path, capsys):
+@pytest.mark.parametrize("later_before_withdrawal", [False, True], ids=["after", "before"])
+def test_reused_request_number_names_the_older_withdrawn_message(tmp_path, capsys, later_before_withdrawal):
     team = Store(tmp_path)
     team.init(["lead", "builder", "other"])
     old = team.send(sender="lead", recipient="builder", kind="question", body="old",
                     meta={"request_id": "reuse"})
-    team.send(sender="lead", recipient="builder", kind="rescind", body="withdrawn", meta={"request_id": "reuse"})
+    if not later_before_withdrawal:
+        team.send(sender="lead", recipient="builder", kind="rescind", body="withdrawn", meta={"request_id": "reuse"})
     team.send(sender="other", recipient="builder", kind="question", body="live", meta={"request_id": "reuse"})
+    if later_before_withdrawal:
+        team.send(sender="lead", recipient="builder", kind="rescind", body="withdrawn", meta={"request_id": "reuse"})
     notes(team, 1)
     read_all(team, "lead", "builder", "other")
     row = held(team, capsys)[0]
@@ -262,3 +266,16 @@ def test_reused_request_number_names_the_older_withdrawn_message(tmp_path, capsy
     assert "kept because an older request under the same number was withdrawn" in row["text"]
     assert old.id in row["text"]
     assert row["text"] in compact(team, capsys)
+
+
+def test_withdrawn_newer_opener_does_not_count_as_live_reuse(tmp_path, capsys):
+    team = Store(tmp_path)
+    team.init(["lead", "builder", "other", "first"])
+    team.send(sender="first", recipient="builder", kind="question", body="live", meta={"request_id": "reuse"})
+    team.send(sender="lead", recipient="builder", kind="question", body="old", meta={"request_id": "reuse"})
+    team.send(sender="other", recipient="builder", kind="question", body="withdrawn", meta={"request_id": "reuse"})
+    for sender in ("lead", "other"):
+        team.send(sender=sender, recipient="builder", kind="rescind", body="withdrawn", meta={"request_id": "reuse"})
+    notes(team, 1)
+    read_all(team, "lead", "builder", "other", "first")
+    assert held(team, capsys)[0]["text"] == withdrawn_text("reuse")

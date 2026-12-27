@@ -1765,7 +1765,8 @@ def _held_request(floor: str, details: dict) -> dict:
         group = details["groups"][rid]
         older = next((pair for m in group if m.kind in OPENER_KINDS
                       and (pair := th.cancelled_request(group, m.kind, m.sender, m.recipient, rid))
-                      and any(n.kind in OPENER_KINDS and n.id > pair[1].id for n in group)), None)
+                      and any(n.kind in OPENER_KINDS and n.id > pair[0].id and not
+                              th.cancelled_request(group, n.kind, n.sender, n.recipient, rid) for n in group)), None)
         if older and any(state != "closed-superseded" for state in details["unfinished"].get(rid, {})):
             return {"kind": "withdrawn", "request": rid,
                     "text": f"request {name} kept because an older request under the same number was withdrawn "
