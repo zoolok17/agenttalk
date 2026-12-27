@@ -162,7 +162,7 @@ assistant that talks to you.
 
 ## Get started
 
-New here? Give your assistant [`docs/LEAD-SETUP-BRIEF.md`](https://github.com/zoolok17/agenttalk/blob/v0.109.0/docs/LEAD-SETUP-BRIEF.md) and ask it to set up
+New here? Give your assistant [`docs/LEAD-SETUP-BRIEF.md`](https://github.com/zoolok17/agenttalk/blob/v0.110.0/docs/LEAD-SETUP-BRIEF.md) and ask it to set up
 agenttalk: it sets up a first team without the supervisor and tells you what only a person can decide.
 Once agenttalk is installed, the brief and the other guides for leads are on your machine too. After the steps below, which set `AGENTTALK_PY`,
 `& $env:AGENTTALK_PY -I -m agenttalk doctor` in PowerShell, or `"$AGENTTALK_PY" -I -m agenttalk doctor` on Linux and macOS, prints the installed `module path`, and the brief is `docs/LEAD-SETUP-BRIEF.md` under it.
@@ -178,7 +178,7 @@ Windows (PowerShell):
 ```powershell
 python -m venv agenttalk-env
 $env:AGENTTALK_PY = (Resolve-Path .\agenttalk-env\Scripts\python.exe).Path
-& $env:AGENTTALK_PY -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.109.0"
+& $env:AGENTTALK_PY -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.110.0"
 & $env:AGENTTALK_PY -I -m agenttalk install-skills
 ```
 
@@ -193,7 +193,7 @@ On Debian or Ubuntu, install the venv package first: `sudo apt install python3-v
 ```sh
 python3 -m venv agenttalk-env
 export AGENTTALK_PY="$(pwd)/agenttalk-env/bin/python"
-"$AGENTTALK_PY" -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.109.0"
+"$AGENTTALK_PY" -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.110.0"
 "$AGENTTALK_PY" -I -m agenttalk install-skills
 ```
 
@@ -239,7 +239,7 @@ to set up, repair or change an existing team, follow the brief's manual route (s
 of Claude Code and Codex, the wizard proposes a team of that one assistant.
 
 To work on a project you already have, ask your assistant to run the project-setup wizard: it follows
-[`docs/PROJECT-SETUP-WIZARD.md`](https://github.com/zoolok17/agenttalk/blob/v0.109.0/docs/PROJECT-SETUP-WIZARD.md)
+[`docs/PROJECT-SETUP-WIZARD.md`](https://github.com/zoolok17/agenttalk/blob/v0.110.0/docs/PROJECT-SETUP-WIZARD.md)
 (once agenttalk is installed, under the `module path` that `doctor` prints, like the brief). It reads the code, drafts a
 short map of how the project is organised, has a second reader check it, and asks you to confirm each row. For a new
 project it asks how you want the code arranged and, once you confirm, writes a small Java starter (it needs a JDK 17 or
@@ -490,7 +490,7 @@ Follow [Get started](#get-started) to create a private Python environment and in
 Use that same Python in every terminal. The examples below shorten the command to `agenttalk`; write
 `& $env:AGENTTALK_PY -I -m agenttalk` in PowerShell or `"$AGENTTALK_PY" -I -m agenttalk` on Linux and macOS.
 
-The install command pins a released tag (`@v0.109.0` in Get started), rather than a branch: commands and the message
+The install command pins a released tag (`@v0.110.0` in Get started), rather than a branch: commands and the message
 format can change between releases, and a tag keeps every agent in a project on the same version.
 
 The `install-skills` command installs the skills, the instructions each agent CLI
@@ -1550,7 +1550,7 @@ stays alive and says so. This is on by default.
 
 | You want to | Run |
 | --- | --- |
-| Start the seat again now (one try) | `agenttalk request-restart --for <agent>`. It needs a running supervisor; without one, stop the wrapper and start it again. A protected seat (the operator-facing liaison or a lead) also needs `--force-protected` and, because a parked seat is alive, `--acknowledge-live-protected-kill`. `--clear-restart-budget` alone does not relaunch. |
+| Start the seat again now (one try) | `agenttalk request-restart --for <agent> --from <liaison, or the only lead>`. It needs a running supervisor; without one, stop the wrapper and start it again. A protected seat (the operator-facing liaison or a lead) also needs `--force-protected` and, because a parked seat is alive, `--acknowledge-live-protected-kill`, which only the liaison can give. `--clear-restart-budget` alone does not relaunch. |
 | Skip the parked message | `agenttalk ack --for <agent> --id <message id>`. It moves the seat past the message **without processing it and without a dead-letter record**, so it cannot be requeued from the dead-letter sink. It is refused for a managed lead-loop agent. |
 | Get the old behaviour back | Set `AGENTTALK_STOP_RETRIES_AT_LIMIT` to `0`, `false`, `off` or `no` (any capitals, spaces around it are ignored) in the wrapper's environment. It is read once when the wrapper starts. Any other value, or leaving it unset, keeps the park on. The one switch covers all three kinds of park: a usage limit, and the overloaded and throttled cool-downs described below. A message that already carries a park when you switch it off is driven as before, but the attempts and the time it spent parked stay out of its disposal counts. A try that was set aside (see `quota_wake_epoch` below) is forgotten as soon as the switched-off wrapper reaches that message, also when its park had already ended: switching the park on again does not bring it back. |
 
@@ -2109,7 +2109,7 @@ automation to depend on):
 
 agenttalk follows [Semantic Versioning](https://semver.org/) and keeps
 a [Keep a Changelog](https://keepachangelog.com/)-formatted
-`CHANGELOG.md`. Install a specific tag (`@v0.109.0`, or whatever the
+`CHANGELOG.md`. Install a specific tag (`@v0.110.0`, or whatever the
 current release is) rather than a branch, since the CLI surface and
 message schema can change between releases. `agenttalk dev-gate
 --profile release` is the release-evidence gate itself: it builds the

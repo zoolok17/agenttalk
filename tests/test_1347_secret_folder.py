@@ -112,7 +112,18 @@ class _AsJunction:
         return False
 
 
-class _Listing(list):
+class _Listing:
+    """What ``os.scandir`` gives back: ``os.walk`` steps through it with ``next`` up to Python 3.13."""
+
+    def __init__(self, entries):
+        self._entries = iter(entries)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._entries)
+
     def __enter__(self):
         return self
 

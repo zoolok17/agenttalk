@@ -10,6 +10,235 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.110.0] - 2026-12-27
+
+### Added
+
+- **The operations guide now says how to move a team to another computer.** It lists what belongs to a team, what
+  you must never copy, how to copy and compare every file, and how to start on the new computer. A team with signed
+  messages keeps signing only at the same folder path; otherwise a person decides whether it goes on unsigned. It is a guide, not a command, and it cannot promise that nothing is
+  missing. (#1341)
+
+### Changed
+
+- **Upgrade every agent and program of a project at once, and clear away old scan reports before you make the backup.** Stop running scans first. Old scan reports can hold a found password in clear text, and a backup copies the ones under `.agenttalk`. Look under `.agenttalk/assurance/runs` and in every folder you gave `--out`. A finished scan has a folder named after its date and time, like `20261226T214253.698191Z`, with `artifact.json` in it. A scan that was stopped may leave no folder, or such a folder with or without that file. Check every scan folder you find: its `raw` folder can already hold a password. Move reports you still need to a private place outside the project. Delete only folders that you know are scan output, never the folder around them. An older program left running beside the new one can count a member of a group question as answered too early. Keep the backup from before the upgrade private: made with 0.109.0 or older it can hold Codex sign-ins. Before you go back to an older version, read "Going back one version" under "Roll a runtime or release back" in `docs/OPERATIONS.md`. After upgrading, preview the skill updates with `agenttalk install-skills --dry-run --force`, back up any local edits you want to keep, run `agenttalk install-skills --force`, and start a new session.
+
+- **After going back to an older copy, the operations guide now gives you a command that finds what was written
+  since then.** Before, it only said to account for later work. Comparing the `messages` folders is not enough,
+  because agenttalk moves finished work to other folders. (#1341)
+
+### Fixed
+
+- **An agent that waits for its usage limit no longer loses its planned new try (#351).** An agent that reached its usage limit
+  waits, and tries again by itself when the limit ends. If it was restarted before that time and then met an ordinary error, the
+  planned try was thrown away: when the same limit came back, the agent stood still until a person restarted it. The planned try
+  now comes back, as long as it was never used and its time is still ahead. A try that was used is not repeated. Switching the usage-limit wait off forgets the planned try.
+
+- **"Refresh live data" no longer does nothing while the page is waiting for an answer (#370).** On the classic
+  dashboard, a click during a running request now leads to exactly one more request as soon as that one ends, however
+  often you click and however the running one was started. A click while the page only waits starts a request at once.
+  After you choose another project, the page no longer waits for requests about the previous one.
+  The regular update keeps its own rhythm, as before, so it can follow soon after a click.
+
+- **When an agent asks back, the one who asked now sees that it owes the answer.** One agent asked a question and got a
+  question back. Before, that closed the first question for both, and no list said that somebody had to go on. Now
+  `sync`, `threads` and the dashboard show that the asker moves next. `sync` also shows the command that answers the new
+  question; add your text to it. In a group, you still wait: a member who
+  only asks a question back no longer counts as having answered.
+  Once such a conversation is finished, clean-up (`compact`) puts it away, also when the last answer named a
+  message (`--to-id`) or the question had gone to a group. 0.109.0 could keep those for good. (Refs #1165)
+
+- **A question stays open when the asked agent only sends a question or a proposal back (#1165).** When you ask an agent
+  something and it replies with a question of its own ("Which month?"), a proposal, a task or a review request, your
+  question has not been answered yet. Before, a question sent back closed yours, and in a question to a group anything
+  sent back under the same request ID could count as the answer: reminders stopped, and a lead was told that a result
+  was ready to pass on. Now the question stays open when only these come back: another
+  question, a proposal, a task or a review request, a task response that only accepts the task, a review result that
+  asks for more information, or a review result, proposal response or task response with no status. Everything else
+  still counts as an answer, as before: a message, a note, one of those three replies with a final status, and also
+  `wake`, `release` and `end` on the same request ID
+  ([#1168](https://github.com/zoolok17/agenttalk/issues/1168)). This holds for a question to one agent or to a group, for several agents asking under one request ID,
+  and for questions to the operator.
+
+  What you will notice: what was sent back is not missed. Until you have read it, your list (`agenttalk sync`,
+  `agenttalk threads`) says that a reply landed and should be read first. After that, it says that the next move is yours
+  when the one agent you asked sent a question back; in every other case it says that you still wait for the answer. In
+  a question to a group, the same messages do not count as a member's answer. Before,
+  when a set number of answers was enough, another member could be excused although one answer was still missing. A
+  question to one agent already did not count a reply that only takes the task on, that asks for more information on a
+  review, or that leaves out its result. An older question that got only such a reply back shows as open again
+  after the update. When `agenttalk ack --to-request` cannot record a close, it says so, closes nothing and exits with
+  code 2: run it again, unless it says that its record file is damaged; `agenttalk doctor` then names that file. What
+  you need to do: restart the programs that run your agents (the wrappers) after updating. An older agenttalk program
+  that keeps running beside the new one still counts the old way and can excuse a member too early, and the new version
+  does not undo that.
+
+  Technical details:
+
+  - A turn that the wrapper runs, that asks back and ends normally, is finished as before. If it fails after its
+    question back was stored, it is not run again when only two agents are involved, as before. In a question to a
+    group it is tried again, because the question is not answered.
+  - A member whose turn an earlier version already finished on such a reply is not counted while the group is open. An
+    answer that counts, sent later, is counted, but does not close the group on the answer of another member that is still
+    working; the group closes when that member finishes. A member that was already excused stays excused.
+  - After a member closes a group question by hand (`ack --to-request`), only what it sends after the close can count as
+    a later answer, and the close is the run that succeeds: a message sent between a failed run and that run does not
+    count either. A message file it cannot read is named and does not count. When the close cannot be recorded, for
+    example because another program is busy with the message history, nothing is closed; before, the thread was closed
+    anyway, and a message sent before the close could count as an answer. A run that fails does not finish the member's
+    turn. When the record file `.agenttalk/state/owed-action/ledger.json` or the epoch anchor beside it
+    (`epoch-anchor.json`) is damaged, `ack` names the damaged file, or says that the two do not agree, and doctor names
+    it on its `wrapped_commit_gate` line; neither changes a file.
+  - To tell a close from no close, the wrapper reads whether the thread is closed. If the thread-state file cannot be
+    read whole at that moment, for example while another command writes it, the member's turn waits until it can be
+    read. Before, such a moment counted a close that had succeeded as no close, and a message sent before it could count
+    as the member's answer for good. While the turn waits, its reason and doctor name the agent and the thread-state
+    file; doctor never changes the file.
+  - The wrapper's saved record of a close by hand gets two new fields: the messages it could not read, and a mark that
+    it counts only once the thread is closed. Older versions ignore both.
+  - A response's status is read from its own message file. If that file cannot be read at that moment, the response is
+    counted later: when a member that still owes an answer is checked again, or when the asker next looks for the result
+    or asks the group again.
+
+- **Automatic cleanup waits before retrying a failed attempt.** This concerns you only when your settings switch automatic cleanup on (`compact.enabled`); it is off by default. A busy store now says the earliest time cleanup can try again; it tries only when an agent next starts to wait. When a message cannot be archived, for example because the archive folder cannot be made, the warning names the step that failed and its cause, but does not yet say what to do next. Any other unexpected failure names its cause and says to check the archive and run agenttalk compact. A failed manual move lets automatic cleanup retry. (#1166)
+
+- **Know which dashboard requests the cleanup could not move (#1182).** An action you start in the dashboard waits in a
+  queue as a request until the supervisor carries it out. The output of `supervise --drain-intents`, which empties that
+  queue, counts and names the requests it could not move.
+
+- **Dashboard requests that could not be read are not treated as damaged (#1187).** An action you start in the dashboard
+  waits in a queue as a request until the supervisor carries it out. A request that could not be read stays in the queue
+  instead of being moved away as damaged, when its file name is valid (a request file with an invalid name is still
+  moved aside); the output of `supervise --drain-intents` lists it.
+
+- **`agenttalk doctor` is faster on a large project.** Its check for damaged message files, and on a project without
+  message signing also its signing check, read the whole message store once more than needed. In 0.109.0 one run
+  read every message six times (five with signing on); now it reads every message four times. On a copy of a project
+  without signing, with 23,838 messages, a run took about 41 seconds with 0.109.0 and takes about 28 seconds now.
+  When a message file is busy and cannot be read, `doctor` reads the messages again, as 0.109.0 did.
+  What `doctor` prints is unchanged ([#1215](https://github.com/zoolok17/agenttalk/issues/1215)).
+
+- **Withdrawn proposals:** The dashboard and command line now refuse to accept, reject or counter a proposal after its sender withdraws it, so an old decision cannot be mistaken for approval. An ordinary reply to the withdrawn proposal still goes through.
+
+- **After a restart, a proposal, a task or a review request sent back no longer counts as the finished answer (#1289).**
+  An agent can answer your question with a request of its own first, and its program can stop before the report is
+  written. Before, the restart could take that request for the answer, and the agent got no turn. Now it gets its turn
+  to write the report. When you asked one agent and it had asked you a question back, its turn is not run again, so that
+  it does not ask twice: your list says that the next move is yours, and your answer brings the agent its next turn.
+  When you asked a group, that agent's turn is run again, because the group's question is not answered yet.
+
+- **Giving `--to` twice is now refused before anything is sent.** `agenttalk send --to bob --to carol` used to send only to carol, without a word, and `task` did the same. Now every command that takes one receiver (send, task, propose, composing, release, escalate, roster forward, relay operator-command and relay result) stops with a message that names both names and says what works instead. Task group advice keeps the task kind. For send, groups work for messages, notes and questions; use one command for each receiver for other kinds, including review requests. Release can use a group or one command for each receiver. Commands that go to one place say so: for example, a request can be forwarded only once, so `roster forward` says to choose one receiver. (#1324)
+
+- **A card for an agent that is held back now says what to do.** The card "config-blocked hold" showed no command, also after the question that had one was withdrawn. When the hold comes from the safety stop (the compliance breaker), the card now gives the command that resets it, to run once its cause is repaired; for any other hold it says to repair what the card names and then restart the agent. The web page shows this advice on the card too. (#1342)
+- **A notice about a message that was set aside a second time now points at that copy.** When an older copy of the same message was already among the messages set aside, the commands in the notice brought back the older copy. They now name the copy that was just set aside. (#1342)
+- **The tip under `dead-letter list` now also says who resolves the message.** Before, that part was missing, so the command was refused. The tip fills in the liaison, or the only lead when there is no liaison. Before you run it, put the agent in place of `A`, the message id from the list in place of `ID`, and your reason in place of `...`. If it shows `<liaison>`, name a liaison first and use that name. Resolving keeps the message. (#1342)
+- **The notice "repeatedly FAILING" now shows how to read the message that fails, and says what to do.** Before, it only said "Inspect", with a command that found nothing. The notice now names the message's own file, `.agenttalk/messages/<id>.json` in the project folder: opening it is the sure way to read exactly this message, and it marks nothing as read. There is also a quicker command, which marks nothing as read either. It shows the first unread message, which can be another one by then. For a lead run by agenttalk it shows an overview instead, with at most ten recent messages that need no answer. (#1342)
+- **The card now gives the protected restart command for a lead, or the agent that talks to the person.** As long as that agent has reported in lately, the restart also needs `--acknowledge-live-protected-kill`, given by the agent that talks to the person. A restart that was asked for without it looks refused, stays waiting and can still stop and restart the agent's program later, when the last report gets old. These agents are protected: the supervisor (the program that starts agents again) restarts them only when the request says `--force-protected`. Before, the card "config-blocked hold" showed no command, and a restart asked without that word said "queued", but the supervisor refused the request, and the agent stayed stopped. (#1342)
+  - The card now gives the command with `--force-protected` for these agents. It also names the agent that may ask for the restart: the liaison (the agent that talks to the person), or the only lead when there is no liaison. When there is neither, the card says to name a liaison first. After you name another agent as the one who talks to the person, that agent's name goes after `--from`: the card shows the new name, and a command printed earlier still has the old one.
+  - The card says that a restart request needs a running supervisor, and that without one you start the agent again the way it was started.
+  - `agenttalk request-restart` for such an agent without `--force-protected` now refuses at once, stores nothing and shows the command to use, with the `--acknowledge-live-protected-kill` you gave. A reason of more than one word is shown as `<reason>`: put your text there, in quotes. As long as the agent has reported in lately, the agent that talks to the person must add `--acknowledge-live-protected-kill`.
+  - Re-arming only the restart budget (`--clear-restart-budget`) needs no flag, as before.
+- **The older notices "wrapper config-blocked" and "wrapper launch config-blocked" now name an agent that asks for the restart.** Before, their command stopped in a plain terminal with "no agent identity". Three limits stay (#1359): for a protected agent the command is refused at once, and the refusal shows the right one, to which you add `--acknowledge-live-protected-kill` as long as the agent has reported in lately; when the stopped agent is itself the liaison, the command is refused; and the same happens when there are two leads and no liaison. In the last two cases the card "config-blocked hold" has the right command. (#1342)
+- **Resolving a message set aside a second time also closes the earlier "repeatedly FAILING" question.** Since the notice about a second copy names that copy, resolving it left open the question that was sent before, while the message was still failing and not yet set aside. Resolving now closes that question too, as before, but only a question sent before that copy was set aside: if the message came back and fails again, the new question stays open. A question that says the agent is held back by its setup ("wrapper config-blocked") is not closed by this: resolving a copy never closes a config-blocked question, whichever copy it is. (#1342)
+
+- **`doctor` and a stopped agent:** `doctor` could say "ok" while the answer check of an agent was BLOCKED. It now warns.
+  When the agent is stopped because its reading position could not be saved, `doctor` also names the agent and the message
+  and says what to do. (#1342)
+- **A lock file with two names:** the error "unsafe lock path ... hardlink count is 2" now names the second name when it is
+  a leftover helper copy that agenttalk recognizes, and says when you may delete it: after all agenttalk programs of the
+  project are stopped. agenttalk does not delete it itself. (#1342)
+
+- **A work order that another program holds open is no longer put aside as damaged (#1343).** On Windows, a
+  program such as a virus scanner or a backup tool can hold a work order's file open for a moment, so that
+  agenttalk cannot read it. Before this, agenttalk could move the valid work order to `control-audit/intents-invalid`
+  and never carry it out, or warn that the file was damaged and advise deleting it. Now the work order stays in the
+  queue, the warning says that the file may be in use, agenttalk tries it again on its next pass, and once the other
+  program lets go it is carried out exactly once. A file that can be read but holds damaged content is still put
+  aside as before. A work order file whose name is not valid is still moved
+  aside, also when it cannot be read. If agenttalk can never read a work order with a valid file name, for example because it has no permission to the file,
+  the work order stays in the queue and the supervisor shows the warning again on every pass; the other work orders
+  are carried out as usual. If the warning keeps coming back, check which program holds the file and whether
+  agenttalk may read and change it.
+  If another program, or a missing write permission, prevents a work order from being claimed, agenttalk skips it for now and carries out the others.
+
+- **Waiting questions stay visible.** When an agent's safety stop is on, each new question gets a card with the way to end the stop. The commit-gate status count includes these waiting questions.
+
+- **A team folder on a drive without hard links now says why it cannot work.** exFAT, the usual format of external
+  USB drives, and FAT have no hard links (a second name for one file), which agenttalk needs. Before, `agenttalk init`
+  and other commands stopped with "Incorrect function" or a similar system message. They now name the folder and say
+  what to do: keep the team folder on a drive with hard links (NTFS on Windows) and pass it with `--root`.
+  `agenttalk doctor` reports the same and no longer advises installing PowerShell for it. Such drives are still not
+  supported. Commands that need no hard link, such as `send` and `ack`, go on working on a folder that was copied to
+  such a drive; do not keep a team there. To find this out, `doctor` makes one empty file, gives it a second name
+  and removes both. If it is stopped halfway, a later `doctor` tries to remove what stayed once it is an hour old, and
+  `backup` leaves it out. (Fixes #1346)
+
+- **`agenttalk backup` now leaves out the Codex sign-in and secret files.** An agent with its own Codex settings
+  folder (`codex-home/<agent>/`) keeps them there, and a backup held real copies, also when the file was only a
+  link. Now left out: `auth.json` (the sign-in), `.credentials.json` (sign-ins to connected tool servers) and the
+  folder `.sandbox-secrets/` (Windows sandbox secrets). A second name of one of these files is left out too; a copy
+  saved as another file is not recognised. If a possible second name cannot be checked, the backup stops. It also
+  stops, and names the place, when a secret folder holds a link to a folder or a folder that may not be read. The command
+  says how many items were left out; a linked folder is one.
+  After restoring a new backup, the supervisor makes `auth.json` again from your own Codex sign-in. For an agent that you start by
+  hand, set `CODEX_HOME` to its folder and run `codex login`. Sign in to
+  connected tool servers again. `docs/BACKUP.md` says what else may be needed. **A backup stays private:** settings,
+  conversations and other files can still hold secrets. It holds the full conversations of agents with their own
+  Codex folder, and copies of linked skills, plugins and rules. **Backups made by an older version can still contain
+  the sign-ins and secrets: protect them like a password, or delete them**
+  ([#1347](https://github.com/zoolok17/agenttalk/issues/1347)).
+
+- **The assurance scan now reports a found password as a finding, and no longer saves the scanner's text about
+  it.** Before, a password found by gitleaks (a tool that looks for passwords and keys) read as "the tool failed", the scan
+  said 0 blocking findings, and bandit (a tool that checks Python code) saved a found password in clear text. Now it is a
+  finding with file and line, and with the default settings it normally counts as blocking. ([#1348](https://github.com/zoolok17/agenttalk/issues/1348))
+  - **What you should do: earlier scan folders can hold a found password in clear text. Clear them away.**
+    Look under `.agenttalk/assurance/runs` and in every folder you gave `--out`. A finished scan has a folder named after
+    its date and time, like `20261226T214253.698191Z`, with `artifact.json` in it. A scan that was stopped may
+    leave no folder, or such a folder with or without that file. Check every scan folder you find: its `raw` folder can
+    already hold a password. Move reports you still need to a private place. Delete only folders that you know are scan output, never the folder around them.
+  - Of what a security scanner (gitleaks, bandit, semgrep, osv-scanner, pip-audit) prints, the scan keeps only names and
+    places: the rule, the file and the line, or the package, its version and the number of the known weakness. The
+    scanner's descriptions and error text are not saved. For a scanner that broke, the scan says how to run it by hand.
+  - Names and places stay as the scanner gave them. In a rare case such a name can itself hold a password, for example a
+    file named after it. A report file that a scanner writes because of a command you set yourself is not checked. So keep
+    the new scan folders private too.
+  - The screen and `summary.md` say what was not checked. A gitleaks, bandit or semgrep report that cannot be read is no
+    longer a clean result.
+  - bandit's other findings are now listed too, and can block.
+  - Findings that you accepted earlier can be reported again once: a password or key that moves to another line, and
+    accepted osv-scanner and pip-audit entries.
+
+- **Sending a failed message again no longer brings back work that was called off (#1354, part of #706).** When a lead
+  withdraws a request (`agenttalk rescind`) and the agent's turn then fails, `agenttalk dead-letter requeue` now refuses to
+  send it again and stores nothing. Before, the withdrawn request became valid again and the agent worked on it.
+  - This holds for every kind of request: a task, a review request, a question, a proposal, and a copy of a request sent
+    to a group. The refusal says who withdrew the request and when, and shows how to send the work as new work under a new
+    request id.
+  - The command also refuses when it cannot check, and names the file. When another program holds the file, run the same
+    command again once the file can be read. A damaged file may itself be a withdrawal, of this request or of another one:
+    `agenttalk prune --invalid --dry-run` lists all damaged files. Follow "A message file is damaged" in
+    `docs/OPERATIONS.md`: repair or restore the file if you can. Otherwise pause work, and let the lead run
+    `agenttalk barrier bump --from <lead>` before any file is set aside. Then ask again, under new request numbers,
+    for the work that is still wanted. The message that the program prints is shorter and leaves out the `barrier bump`
+    step; follow the guide.
+  - The notice about a failed message suggests `agenttalk dead-letter resolve` for a withdrawn request, with `--from`
+    already filled in, and says why. When the withdrawal cannot be read, it says that it could not check.
+  - A refusal of a repeated requeue no longer tells you to try an earlier copy that would be refused too. It shows the way
+    to send new work instead.
+  - One limit stays (#1360): a request to one agent that is already among the failed messages (the dead letters) cannot be
+    withdrawn. `agenttalk rescind` does not find it.
+
+- **Four small things that made an upgrade, and going back from one, harder than needed.** (Fixes #1358)
+  - The restore instructions in `docs/OPERATIONS.md` now say to keep the two folders they make out of Git, because they
+    can hold the whole message history. They also say where to save the check script, and show how to see the sender,
+    kind and subject of each newer message.
+  - The answer command that `sync` prints for a question to the operator now names its sender.
+  - After a `release` that reached only some agents, the printed commands carry your project folder (`--root`) and your
+    reason. When one of them cannot be printed safely, the command holds a placeholder instead and says that it is not
+    ready to copy, or asks you to type the reason again.
+  - A repeated `rescind` that delivers the missing copies now says so.
+
 ## [0.109.0] - 2026-12-26
 
 ### Changed
