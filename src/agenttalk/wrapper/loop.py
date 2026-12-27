@@ -440,7 +440,7 @@ def _notify_stray_reply_draft(store, *, agent: str, draft: Path,
             return False
         body = (
             f"[stray-draft] agent {pc.meta_text(agent)} has an {reason} reply draft for message "
-            f"{pc.meta_text(inbound_id)}. Inspect the unpublished draft: " + pc.line(str(draft))
+            f"{pc.meta_text(inbound_id)}. Inspect the draft: " + pc.line(str(draft))
         )
         meta = {
             "needs_operator": "true",
@@ -549,12 +549,10 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
             if not (landed := reply_transport.landed_reply_exists(store, agent=agent, record=record)):  # ONE read
                 return False
             if record.get("kind") == "task" and landed.meta.get("operation_nonce") != nonce:  # not this draft's
-                # #wrapper-reply-channels increment A: a task-response draft
-                # racing an already-landed CLI reply on the same thread must
-                # not double-post — but silently deleting it (like the
-                # unlink below, unchanged for question/message/wake) would
-                # erase the only trace the race happened. Leave the LIVE
-                # draft in place and write an observable sidecar instead.
+                # #wrapper-reply-channels increment A: a task with an answer
+                # gets no second one, but silently deleting the draft (like the
+                # unlink below for question/message/wake) would lose its text.
+                # Keep the LIVE draft and write a sidecar beside it.
                 reply_transport.write_superseded_note(draft, at=_iso_now())
             else:
                 try:
@@ -600,17 +598,17 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
             except Exception as exc:
                 retry_abort = exc
                 raise
+            published = True if isinstance(published, OSError) and settled() else published  # the one look
             # A withdrawn task gets no more waiting: it is refused now, as the send itself would refuse it (#1227).
             if (isinstance(published, OSError) and reply_transport.draft_reply_kind_for(record.get("kind")) != "message"
-                    and not reply_transport.landed_reply_exists(store, agent=agent, record=record)
                     and missing_answer.withdrawn(store, agent, record)):
                 reply_transport.write_refused_reason(draft, record.setdefault("refused", "request rescinded"))
                 published = None
             if published is _PUBLISH_FAILED:
                 return None
-            if not isinstance(published, OSError) or ((expired := clock() >= deadline) and settled()):
+            if not isinstance(published, OSError):
                 break
-            if expired:
+            if clock() >= deadline:
                 reason = f"{type(published).__name__}: {published}"
                 reply_transport.write_refused_reason(draft, reason)
                 _notify_reply_refusal(store, agent=agent, record=record, draft=draft, reason=reason, unsent=True,

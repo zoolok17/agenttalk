@@ -166,10 +166,9 @@ def stray_reply_drafts(
     a literal dot.
 
     One further exception: a live ``<id>.md`` that has a
-    :func:`superseded_sidecar_path` sibling is the DELIBERATE task-kind race
-    trace from increment A — the draft was left in place on purpose (its
-    reply already landed via the other channel; deleting it would erase the
-    evidence of the race). It is already accounted for, so it is not an
+    :func:`superseded_sidecar_path` sibling is a task draft that was kept on
+    purpose: the task already has an answer, and the draft's text may or may
+    not be the text that was sent. It is already accounted for, so it is not an
     orphan either (#258: without this, the next turn's scan false-alarmed
     on it as a stray).
     """
@@ -310,20 +309,14 @@ def write_refused_reason(draft_path: Path, reason: str) -> Path | None:
 
 
 def superseded_sidecar_path(draft_path: Path) -> Path:
-    """The observable sidecar recording that a draft was superseded (#wrapper-
-    reply-channels increment A) by a reply that landed via the OTHER channel
-    (typically a CLI `agenttalk reply`) before the wrapper's end-of-turn
-    draft-delivery check ran for the same thread.
+    """The sidecar recording that a task draft was kept beside an answer
+    (#wrapper-reply-channels increment A).
 
-    Task-kind drafts only: publishing over an already-landed reply would
-    double-post a task-response on the same thread, so the wrapper does not
-    publish here — but silently deleting the draft (the existing behavior for
-    question/message/wake, unchanged) would erase the only visible trace that
-    two channels raced on the same task. This sidecar makes that race
-    observable without double-posting. The draft itself is left at its LIVE
-    path untouched (unlike a refusal, which renames it away) — an operator
-    inspecting the thread sees both the landed CLI reply and the
-    superseded draft side by side.
+    Task-kind drafts only. The task already has an answer, so the wrapper does
+    not publish the draft; its text may or may not be the text that was sent.
+    The draft stays at its live path (unlike a refusal, which renames it away),
+    so an operator can compare it with the answer. Question, message and wake
+    drafts are removed instead.
     """
     return draft_path.with_suffix(".superseded.md")
 
@@ -389,10 +382,7 @@ def write_superseded_note(draft_path: Path, *, at: str, digest: str | None = Non
     """
     target = superseded_sidecar_path(draft_path)
     note = (
-        f"superseded at {at}: a reply for this thread already landed via the "
-        "other channel (typically a CLI `agenttalk reply`) before the "
-        "wrapper's end-of-turn draft-delivery check ran. This draft was left "
-        "unpublished, in place, to avoid double-posting."
+        f"superseded at {at}: this task has an answer. This draft was kept; it may or may not be the text sent."
     )
     digest = digest if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) else _draft_hash(draft_path)
     if digest is not None:

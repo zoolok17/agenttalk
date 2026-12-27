@@ -1327,7 +1327,7 @@ def test_legacy_id_echo_is_one_safe_line_on_real_cli_paths(tmp_path, capsys, mon
         escaped_path = str(draft).replace("\n", "\\u000a").replace("\u2028", "\\u2028")
         out = (
             f"[stray-draft] agent beta has an unresolved reply draft for message {shown}. "
-            f"Inspect the unpublished draft: {escaped_path}\n"
+            f"Inspect the draft: {escaped_path}\n"
         )
 
         def invoke():
