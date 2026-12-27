@@ -532,7 +532,7 @@ def test_the_refusal_keeps_the_acknowledgement_and_the_reason(tmp_path, capsys):
     assert marker["acknowledge_live_protected_kill_authorized"] is True and marker["reason"] == "repaired"
 
 
-# While a protected agent's program runs, the supervisor also wants the live-kill acknowledgement (#1342).
+# While a protected agent has reported in lately, the supervisor also wants the live-kill acknowledgement (#1342).
 
 KILL = "--acknowledge-live-protected-kill"
 
@@ -546,13 +546,17 @@ def _card_command(tmp_path, capsys, held, asker):
     return found[1].split(), out
 
 
-def _decides(store, held, *, stale):
-    """The supervisor's own decision on the request now stored for ``held``."""
+def _decides(store, held, *, stale, running=True):
+    """The supervisor's own decision on the request now stored for ``held``: (action, state, kill first).
+    ``stale`` is the heartbeat, the only thing it looks at; ``running`` keeps the program in the process list."""
     marker = sup._restart_request_with_live_authority(store, store.read_restart_request(held))
     report = _report(protected=held in store.protected_agents(), heartbeat_stale=stale, restart_request=marker)
     state = {"agents": {"worker": _ready(backoff_next_epoch=0)}}
-    plan = _plan(report, state, snapshot=_snap())
-    return plan["action"], plan["state"]
+    plan = _plan(report, state, snapshot=_snap() if running else [])
+    return plan["action"], plan["state"], plan.get("kill_first", False)
+
+
+REFUSED = (sup.REFUSE_PROTECTED, "LIVE_PROTECTED_REFUSED", False)
 
 
 @pytest.mark.parametrize("held", ["chief", "lead"], ids=["lead", "liaison"])
@@ -562,11 +566,15 @@ def test_the_card_names_the_acknowledgement_that_a_running_protected_agent_needs
 
     command, card = _card_command(tmp_path, capsys, held, "lead")
 
-    assert f"While {held} runs, a liaison must add {KILL} or it is refused." in card, card
-    assert KILL not in command and "None yet" not in card
+    assert "Ask for a restart only if you want it to happen." in card, card
+    assert f"As long as {held} has reported in lately (a fresh heartbeat), only a liaison can" in card, card
+    assert f"stays waiting, and once {held}'s last report gets old it still stops" in card, card
+    assert f"While {held} runs" not in card and KILL not in command and "no liaison yet" not in card, card
     assert _run(tmp_path, *command) == 0
-    assert _decides(store, held, stale=False) == (sup.REFUSE_PROTECTED, "LIVE_PROTECTED_REFUSED")
-    assert _decides(store, held, stale=True)[0] == sup.RELAUNCH
+    # the heartbeat decides, not the program: fresh without a program is refused, old with one is stopped
+    assert _decides(store, held, stale=False) == _decides(store, held, stale=False, running=False) == REFUSED
+    assert _decides(store, held, stale=True) == (sup.RELAUNCH, "MANUAL_RESTART", True)
+    assert _decides(store, held, stale=True, running=False)[0] == sup.RELAUNCH
     assert _run(tmp_path, *command, KILL) == 0
     assert _decides(store, held, stale=False)[0] == sup.RELAUNCH
 
@@ -582,7 +590,8 @@ def test_the_card_of_an_ordinary_agent_has_no_acknowledgement(tmp_path, capsys):
     assert _decides(store, "beta", stale=False)[0] == sup.RELAUNCH
 
 
-def test_a_sole_lead_is_told_to_name_a_liaison_because_it_may_not_acknowledge(tmp_path, capsys):
+@pytest.mark.parametrize("named", ["chief", "beta"], ids=["the-lead-itself", "another-agent"])
+def test_a_sole_lead_is_told_to_name_a_liaison_and_to_put_it_after_from(tmp_path, capsys, named):
     store = Store(tmp_path)
     store.init(["chief", "beta"])
     store.set_role("chief", "lead")
@@ -590,9 +599,12 @@ def test_a_sole_lead_is_told_to_name_a_liaison_because_it_may_not_acknowledge(tm
 
     command, card = _card_command(tmp_path, capsys, "chief", "chief")
 
-    assert card.count("None yet: agenttalk roster set-operator-facing <agent>") == 1, card
+    hint = "There is no liaison yet: agenttalk roster set-operator-facing <agent>, then use that agent after --from."
+    assert card.count(hint) == 1, card
     assert _run(tmp_path, *command, KILL) == 0
-    assert _decides(store, "chief", stale=False) == (sup.REFUSE_PROTECTED, "LIVE_PROTECTED_REFUSED")
-    assert _run(tmp_path, "roster", "set-operator-facing", "chief") == 0
+    assert _decides(store, "chief", stale=False) == REFUSED
+    assert _run(tmp_path, "roster", "set-operator-facing", named) == 0
+    command[command.index("--from") + 1] = named  # what the card says to do
     assert _run(tmp_path, *command, KILL) == 0
     assert _decides(store, "chief", stale=False)[0] == sup.RELAUNCH
+    assert _card_command(tmp_path, capsys, "chief", named)[0] == command  # the card shown again names it too
