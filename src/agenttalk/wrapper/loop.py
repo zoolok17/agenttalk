@@ -544,9 +544,6 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
             return
 
         def settled():
-            if missing_answer.withdrawn(store, agent, record):
-                reply_transport.keep_earlier_draft(draft)
-                return True
             if not reply_transport.landed_reply_exists(store, agent=agent, record=record):
                 return False
             if record.get("kind") == "task":
@@ -601,6 +598,12 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
             except Exception as exc:
                 retry_abort = exc
                 raise
+            # A withdrawn task gets no more waiting: it is refused now, as the send itself would refuse it (#1227).
+            if (isinstance(published, OSError) and reply_transport.draft_reply_kind_for(record.get("kind")) != "message"
+                    and not reply_transport.landed_reply_exists(store, agent=agent, record=record)
+                    and missing_answer.withdrawn(store, agent, record)):
+                reply_transport.write_refused_reason(draft, "the request was rescinded; nothing was published")
+                published = None
             if published is _PUBLISH_FAILED:
                 return None
             if not isinstance(published, OSError) or ((expired := clock() >= deadline) and settled()):

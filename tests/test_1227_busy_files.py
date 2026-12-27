@@ -164,8 +164,9 @@ def test_busy_store_retries_send_only(task, monkeypatch, once, during):
     assert serve(store, drive, once=once, sleep=pause) == 1
     assert calls == [msg.id]
     assert len(set(attempts)) == 1 and len(attempts) == (2 if during == "retry" else 1)
-    if during == "withdrawn":
-        assert not store.messages_for("lead")
+    if during == "withdrawn":  # not sent: the lead is told of the refusal, once (#1104)
+        assert [m.subject for m in store.messages_for("lead")] == ["reply-refusal notice"]
+        assert draft.with_suffix(".refused.md").read_bytes() == b"finished"
     else:
         delivered(task)
 
