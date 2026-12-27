@@ -17,7 +17,18 @@ ROOT = Path(__file__).resolve().parents[1]
 README = (ROOT / "README.md").read_text(encoding="utf-8")
 BRIEF = (ROOT / "docs/LEAD-SETUP-BRIEF.md").read_text(encoding="utf-8")
 PWSH = shutil.which("pwsh")
-SH = None if sys.platform == "win32" else shutil.which("sh")
+
+
+def find_sh() -> str | None:
+    """A POSIX sh: on Windows the one that comes with Git, never WSL's."""
+    if sys.platform != "win32":
+        return shutil.which("sh")
+    git = shutil.which("git")
+    parents = list(Path(git).parents)[:3] if git else []
+    return next((str(p / "bin" / "sh.exe") for p in parents if (p / "bin" / "sh.exe").is_file()), None)
+
+
+SH = find_sh()
 
 
 def section(text: str, start: str, end: str) -> str:
@@ -174,22 +185,33 @@ def run(command: list[str], **env: str) -> str:
 def store_check(language: str, team: Path, elsewhere: Path) -> str:
     """Step 2c's look for a store, run as written, in a shell whose AGENTTALK_ROOT names another folder."""
     block = code_block("### 2c.", "### 2d.", language, "STORE FOUND")
-    command = [PWSH, "-NoProfile", "-NonInteractive", "-Command"] if language == "powershell" else [SH, "-c"]
-    return run([*command, block.replace("<team>", str(team))], AGENTTALK_ROOT=str(elsewhere))
+    if language == "powershell":
+        command, value = [PWSH, "-NoProfile", "-NonInteractive", "-Command"], str(team).replace("'", "''")
+    else:
+        command, value = [SH, "-c"], team.as_posix().replace("'", "'\\''")  # the brief's spelling for sh
+    return run([*command, block.replace("<team>", value)], AGENTTALK_ROOT=str(elsewhere))
+
+
+def test_the_brief_gives_sh_its_own_spelling_of_an_apostrophe():
+    text = section(BRIEF, "## How to use this brief", "## Run the first-team wizard")
+    assert "in powershell, write each single quote inside it twice" in text
+    assert "in sh, write each one as `'\\''`" in text
 
 
 @pytest.mark.parametrize("language", ["powershell", "sh"])
 def test_step_2c_finds_a_store_although_agenttalk_root_names_another_folder(language, tmp_path):
     if not (PWSH if language == "powershell" else SH):
         pytest.skip(f"no {language} here")
-    team = tmp_path / "team one"
+    team = tmp_path / "O'Brien's team"
     (team / ".agenttalk").mkdir(parents=True)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
+    shown = str if language == "powershell" else Path.as_posix
     for folder in (team, team / "not" / "there yet"):
-        assert f"STORE FOUND in {team}" in store_check(language, folder, elsewhere).splitlines(), folder
+        assert f"STORE FOUND in {shown(team)}" in store_check(language, folder, elsewhere).splitlines(), folder
     fresh = store_check(language, elsewhere / "new team", elsewhere)
-    assert f"no store in {elsewhere}" in fresh.splitlines() and f"STORE FOUND in {elsewhere}" not in fresh
+    assert f"no store in {shown(elsewhere)}" in fresh.splitlines()
+    assert f"STORE FOUND in {shown(elsewhere)}" not in fresh
 
 
 def test_step_2c_says_what_does_not_prove_a_new_store():

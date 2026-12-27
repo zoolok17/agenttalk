@@ -440,7 +440,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
     canaries = [str(p) for p in tmp_path.rglob(f"{CANARY}*")]
     assert not canaries and not (REPO / CANARY).exists(), canaries
     assert not problems, problems
-    assert len(ran) == 27, ran  # every block of the guide that takes a value (30 blocks, 3 take none)
+    assert len(ran) == 27, ran  # every block of the guide that takes a value (29 blocks, 2 take none)
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's commands are PowerShell; checked on Windows")
@@ -3342,6 +3342,50 @@ def test_5_every_seat_finds_the_git_the_script_was_given(lead, tmp_path) -> None
     starts = [line for line in out.splitlines() if line.startswith("STAND-IN START")]
     assert code == 0 and len(starts) == len(lead.seats), out
     assert all(f"first-on-path=[{Path(git).parent}]" in line for line in starts), starts
+
+
+# #1003: Git's folder goes first on PATH, so it must be Git's own: a `;` splits it in two, and an assistant or a
+# Python beside git.exe would take the place of the one the person checked.
+BY_NAME_STAND_IN = (
+    "function Start-Process { $found = foreach ($n in 'git', 'claude', 'codex') "
+    "{ $n + '=' + (Get-Command $n -CommandType Application -ErrorAction SilentlyContinue | "
+    "Select-Object -First 1).Source }; Write-Host ('STAND-IN START ' + ($found -join '|')); "
+    "[pscustomobject]@{ Id = 999999 } }"
+)
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+@pytest.mark.parametrize(
+    "folder, beside",
+    [("Portable;Git", None), ("tools", "codex.cmd"), ("tools", "claude.exe"), ("tools", "python.exe")],
+)
+def test_5_a_git_folder_that_would_break_or_swap_a_program_starts_nothing(folder, beside, lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    git = tmp_path / folder / "git.exe"
+    git.parent.mkdir()
+    git.write_bytes(b"")
+    if beside:
+        (git.parent / beside).write_bytes(b"")
+    text = script.read_text(encoding="utf-8")
+    filled = re.sub(r"^\$Git = '.*'$", lambda _: f"$Git = '{git}'", text, flags=re.M)
+    script.write_text(filled, encoding="utf-8")
+    code, out = _run(script, f"{status}; {BY_NAME_STAND_IN}", _script_env(tmp_path))
+    assert code != 0 and "STAND-IN START" not in out and "a folder of its own" in out, out
+
+
+@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
+def test_5_by_name_a_seat_gets_the_given_git_and_the_same_assistants(lead, tmp_path) -> None:
+    script, status = _lock_script(lead, tmp_path)
+    [git] = re.findall(r"^\$Git = '(.*)'$", script.read_text(encoding="utf-8"), re.M)
+    tools = _stand_ins(tmp_path / "assistants", dict.fromkeys(("claude", "codex"), "answers"))
+    env = _script_env(tmp_path)
+    env["PATH"] = os.pathsep.join([str(tools), env["PATH"]])
+    code, out = _run(script, f"{status}; {BY_NAME_STAND_IN}", env)
+    starts = [line.lower() for line in out.splitlines() if line.startswith("STAND-IN START")]
+    assert code == 0 and len(starts) == len(lead.seats), out
+    for line in starts:
+        assert f"git={git}".lower() in line, line
+        assert f"claude={tools}\\claude.cmd".lower() in line and f"codex={tools}\\codex.cmd".lower() in line, line
 
 
 # The review bot on #1010 (4814267616), #1011 item 9: a Git repository setting in the person's terminal (GIT_DIR or

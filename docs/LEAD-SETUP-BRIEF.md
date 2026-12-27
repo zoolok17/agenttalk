@@ -58,8 +58,9 @@ item is explained in the step named after it.
   changes checked from code or the changelog, not from a new run.
 - If your window is not inside the team folder, put `--root '<team>'` right after
   `agenttalk` (before the subcommand), as the examples do.
-- Put a filled-in value between single quotes, as the PowerShell examples do, and write each single quote inside it
-  twice (`'C:\Users\O''Brien\team'`). Never put it between double quotes: there PowerShell would run a `$(...)` in it.
+- Put a filled-in value between single quotes, as the examples do. In PowerShell, write each single quote inside it
+  twice (`'C:\Users\O''Brien\team'`). In sh, write each one as `'\''` (`'/home/O'\''Brien/team'`): there a doubled
+  quote is silently dropped. Never put a value between double quotes: there a `$(...)` in it would run.
 - Wherever a person must act or decide, you will see **Tell your human:**. Say it in
   plain words, then wait for the answer.
 - **Ask before you install anything on the whole computer, spend money, or delete
@@ -253,8 +254,8 @@ Set-Location -LiteralPath '<team>'
 - `doctor` prints the `module path`: where this agenttalk runs from. Ask your human whether that is the environment
   they meant.
 - `whoami` prints the `root` of a store that already exists in or above that folder. "not initialized" means there
-  is none. It answers for another folder when `AGENTTALK_ROOT` is set, so clear that in this terminal first:
-  `Remove-Item Env:AGENTTALK_ROOT -ErrorAction SilentlyContinue`.
+  is none. It answers for another folder when `AGENTTALK_ROOT` is set, so before you run it, clear that in this
+  terminal: `Remove-Item Env:AGENTTALK_ROOT -ErrorAction SilentlyContinue`.
 - **An existing store:** show your human where it is. This wizard does not reuse a store, or any folder that holds
   something: choose a new or empty team folder that is not inside that store, or set the team up by hand with the
   manual route (step 3). Never move or delete a store, and never use `init --force`.
@@ -401,7 +402,9 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
   before W7;
 - **each tool's full path,** found in W1 or given by your human. Codex installed with the Codex desktop app is never
   on PATH, and Git can be missing or portable: ask for the full path then. The start script uses these paths, so no
-  seat depends on a PATH it may not have;
+  seat depends on a PATH it may not have. **Git's folder goes on PATH, so it must be Git's own** (for Git for Windows,
+  its `cmd` folder): no `;` in its path, and no `claude`, `codex`, `python` or `agenttalk` program beside `git.exe`.
+  Otherwise ask for another trusted Git before W7;
 - **the Claude permission mode.** It has no default, and "accept all defaults" never chooses it. For a Codex-only
   team, do not ask it. A seat runs hidden, with nobody to approve anything, so it needs a mode that never waits for a
   person and lets it write its reply. **The wizard offers only these modes:** `auto` and `bypassPermissions`. In
@@ -1000,7 +1003,14 @@ Remove-Item -LiteralPath Env:AGENTTALK_SELF -ErrorAction SilentlyContinue
 # wrap reads AGENTTALK_CODEX before the Codex path on a seat's own line: an inherited one could start another Codex.
 Remove-Item -LiteralPath Env:AGENTTALK_CODEX -ErrorAction SilentlyContinue
 # Seats look for git by name: the folder of the Git written above goes first on PATH, so a portable Git is found.
-$env:PATH = [System.IO.Path]::GetDirectoryName($Git) + ';' + $env:PATH
+$GitFolder = [System.IO.Path]::GetDirectoryName($Git)
+$Beside = foreach ($Name in 'claude', 'codex', 'python', 'agenttalk') {
+    foreach ($Ext in 'exe', 'cmd', 'bat', 'ps1') { if (Test-Path -LiteralPath "$GitFolder\$Name.$Ext") { "$Name.$Ext" } }
+}
+if ($GitFolder.Contains(';') -or $Beside) {
+    throw "Git must be in a folder of its own, with no ; in its path and no claude, codex, python or agenttalk beside it: $GitFolder. Nothing was started; write the full path of such a git.exe into this script and the Start me again line."
+}
+$env:PATH = $GitFolder + ';' + $env:PATH
 # Git's repository settings (agenttalk's own list, as in W8): one of them set, even empty, sends each seat's Git to
 # another repository. Refused before any Git command or launch; only its name is shown, never its value.
 foreach ($Name in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES') {
@@ -1497,7 +1507,7 @@ What the checks mean:
 - **Git in each launch environment.** Git must be available to every terminal and start
   script that runs agenttalk or a seat. Ask your human to install it or supply a trusted
   portable copy if missing. For portable Git, add the directory containing its executable
-  to PATH in that terminal and in the team start script before starting seats; check
+  (one that holds Git only) to PATH in that terminal and in the team start script before starting seats; check
   `git --version` in each launch environment. Do not change the computer-wide PATH yourself.
 - **Signed in, not just installed.** A seat that is not signed in fails on its first
   message. `claude auth status` and `codex login status` tell you.
@@ -2057,7 +2067,8 @@ $Py   = '<env>\Scripts\python.exe'          # the Python that has agenttalk (abs
 $Claude = '<full path of claude.exe>'       # from: (Get-Command claude).Source
 $Codex  = 'codex'                           # see the note below the script
 $Scratch = Join-Path (Split-Path $Team -Parent) 'atk-scratch'   # where the seats' scratch folders live
-# Optional, if using portable Git: replace the placeholder with its executable's folder.
+# Optional, if using portable Git: replace the placeholder with its executable's folder, one that holds Git only
+# (no ; in its path).
 # $env:PATH = '<portable Git folder>;' + $env:PATH
 
 New-Item -ItemType Directory -Force "$Team\logs", "$Team\pids", "$Team\inbox", $Scratch | Out-Null
@@ -2132,7 +2143,8 @@ PY="<env>/bin/python"                       # the Python that has agenttalk (abs
 CLAUDE_BIN="<full path of claude>"          # from: command -v claude  (often $HOME/.local/bin/claude)
 CODEX_BIN="<full path of codex>"            # from: command -v codex
 SCRATCH="$(dirname "$TEAM")/atk-scratch"    # where the seats' scratch folders live
-# Optional, if using portable Git: replace the placeholder with its executable's folder.
+# Optional, if using portable Git: replace the placeholder with its executable's folder, one that holds Git only
+# (no : in its path).
 # export PATH="<portable Git folder>:$PATH"
 
 mkdir -p "$TEAM/logs" "$TEAM/pids" "$TEAM/inbox" "$SCRATCH"
