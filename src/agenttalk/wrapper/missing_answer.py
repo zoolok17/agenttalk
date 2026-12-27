@@ -1,11 +1,24 @@
 """Tell the requester when a committed turn left its request unanswered."""
 
+import json
 import sys
 
-from agenttalk import printed_commands as pc, threads, work_tags
+from agenttalk import printed_commands as pc, reply_transport, threads, work_tags
 from agenttalk.store import OPENER_KINDS, _ID_RE
 
 SECOND_LOOK_SECONDS = 5
+
+
+def pending_answers(store, agent, rid, started):
+    found = set()
+    for path in store.messages_dir.glob(".*.pending"):
+        try:
+            data = json.loads(reply_transport._read_bounded_regular(path, reply_transport.MAX_DRAFT_BYTES) or b"{}")
+            if path.stat().st_mtime_ns > started and data["from"] == agent and data["meta"]["request_id"] == rid:
+                found.add((path.name, path.stat().st_ino))
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            continue
+    return found
 
 
 def still_owed(store, agent, record):
@@ -46,7 +59,7 @@ def still_owed(store, agent, record):
         return None
 
 
-def notify(store, agent, record, *, gate, told, sleep):
+def notify(store, agent, record, *, gate, told, sleep, started=0):
     """Send at most one uncorrelated notice, without affecting the turn."""
     try:
         meta = record.get("meta") or {}
@@ -56,14 +69,18 @@ def notify(store, agent, record, *, gate, told, sleep):
                 or (gate is not None and not gate.allows_legacy_commit)):
             return
         owed = still_owed(store, agent, record)
+        pending = pending_answers(store, agent, rid, started) if owed is True else set()
         if owed is True:
             sleep(SECOND_LOOK_SECONDS)
             owed = still_owed(store, agent, record)
+            pending &= pending_answers(store, agent, rid, started)
         if owed is False:
             return
         body = (f"[missing-answer] {pc.meta_text(agent)} ended its turn on {pc.meta_text(record['kind'])} "
                 f"{pc.meta_text(record['id'])} (request {pc.meta_text(rid)}) from {pc.meta_text(asker)}. ")
-        body += ("For this request, no answer was stored. Its answer may have been cut off, or it may still arrive; "
+        body += ("An answer was started, but it is not stored. It may still arrive; look before you ask again. "
+                 if owed and pending else
+                 "For this request, no answer was stored. Its answer may have been cut off, or it may still arrive; "
                  "look before you ask again. The request is still open. " if owed else
                  "We could not check whether an answer was stored; look before you ask again. ")
         body += "Look: " + pc.cmd("agenttalk threads --for {a} --all", a=agent)
