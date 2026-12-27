@@ -6,6 +6,7 @@ import argparse
 from bisect import bisect_left
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import io
 import json
@@ -15716,11 +15717,25 @@ def _reset_open_work(store: Store) -> tuple[list[str], list[str], list | None]:
 
 
 def _reset_sum(path: Path) -> str:
-    """#1215: a file behind the list, for the mark: its name and a checksum of its content (the name alone when it
-    cannot be read)."""
+    """#1215: a file behind the list, for the mark: a checksum of its content (dashes when it cannot be read), then
+    its path, so that under the lock the reset can read the same file again."""
     with contextlib.suppress(OSError):
-        return f"{path.name}:{hashlib.sha256(path.read_bytes()).hexdigest()}"
-    return path.name
+        return f"{hashlib.sha256(path.read_bytes()).hexdigest()} {path}"
+    return f"{'-' * 64} {path}"
+
+
+def _reset_unchanged(store: Store, names: set[str], ids: list[str]) -> bool:
+    """#1215: called under the lock, where the reset commits: the same file names, the same content in each listed file
+    and no active lane record new since the list, so what moves or is deleted is what the mark covered."""
+    try:
+        lanes = _reset_lanes(lane_mod.load_lanes(store))[1]
+    except lane_mod.LaneError:
+        return False  # read the list again: the lane check before the reset says what is wrong
+    return (
+        store._reset_names() == names
+        and set(lanes) <= set(ids)
+        and all(_reset_sum(Path(i[65:])) == i for i in ids if not i.startswith("lane "))
+    )
 
 
 def _reset_lanes(lane_data: dict) -> tuple[list[str], list[str]]:
@@ -15734,7 +15749,7 @@ def _reset_lanes(lane_data: dict) -> tuple[list[str], list[str]]:
 def cmd_reset(args: argparse.Namespace) -> int:
     """Clear messages/cursors/heartbeats and start a fresh session."""
     store = _get_store(args)
-    seen = store._reset_names()  # before the list: under the lock the reset looks only at what is new since
+    names = store._reset_names()  # before the list: under the lock the reset looks at what is new since
     open_work, ids, msgs = _reset_open_work(store)
     if open_work and args.seen_list != (mark := hashlib.sha256("\n".join(open_work + ids).encode()).hexdigest()[:8]):
         ready = re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", root := str(store.root)) and not root.startswith("-")
@@ -15769,9 +15784,9 @@ def cmd_reset(args: argparse.Namespace) -> int:
                 "for each lane first.\n"
             )
             return 2
-        new_lane = not set(_reset_lanes(lane_data)[1]) <= set(ids)  # #1215: a lane record new since the list
         try:
-            cfg, archive_path = ({}, None) if new_lane else store.reset(archive=args.archive, seen=seen, msgs=msgs)
+            seen = functools.partial(_reset_unchanged, store, names, ids)  # #1215: the mark, checked under the lock
+            cfg, archive_path = store.reset(archive=args.archive, seen=seen, msgs=msgs)
         except store_mod.ResetRefused as exc:
             sys.stderr.write(f"agenttalk reset: {exc.explain()}\n")
             return 2

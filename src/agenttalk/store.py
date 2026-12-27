@@ -1319,14 +1319,19 @@ _AGENT_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 _SESSION_ID_RE = re.compile(r"\A[0-9]{8}T[0-9]{6}(-[A-Za-z0-9]{4})?Z\Z")
 
 
+def _reset_request_key(rid: object) -> bool:
+    """#1215: a request number the reset index holds; the writer and the shape check use this one rule."""
+    return isinstance(rid, str) and bool(rid.strip())
+
+
 def _reset_index_shape(index: object) -> bool:
     """#1215: exactly the shape `reset --archive` writes: {session id: {request id: [message ids]}}, each list not
     empty and each id once in its session. This says what is allowed; anything else is damage (12 ms for 24,000 ids)."""
     if not isinstance(index, dict):
         return False
     for session, rids in index.items():
-        if not (_SESSION_ID_RE.match(session) and isinstance(rids, dict)
-                and all(isinstance(v, list) and v for v in rids.values())):
+        if not (isinstance(session, str) and _SESSION_ID_RE.match(session) and isinstance(rids, dict)
+                and all(_reset_request_key(k) and isinstance(v, list) and v for k, v in rids.items())):
             return False
         ids = [i for v in rids.values() for i in v]
         if not (set(map(type, ids)) <= {str} and all(map(_ID_RE.match, ids)) and len(set(ids)) == len(ids)):
@@ -2140,14 +2145,14 @@ class Store:
 
         Returns ``(new_config, archive_path_or_None)``.
 
-        #1215: ``seen`` (from ``_reset_names``) and ``msgs`` are read before any lock. Under the lock the reset only
-        lists the file names again: when any is new or gone, nothing moves and the result is ``({}, None)``;
+        #1215: ``msgs`` are read before any lock. ``seen`` is called under the lock, where the reset commits: when it
+        says the open work is not what the person confirmed, nothing moves and the result is ``({}, None)``;
         otherwise ``msgs`` are the messages the index is written from.
         """
         # Acceptance (110) is already held. Keep retry recovery and publication
         # (160) out until the new session and its cursors have been written.
         with self._message_publication_lock():
-            return self._reset_locked(archive=archive, msgs=msgs) if seen in (None, self._reset_names()) else ({}, None)
+            return self._reset_locked(archive=archive, msgs=msgs) if seen is None or seen() else ({}, None)
 
     def _reset_names(self) -> set[str]:
         """#1215: the names of the files the open work is read from: messages, saved states, reply drafts."""
@@ -2190,7 +2195,7 @@ class Store:
         from agenttalk.tagged_reask import grouped_history
 
         index, msgs, names = self._reset_index(), sorted(msgs, key=lambda m: m.id), {}
-        owner = {m.id: rid for rid, group in grouped_history(msgs).items() for m in group}
+        owner = {m.id: rid for rid, group in grouped_history(msgs).items() if _reset_request_key(rid) for m in group}
         for m in msgs:  # a note linked only by in_reply_to belongs to the request of what it answers
             if owner.setdefault(m.id, owner.get(str(m.meta.get("in_reply_to")))):
                 names.setdefault(owner[m.id], []).append(m.id)

@@ -445,6 +445,18 @@ SHAPES = {
     "item-empty-object": lambda ix, s, r, i: {s: {r: [{}]}},
     "same-id-twice-in-one-entry": lambda ix, s, r, i: {s: {r: [i, i]}},
     "same-id-in-two-entries": lambda ix, s, r, i: {s: {r: [i], "r-q": [i]}},
+    # round 8: the keys too, sessions and request numbers, exactly as the writer makes them
+    "request-number-empty": lambda ix, s, r, i: {s: {"": ix[s][r]}},
+    "request-number-a-space": lambda ix, s, r, i: {s: {" ": ix[s][r]}},
+    "request-number-only-blanks-and-a-line-break": lambda ix, s, r, i: {s: {" \t\n": ix[s][r]}},
+    "request-number-of-another-type": lambda ix, s, r, i: {s: {5: ix[s][r]}},
+    "session-empty": lambda ix, s, r, i: {"": ix[s]},
+    "session-of-another-type": lambda ix, s, r, i: {5: ix[s]},
+    "session-with-a-space-after": lambda ix, s, r, i: {s + " ": ix[s]},
+    "session-with-a-line-break-after": lambda ix, s, r, i: {s + "\n": ix[s]},
+    "session-in-small-letters": lambda ix, s, r, i: {s.lower(): ix[s]},
+    "session-without-the-z": lambda ix, s, r, i: {s[:-1]: ix[s]},
+    "session-with-a-five-letter-suffix": lambda ix, s, r, i: {s[:15] + "-abcdeZ": ix[s]},
 }
 
 
@@ -457,6 +469,9 @@ def test_the_index_has_exactly_the_shape_agenttalk_writes_and_anything_else_is_d
     _healthy(store)
     index = _index(store)
     damaged = SHAPES[shape](index, session, RID, index[session][RID][0])
+    assert not store_mod._reset_index_shape(damaged)  # the rule itself, also for keys a JSON file cannot hold
+    if json.loads(json.dumps(damaged)) != damaged:
+        return  # a key of another type turns into text in the file; the cases with text keys cover that
     (store.dir / "reset-index.json").write_text(json.dumps(damaged), encoding="utf-8")
     for rid in (RID, "r-new"):
         refused = _outcome(store, _task(rid)).replace(str(store.root), "<root>")
@@ -466,9 +481,11 @@ def test_the_index_has_exactly_the_shape_agenttalk_writes_and_anything_else_is_d
 
 
 def test_the_index_as_agenttalk_writes_it_passes_the_shape_check(tmp_path):
-    """The control for the table above: two archive resets, a withdrawn number and a session without any number."""
+    """The control for the table above: two archive resets, a withdrawn number and a session without any number. A
+    request number of blanks only, which no command makes, is not written into the index, so the index stays whole."""
     store = _team(tmp_path / "s")
     _withdrawn(store)
+    store.send(sender="lead", recipient="alpha", kind="note", body="blank number", meta={"request_id": " "})
     store.reset(archive=True)
     store.reset(archive=True)
     _healthy(store)

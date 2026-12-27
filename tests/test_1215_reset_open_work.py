@@ -168,7 +168,8 @@ def test_p1_a_send_that_lands_after_the_list_was_read_stops_the_reset(tmp_path, 
 
 
 def test_under_the_lock_the_reset_reads_no_message_again(tmp_path, capsys, monkeypatch):
-    """The maintainers' decision 2: the reset reads everything before the lock; under it, only the file names."""
+    """The maintainers' decision 2: the reset reads the messages before the lock; under it, only the file names and
+    the few files behind the list (round 8)."""
     store = _team(tmp_path)
     store.send(sender="lead", recipient="alpha", kind="note", body="fyi", meta={"request_id": "r-done"})
     _read_all(store)
@@ -327,11 +328,11 @@ def test_one_number_with_two_different_texts_shows_both_open_messages(tmp_path):
     both = {f"{first.id}.json", f"{second.id}.json"}
     lines, ids, _ = cli._reset_open_work(store)
     assert lines.count("request r-2: alpha owes the answer") == 1 and "alpha has 2 unread message(s)" in lines, lines
-    assert both <= {i.partition(":")[0] for i in ids}, ids
+    assert both <= {Path(i[65:]).name for i in ids}, ids  # a checksum, then the path
     _read_all(store)
     lines, ids, _ = cli._reset_open_work(store)
     assert sorted(lines) == ["request r-2: alpha owes the answer", "request r-2: lead is waiting for the answer"], lines
-    assert both <= {i.partition(":")[0] for i in ids}, ids
+    assert both <= {Path(i[65:]).name for i in ids}, ids  # a checksum, then the path
 
 
 @pytest.mark.parametrize(
@@ -456,3 +457,44 @@ def test_a_change_inside_a_file_behind_the_list_changes_the_mark(tmp_path, capsy
     rc, out, err = _run(capsys, store, *argv)
     assert rc == 2 and "the list has changed since" in err, (out, err)
     assert path.exists()
+
+
+def _active_lane(store: Store) -> Store:
+    _activate(store, "l1")
+    return store
+
+
+def _now(thing: Path | Store) -> object:
+    return thing.read_bytes() if isinstance(thing, Path) else lane_mod.load_lanes(thing)["lanes"]
+
+
+LATE = {**FILES, "lane-assigned-again": (_active_lane, lambda s: _activate(s, "l1", instance="2" * 32))}
+
+
+@pytest.mark.parametrize("archive", [["--archive"], []], ids=["archive", "plain"])
+@pytest.mark.parametrize("what", LATE)
+def test_p1_a_a_change_just_before_the_lock_is_seen_where_the_reset_commits(
+    tmp_path, capsys, monkeypatch, what, archive
+):
+    """The reviewer's race, round 8: the person confirmed the list; then a file behind it or a lane changes after the
+    list was read, before the reset takes the lock. Under the lock the reset compares the same content the mark covers:
+    nothing moves or is deleted, and the list is read again."""
+    store = _team(tmp_path)
+    make, change = LATE[what]
+    thing = make(store)
+    _, _, err = _run(capsys, store, "reset", *archive)
+    argv, _ = _go_on(err)
+    reset, changed = Store.reset, []
+
+    def changed_just_before_the_lock(self, **kw):
+        if not changed:  # once: after the list and the lane check, before the publication lock
+            change(thing)
+            changed.append(_now(thing))
+        return reset(self, **kw)
+
+    monkeypatch.setattr(Store, "reset", changed_just_before_the_lock)
+    session = store.load_config()["session_id"]
+    rc, out, err = _run(capsys, store, *argv)
+    assert rc == 2 and "the list has changed since" in err, (out, err)
+    assert _now(thing) == changed[0] and store.load_config()["session_id"] == session
+    assert not (store.dir / "archived").exists()
