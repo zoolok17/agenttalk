@@ -365,7 +365,7 @@ def _record_unsent_reply(store, agent, record, saved, reason):
             store, agent=agent, original_message_id=record["id"], original_from=str(record.get("from") or ""),
             intended_kind=kind, reason=reason, draft_path=str(saved), correlation=correlation, at=_iso_now())
     except Exception as exc:  # noqa: BLE001 - the lead is still told
-        print(f"Could not record the answer. {pc.line(str(exc))}", file=sys.stderr)
+        missing_answer.log_line(f"Could not record the answer. {pc.line(str(exc))}")
     return path, correlation
 
 
@@ -400,7 +400,7 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
         )
         if Path(recorded_path).name == f"{inbound_id}.json":  # `show` opens the first record of a message
             body += "Inspect: " + pc.cmd("agenttalk reply-refusal show --agent {a} --id {i}", a=agent, i=inbound_id)
-        print(pc.line(body), file=sys.stderr)
+        missing_answer.log_line(pc.line(body))
         if not (target := store.stopped_agent_notice_recipient(agent)):
             return  # nobody else to tell - doctor's _check_reply_refused surfaces this LOUD
         meta = {
@@ -419,7 +419,7 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
                    subject="reply-refusal notice", body=body, meta=meta, _single_wait=True)
         record["warned"] = target  # only once it is delivered
     except Exception as exc:  # noqa: BLE001 - a notification must never crash the loop
-        print(f"Could not notify the lead: {pc.line(str(exc))}", file=sys.stderr)
+        missing_answer.log_line(f"Could not notify the lead: {pc.line(str(exc))}")
 
 
 def _notify_stray_reply_draft(store, *, agent: str, draft: Path,
@@ -594,7 +594,7 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
                 if isinstance(published, OSError):
                     attempts += 1
                     if attempts == 1:
-                        print(f"{pc.line(str(published))}. Retrying for up to five minutes.", file=sys.stderr)
+                        missing_answer.log_line(f"{pc.line(str(published))}. Retrying for up to five minutes.")
                     stamp()
                     sleep(min(_contention_backoff(attempts), max(0, deadline - clock())))
             except Exception as exc:

@@ -9,6 +9,14 @@ from agenttalk.store import OPENER_KINDS, _ID_RE
 SECOND_LOOK_SECONDS = 5
 
 
+def log_line(text):
+    """Write one line to the log. A log that nobody can read must not stop the work (#1227)."""
+    try:
+        sys.stderr.write(f"{text}\n")
+    except (OSError, ValueError, AttributeError):  # reader gone, stream closed, no stream
+        pass
+
+
 def withdrawn(store, agent, record):
     try:
         if record.get("kind") not in OPENER_KINDS or record.get("to") != agent:
@@ -96,5 +104,4 @@ def notify(store, agent, record, *, gate, told, sleep):
                          "missing_answer_kind": record["kind"], "missing_answer_agent": agent,
                          "missing_answer_checked": "yes" if owed else "no"}, _single_wait=True)
     except Exception as exc:
-        print(f"[missing-answer] could not tell {pc.meta_text(str(record.get('from', '')))}: {pc.line(str(exc))}",
-              file=sys.stderr)
+        log_line(f"[missing-answer] could not tell {pc.meta_text(str(record.get('from', '')))}: {pc.line(str(exc))}")

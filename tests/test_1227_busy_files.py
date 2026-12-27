@@ -3,13 +3,14 @@
 import errno
 import io
 import json
+import os
 import sys
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 import pytest
 
-from agenttalk import _atomic, cli, doctor, reply_refusals, reply_transport, wrapper_runtime
+from agenttalk import _atomic, cli, doctor, reply_refusals, reply_transport, threads, wrapper_runtime
 from agenttalk.store import LockContention, Store
 from agenttalk.wrapper import draft_proof, loop, run, session
 from agenttalk.wrapper_logs import WrapperLifecycleLog
@@ -233,12 +234,13 @@ def test_doctor_can_find_answer_when_notice_also_fails(task, monkeypatch, fault)
     monkeypatch.setattr(store, "stopped_agent_notice_recipient", check_record)
     with ExitStack() as stack:
         assert serve(store, drive, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300)) == 1
+    during = list(records_at_notice)  # before doctor, which looks up the recipient too
     assert store.cursor("worker") == msg.id and not store.messages_for("lead")
     warning = doctor._check_reply_refused(store)
     assert warning and warning.status == "warn"
     item, = warning.data["messages"]
     saved, = draft.parent.glob("*.md")
-    assert records_at_notice[0] == reply_refusals.read_reply_refusal(store, "worker", msg.id)  # doctor asks too
+    assert during and all(seen == reply_refusals.read_reply_refusal(store, "worker", msg.id) for seen in during)
     assert item["original_message_id"] == msg.id and item["intended_kind"] == "task-response"
     assert item["correlation"] == {"request_id": "trial"} and Path(fault).name in item["reason"]
     assert Path(item["draft_path"]) == saved and saved.read_bytes() == b"finished"
@@ -687,3 +689,88 @@ def test_the_limit_warning_claims_only_what_is_known(task, monkeypatch, once):
     assert (f"could not confirm delivery of its finished answer to message {msg.id} from lead within five minutes. "
             "It may already be there: look at the request before you send it again.") in notice.body
     assert notice.meta["rr_draft_path"] in notice.body and "could not send" not in notice.body
+
+
+@contextmanager
+def log_that_can_go(monkeypatch):
+    """Yield a function that turns standard error into a real pipe whose reader is closed."""
+    read, write = os.pipe()
+    stream = io.TextIOWrapper(os.fdopen(write, "wb"), line_buffering=True)
+
+    def go():
+        monkeypatch.setattr(sys, "stderr", stream)
+        os.close(read)
+
+    try:
+        yield go
+    finally:
+        with suppress(OSError):  # what never reached the reader is still buffered
+            stream.close()
+
+
+def run_without_a_log(store, monkeypatch, drive, *, once):
+    """(exit result, wrapper exit reason) of one run; the clock is simulated."""
+    elapsed = []
+    waits = {"clock": lambda: sum(elapsed), "sleep": lambda _: elapsed.append(300)}
+    if not once:
+        return serve(store, drive, **waits), None
+    run_loop, events = loop.run_loop, io.StringIO()
+    with monkeypatch.context() as patch:
+        patch.setattr(run, "make_drive", lambda *a, **kw: drive)
+        patch.setattr(loop, "run_loop", lambda *a, **kw: run_loop(*a, **kw, **waits))
+        code = cli._wrap_loop_mode(store, "worker", cli="codex", base_argv=["codex"], sender="worker",
+                                   min_interval=0, render=False, one_shot_request_id="trial",
+                                   lifecycle_log=WrapperLifecycleLog("worker", stream=events))
+    return code, json.loads(events.getvalue().splitlines()[-1])["reason"]
+
+
+def still_open(store):
+    rows = threads.derive_threads(store.valid_messages(), agent="worker", cursor="", closed_rids={})
+    return any(row.request_id == "trial" and row.state == "owed-inbound" for row in rows)
+
+
+@pytest.mark.parametrize("record_fails", [False, True], ids=["recorded", "record-fails"])
+@pytest.mark.parametrize("once", [False, True])
+def test_the_lead_hears_of_a_refusal_when_the_log_is_gone(task, monkeypatch, once, record_fails):
+    store, msg, draft = task
+    big = b"x" * (reply_transport.MAX_DRAFT_BYTES + 1)
+
+    def broken(*args, **kwargs):
+        raise PermissionError("cannot write record")
+
+    if record_fails:
+        monkeypatch.setattr(reply_refusals, "_atomic_write_text", broken)
+    with log_that_can_go(monkeypatch) as go:
+        def drive(record):
+            draft.write_bytes(big)
+            go()
+            return True
+
+        outcome = run_without_a_log(store, monkeypatch, drive, once=once)
+    assert outcome == ((0, "loop_returned") if once else (1, None))  # as with a log that is read
+    notice, = store.messages_for("lead")
+    assert notice.subject == "reply-refusal notice" and notice.meta["reply_refusal"] == "true"
+    assert draft.with_suffix(".refused.md").read_bytes() == big and not draft.exists()
+    assert still_open(store)
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_the_lead_hears_of_an_unsent_answer_when_the_log_goes_during_the_wait(task, monkeypatch, once):
+    store, msg, draft = task
+    with log_that_can_go(monkeypatch) as go:
+        attempts = []
+
+        def busy(**kwargs):
+            if not attempts:
+                go()
+            attempts.append(1)
+            raise TimeoutError("busy")
+
+        monkeypatch.setattr(store, "send_operation", busy)
+        outcome = run_without_a_log(store, monkeypatch, finish, once=once)
+    assert outcome == ((1, "reply_unsent") if once else (1, None))
+    notice, = store.messages_for("lead")
+    saved, = draft.parent.glob("*.md")
+    assert notice.meta["reply_refusal"] == "true" and str(saved) in notice.body
+    assert saved.read_bytes() == b"finished"
+    assert bool(store.thread_seen("worker", "trial")) is False and still_open(store)

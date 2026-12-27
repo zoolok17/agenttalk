@@ -1,6 +1,7 @@
 """The wrapper reports a committed request for which no closing reply was stored."""
 
 import os
+import sys
 import threading
 from contextlib import contextmanager
 from datetime import datetime
@@ -29,7 +30,8 @@ def test_missing_answer_notice_does_not_close_request(tmp_path, kind, one_shot):
     assert notice.kind == "note" and notice.sender == "beta"
     assert notice.meta["missing_answer_message_id"] == request.id
     assert notice.meta["missing_answer_checked"] == "yes"
-    assert " still open. A message may already be there." in notice.body
+    assert notice.body.endswith(" still open. A message may already be there. Check your messages and the state of "
+                                "the request before you ask again: agenttalk threads --for beta --all")
     rows = threads.derive_threads(store.valid_messages(), agent="beta", cursor="", closed_rids={})
     assert any(row.request_id == "rq-missing" and row.state == "owed-inbound" for row in rows)
     assert "request_id" not in notice.meta and "in_reply_to" not in notice.meta
@@ -388,3 +390,24 @@ def test_an_original_request_that_cannot_be_read_still_gets_a_notice(tmp_path, o
         "still open. A message may already be there. Check your messages and the state of the request before you "
         "ask again: agenttalk threads --for beta --all"
     )
+
+
+@pytest.mark.parametrize("one_shot", [False, True])
+def test_a_failed_notice_and_an_unreadable_log_change_nothing(tmp_path, monkeypatch, one_shot):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.send(sender="alpha", recipient="beta", kind="question", body="q", meta={"request_id": "rq-mute"})
+
+    class Gone:
+        def write(self, text):
+            raise OSError("the reader is gone")
+
+    def broken(**kwargs):
+        monkeypatch.setattr(sys, "stderr", Gone())
+        raise PermissionError("busy")
+
+    monkeypatch.setattr(store, "send", broken)
+    options = {"only_request_id": "rq-mute"} if one_shot else {}
+    turns = loop.run_loop(store, "beta", lambda _: True, clock=lambda: 0, sleep=lambda _: None,
+                          max_turns=1, **options)
+    assert turns == 1
