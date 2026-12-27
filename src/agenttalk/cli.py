@@ -5977,8 +5977,13 @@ def _cleanup_failed_provision(
             + base_note
         )
 
+    def which_branch(kept=""):
+        save = "; once the folder can be looked into, save or move any work in it"
+        name = "; Git keeps the branch " + pc.line(lane_mod.lane_branch(lane_id))
+        return name + (save if "folder that could not be looked into" in kept else "")
+
     if add_timed_out and (kept := _lane_by_hand(str(created_path), "")):
-        return "branch kept: setup timed out; automatic folder cleanup was skipped; " + kept
+        return "branch kept: setup timed out; automatic folder cleanup was skipped; " + kept + which_branch(kept)
     if add_timed_out:
         # Killing Git does not establish that a hook stopped or that checkout finished its index.
         commands, command_note = pc.cmds(
@@ -6149,9 +6154,9 @@ def _cleanup_failed_provision(
             + (f"; {command_note}" if command_note else "")
         )
     elif cleanup_branch and guard_refused:
-        notes.append("branch kept: the worktree was not removed")  # the reason above is the only advice (#790)
+        notes.append("branch kept: the worktree was not removed" + which_branch())  # no step beyond the reason (#790)
     elif cleanup_branch and not worktree_removed and (kept := _lane_by_hand(str(created_path), "")):
-        notes.append("branch kept: the worktree was not removed; " + kept
+        notes.append("branch kept: the worktree was not removed; " + kept + which_branch(kept)
                      + ("; Git still has a locked record of this checkout" if checkout_locked else ""))
     elif cleanup_branch and not worktree_removed:
         steps = [

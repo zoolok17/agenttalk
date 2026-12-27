@@ -19,7 +19,8 @@
     folder (it may be a complete copy of a project, with data inside) or a link: agenttalk then does not remove the
     checkout itself either, and gives no removal command.
   - A limit: after a refused `lane assign`, "run the cleanup again" names no command, and when the warning about a link
-    or a store is shown, no command for the leftover branch is given either.
+    or a store is shown, no command for the leftover branch is given either. The message
+    still names the branch Git keeps.
   - A limit: a link that leads out of the folder counts on Windows only, as in the removal check itself. On Linux and
     macOS Git removes such a link without following it, so the advice is still given there.
   - A limit: the message names the first link or store found, so there may be more. It describes the folder at the

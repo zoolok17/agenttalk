@@ -296,6 +296,29 @@ def test_uncertain_entry_after_failed_removal_keeps_branch(tmp_path, monkeypatch
     assert note.startswith("worktree cleanup failed: removal refused; branch kept: the worktree was not removed;")
     assert "do not remove " + str(tmp_path / "checkout") + " by hand" in note  # it cannot be looked at (#790)
     assert "folder that could not be looked into" in note and "worktree remove" not in note
+    assert "lane/retained" in note  # the person has to know which branch Git kept
+    assert "once the folder can be looked into, save or move any work in it" in note
+
+
+@pytest.mark.parametrize("case", ["guard", "link", "store", "unseen", "timeout-unseen"])
+def test_every_kept_branch_note_without_steps_names_the_branch(tmp_path, monkeypatch, case):
+    target = tmp_path / "checkout"
+    target.mkdir()
+    reason = cli._GuardRefusal("left alone") if case == "guard" else "removal refused"
+    warning = {"link": "link", "store": "store", "unseen": "folder that could not be looked into"}
+    kind = warning.get(case.removeprefix("timeout-"))
+    monkeypatch.setattr(cli, "_git_write", lambda *args: (1, "", reason))
+    monkeypatch.setattr(cli, "_lane_entry_present", lambda path: True)
+    found = f"do not remove x by hand: a {kind}" if kind else ""
+    monkeypatch.setattr(cli, "_lane_by_hand", lambda folder, advice: found)
+    monkeypatch.setattr(cli, "_git", _no_registration)
+    monkeypatch.setattr(cli, "_git", _after_owned_checkout(tmp_path, target, "retained", cli._git))
+    note = cli._cleanup_failed_provision(
+        SimpleNamespace(root=tmp_path), lane_id="retained", base_sha="a" * 40, created_path=target,
+        cleanup_branch=True, add_timed_out=case.startswith("timeout"),
+    )
+    assert "branch kept:" in note and "lane/retained" in note and "worktree remove" not in note
+    assert ("save or move any work" in note) == case.endswith("unseen")
 
 
 def test_kept_branch_recovery_commands_do_not_embed_shell_metacharacters(tmp_path, monkeypatch):
@@ -537,6 +560,7 @@ def test_checkout_lock_detection_and_deregistration_requirements(tmp_path, monke
     if case.startswith("locked") and entry == "unknown":  # a folder nobody can look at gets no command (#790)
         assert "Git still has a locked record" in note
         assert "do not remove" in note and "worktree remove" not in note and "worktree unlock" not in note
+        assert "lane/locked" in note and "save or move any work" in note
     elif case.startswith("locked"):
         assert "Git still has a locked record" in note
         assert "git -C <repo> worktree unlock -- <folder>" in note

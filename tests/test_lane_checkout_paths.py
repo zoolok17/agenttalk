@@ -2222,6 +2222,7 @@ def test_status_offers_no_step_for_a_damaged_row_under_the_wrong_name(keyed, cap
     shown = next(r for r in rows if r.get("assignee") == "bad-seat")
     error = shown["checkout_path_error"]  # #793: `lane abandon` refuses this row, so it is not offered
     assert "worktree_path" in error and "no step until" in error and ACK_HINT not in error
+    assert f"lanes.json lane {BAD!r}" in error and f"--id {OTHER}" not in error
     assert ("lane_id" in shown) == (embedded is not _MISSING)
     assert lanes.lanes_path(store).read_bytes() == before
 
