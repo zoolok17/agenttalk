@@ -85,6 +85,6 @@ def test_a_reply_refused_behind_cd_still_leaves_the_asker_a_notice(tmp_path, one
     assert (notice.sender, notice.kind) == ("beta", "note")
     assert notice.meta["missing_answer_message_id"] == request.id
     assert notice.meta["missing_answer_checked"] == "yes"
-    assert "no reply that closes the request was stored" in notice.body
+    assert " still open. A message may already be there." in notice.body
     rows = threads.derive_threads(store.valid_messages(), agent="beta", cursor="", closed_rids={})
     assert any(row.request_id == RID and row.state == "owed-inbound" for row in rows)  # the request stays open

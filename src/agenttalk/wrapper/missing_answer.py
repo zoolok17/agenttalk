@@ -82,14 +82,14 @@ def notify(store, agent, record, *, gate, told, sleep):
             owed = still_owed(store, agent, record)
         if owed is False:
             return
-        turn = (f"{pc.meta_text(agent)} ended its turn on {pc.meta_text(record['kind'])} "
-                f"{pc.meta_text(record['id'])} (request {pc.meta_text(rid)}) from {pc.meta_text(asker)}")
+        request = (f"{pc.meta_text(record['kind'])} {pc.meta_text(record['id'])} (request {pc.meta_text(rid)}) "
+                   f"from {pc.meta_text(asker)} to {pc.meta_text(agent)}")
         if owed:
-            body = (f"[missing-answer] At {checked_at:%H:%M:%S}Z, when {turn}, no reply that closes the "
-                    "request was stored. Look before you ask again: ")
+            body = f"[missing-answer] At {checked_at:%H:%M:%S}Z, agenttalk found {request} still open."
         else:
-            body = (f"[missing-answer] {turn}. We could not check whether an answer was stored; "
-                    "look before you ask again. Look: ")
+            body = f"[missing-answer] We could not check whether {request} is still open."
+        body += (" A message may already be there. Check your messages and the state of the request before you "
+                 "ask again: ")
         body += pc.cmd("agenttalk threads --for {a} --all", a=agent)
         store.send(sender=agent, recipient=asker, kind="note", subject="missing answer", body=body,
                    meta={"missing_answer_request_id": rid, "missing_answer_message_id": record["id"],

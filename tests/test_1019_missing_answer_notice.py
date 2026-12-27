@@ -29,7 +29,7 @@ def test_missing_answer_notice_does_not_close_request(tmp_path, kind, one_shot):
     assert notice.kind == "note" and notice.sender == "beta"
     assert notice.meta["missing_answer_message_id"] == request.id
     assert notice.meta["missing_answer_checked"] == "yes"
-    assert "no reply that closes the request was stored." in notice.body
+    assert " still open. A message may already be there." in notice.body
     rows = threads.derive_threads(store.valid_messages(), agent="beta", cursor="", closed_rids={})
     assert any(row.request_id == "rq-missing" and row.state == "owed-inbound" for row in rows)
     assert "request_id" not in notice.meta and "in_reply_to" not in notice.meta
@@ -72,9 +72,9 @@ def test_answer_arrives_before_notice_which_reports_only_the_earlier_check(tmp_p
     answer, notice = store.messages_for("alpha")
     assert answer.body == "Answer"
     assert notice.body == (
-        f"[missing-answer] At 12:01:03Z, when beta ended its turn on question {request.id} (request rq-race) "
-        "from alpha, no reply that closes the request was stored. "
-        "Look before you ask again: agenttalk threads --for beta --all"
+        f"[missing-answer] At 12:01:03Z, agenttalk found question {request.id} (request rq-race) from alpha to beta "
+        "still open. A message may already be there. Check your messages and the state of the request before you "
+        "ask again: agenttalk threads --for beta --all"
     )
 
 
@@ -384,7 +384,7 @@ def test_an_original_request_that_cannot_be_read_still_gets_a_notice(tmp_path, o
     assert len(notices) == 1 and notices[0].meta["missing_answer_checked"] == "no"
     assert notices[0].meta["missing_answer_request_id"] == "rq-held"
     assert notices[0].body == (
-        f"[missing-answer] beta ended its turn on question {sent.id} (request rq-held) from alpha. "
-        "We could not check whether an answer was stored; look before you ask again. "
-        "Look: agenttalk threads --for beta --all"
+        f"[missing-answer] We could not check whether question {sent.id} (request rq-held) from alpha to beta is "
+        "still open. A message may already be there. Check your messages and the state of the request before you "
+        "ask again: agenttalk threads --for beta --all"
     )
