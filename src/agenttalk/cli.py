@@ -1236,10 +1236,12 @@ def _gather_status(store: Store) -> dict:
     }
     if os.name == "nt" and (
         (store.dir / psh.SELECTION_FILENAME).exists()
-        or (store.dir / "supervisor.ps1").exists()
+        or any((store.dir / name).exists() for name in ("supervisor.json", *_sup.ARTIFACT_RELATIVE_PATHS))
+        or dr._wrapper_loop_evidence(store)[0]
     ):
         try:
-            host = supervisor_lifecycle.read_selected_host(store)
+            with store._powershell_selection_lock(timeout=1.0):
+                host = supervisor_lifecycle.read_selected_host_locked(store)
             payload["powershell_host"] = {
                 **psh.selection_public_view(host),
                 "status": "warn" if host.get("_warning") else "ok",
@@ -1247,10 +1249,10 @@ def _gather_status(store: Store) -> dict:
                 "age_seconds": host.get("_age_seconds"),
             }
         except (OSError, supervisor_lifecycle.SupervisorLifecycleError) as exc:
-            payload["powershell_host"] = {
-                "status": "error",
-                "warning": str(exc),
-            }
+            warning = str(exc) if isinstance(exc, TimeoutError) else f"{psh.HANG_EFFECT} because {exc}"
+            if isinstance(exc, store_mod.LockContention):
+                warning = "The PowerShell selection lock was busy. Run agenttalk status again."
+            payload["powershell_host"] = {"status": "error", "warning": warning}
     if coordination_items:
         payload["coordination_stalls"] = coordination_items
     if quarantined:

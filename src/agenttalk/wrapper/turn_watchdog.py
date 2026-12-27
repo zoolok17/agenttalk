@@ -27,13 +27,13 @@ SEMANTICS (leaves-first, start-time guarded) are mirrored here in pure Python.
 """
 from __future__ import annotations
 
+import math
 import os
 import subprocess  # nosec B404
 import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Callable
 
 from agenttalk.store import Store
@@ -41,7 +41,7 @@ from agenttalk import supervisor_lifecycle
 
 # A snapshot maps pid -> {"ppid": int, "name": str, "create_epoch": float | None}.
 # ``create_epoch`` is POSIX seconds (the adapter normalizes OS-specific time); None when
-# the OS did not report it (then age falls back to first-seen, best-effort).
+# the OS did not report it (then we cannot confirm the parent).
 Snapshot = dict
 
 
@@ -126,6 +126,11 @@ def descendants_of(snapshot: Snapshot, root_pid: int) -> list[int]:
     children: dict[int, list[int]] = {}
     for pid, info in snapshot.items():
         ppid = (info or {}).get("ppid")
+        parent = (snapshot.get(ppid) or {}).get("create_epoch")
+        child = (info or {}).get("create_epoch")
+        # Whole seconds can tie. Windows rounds both down and ps uses one clock reading for the list.
+        if not all(type(t) in (int, float) and math.isfinite(t) for t in (parent, child)) or child < parent:
+            continue
         children.setdefault(ppid, []).append(pid)
     out: list[int] = []
     seen: set[int] = set()
@@ -140,18 +145,6 @@ def descendants_of(snapshot: Snapshot, root_pid: int) -> list[int]:
     return out
 
 
-def _descendant_age(info: dict, now: float, first_seen: float | None) -> float | None:
-    """Age in seconds of a descendant. PREFER OS create-time (always current truth, so a
-    reused pid reads as young); fall back to first-seen only when create-time is missing.
-    None when neither is known (then it cannot satisfy the age gate)."""
-    ce = (info or {}).get("create_epoch")
-    if isinstance(ce, (int, float)) and not isinstance(ce, bool):
-        return max(0.0, now - float(ce))
-    if first_seen is not None:
-        return max(0.0, now - first_seen)
-    return None
-
-
 @dataclass(frozen=True)
 class WatchdogDecision:
     fire: bool
@@ -161,12 +154,10 @@ class WatchdogDecision:
 
 
 def evaluate(snapshot: Snapshot | None, *, root_pid: int, root_start: object,
-             elapsed: float, now: float, cfg: TurnWatchdogConfig,
-             first_seen: dict | None = None) -> WatchdogDecision:
+             elapsed: float, now: float, cfg: TurnWatchdogConfig) -> WatchdogDecision:
     """PURE two-factor decision. FAIL-OPEN: returns ``fire=False`` whenever the snapshot is
     missing, the root is gone, the root start-time does not match (pid reuse), or no aged
     tool descendant is present."""
-    first_seen = first_seen or {}
     if elapsed < cfg.turn_elapsed_seconds:
         return WatchdogDecision(False, "turn within elapsed bound")
     if not snapshot:
@@ -182,8 +173,8 @@ def evaluate(snapshot: Snapshot | None, *, root_pid: int, root_start: object,
         info = snapshot[pid]
         if not is_tool_like_descendant(info.get("name")):
             continue
-        age = _descendant_age(info, now, first_seen.get(pid))
-        if age is not None and age >= cfg.tool_descendant_alive_seconds:
+        age = max(0.0, now - info["create_epoch"])
+        if age >= cfg.tool_descendant_alive_seconds:
             trigger = {"pid": pid, "name": info.get("name"), "age": age}
             break
     if trigger is None:
@@ -201,13 +192,13 @@ def evaluate(snapshot: Snapshot | None, *, root_pid: int, root_start: object,
 
 # --------------------------------------------------------------- OS adapter (fail-open)
 
-def snapshot_processes(timeout: float = 5.0) -> Snapshot | None:
+def snapshot_processes(timeout: float = 5.0, *, store: Store | None = None) -> Snapshot | None:
     """Best-effort {pid: {ppid, name, create_epoch}} for the whole machine. Returns None on
     ANY error or timeout (the caller fails open and never kills). Windows uses a single
     ``Get-CimInstance Win32_Process`` query; POSIX uses ``ps`` with elapsed seconds."""
     try:
         if sys.platform.startswith("win"):
-            return _snapshot_windows(timeout)
+            return _snapshot_windows(timeout, store)
         return _snapshot_posix(timeout)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -227,18 +218,16 @@ _PWSH_CACHE_LOCK = threading.Lock()
 _PWSH_CACHE: dict[str, object] | None = None
 
 
-def _run_selected_pwsh(command: str, timeout: float) -> str | None:
+def _run_selected_pwsh(command: str, timeout: float, store: Store | None) -> str | None:
     """Run one watchdog probe under the current selected-host read lock.
 
     Every call rereads revision/fingerprint/TTL/native identity. Any ambiguity
     returns unavailable, preserving the watchdog's fail-open no-kill contract.
     """
     global _PWSH_CACHE
-    root_text = os.environ.get("AGENTTALK_ROOT")
-    if not root_text:
+    if store is None:
         return None
     try:
-        store = Store(Path(root_text).resolve())
         with _PWSH_CACHE_LOCK:
             with store._powershell_selection_lock():
                 first = supervisor_lifecycle.read_selected_host_locked(store)
@@ -272,7 +261,7 @@ def _run_selected_pwsh(command: str, timeout: float) -> str | None:
         return None
 
 
-def _snapshot_windows(timeout: float) -> Snapshot | None:
+def _snapshot_windows(timeout: float, store: Store | None) -> Snapshot | None:
     # One CIM query; CreationDate -> Unix seconds via [datetimeoffset]. Pipe-delimited so
     # the parse never depends on locale/whitespace in process names.
     ps = (
@@ -280,7 +269,7 @@ def _snapshot_windows(timeout: float) -> Snapshot | None:
         "\"$($_.ProcessId)|$($_.ParentProcessId)|$($_.Name)|"
         "$(if ($_.CreationDate) { ([datetimeoffset]$_.CreationDate).ToUnixTimeSeconds() })\" }"
     )
-    out = _run_selected_pwsh(ps, timeout)
+    out = _run_selected_pwsh(ps, timeout, store)
     if out is None:
         return None
     snap: Snapshot = {}
@@ -323,7 +312,7 @@ def _snapshot_posix(timeout: float) -> Snapshot | None:
     return snap
 
 
-def proc_start(pid: int) -> float | None:
+def proc_start(pid: int, *, store: Store | None = None) -> float | None:
     """LIVE create_epoch (POSIX seconds) for a SINGLE pid, or None if it is gone / unknown /
     the query errors. Used to re-verify a kill target the instant before killing it, so a pid
     that exited and was REUSED between the firing snapshot and the kill is not killed. Fails
@@ -332,7 +321,7 @@ def proc_start(pid: int) -> float | None:
         if sys.platform.startswith("win"):
             ps = (f"Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}' | "
                   "ForEach-Object { ([datetimeoffset]$_.CreationDate).ToUnixTimeSeconds() }")
-            out = _run_selected_pwsh(ps, 5.0)
+            out = _run_selected_pwsh(ps, 5.0, store)
             if not out or not out.strip():
                 return None
             return float(out.strip().splitlines()[0])
@@ -402,7 +391,6 @@ class TurnWatchdog:
         self._wall = wall_clock
         self._on_fire = on_fire
         self._stop = threading.Event()
-        self._first_seen: dict[int, float] = {}
         self.result: dict | None = None
         self._thread = threading.Thread(target=self._run, name="turn-watchdog", daemon=True)
 
@@ -427,12 +415,8 @@ class TurnWatchdog:
             elapsed = self._clock() - start
             snap = self._snapshot_fn()
             now = self._wall()
-            if snap:
-                for pid in snap:
-                    self._first_seen.setdefault(pid, now)
             decision = evaluate(snap, root_pid=self._root_pid, root_start=self._root_start,
-                                elapsed=elapsed, now=now, cfg=self._cfg,
-                                first_seen=self._first_seen)
+                                elapsed=elapsed, now=now, cfg=self._cfg)
             if decision.fire and not self._stop.is_set():
                 self._fire(decision, elapsed)
                 return

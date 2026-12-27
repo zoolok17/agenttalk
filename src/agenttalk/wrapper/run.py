@@ -3175,6 +3175,10 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
     if spawn is not None:
         spawner = spawn                     # tests inject their own (argv, stdin) spawner
     else:
+        from . import turn_watchdog as twd
+        watchdog_snapshot_fn = watchdog_snapshot_fn or partial(twd.snapshot_processes, store=store)
+        check_start = partial(twd.proc_start, store=store)
+        watchdog_kill_fn = watchdog_kill_fn or partial(twd.kill_targets, start_fn=check_start)
         # The work-heartbeat ticker stamps the SAME callable as the progress/success
         # paths (the lead-loop's injected renew-then-stamp included, so the lease is
         # never outlived by a bus heartbeat) and persists a best-effort diagnostics
