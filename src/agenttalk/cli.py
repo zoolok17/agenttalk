@@ -14098,6 +14098,11 @@ def cmd_ack(args: argparse.Namespace) -> int:
     blocked = _guard_lead_loop_consumer(store, agent, verb="ack")
     if blocked is not None:
         return blocked
+    if args.to_request is None and args.id is not None and _ID_RE.match(args.id):
+        cursor = store.cursor(agent)
+        if args.id <= cursor:
+            print(f"cursor[{agent}] = {cursor}")
+            return 0
     refusal = _ack_refusal(store, agent, args)
     if refusal is not None:
         sys.stderr.write(f"agenttalk ack: refusing - {refusal}\n")

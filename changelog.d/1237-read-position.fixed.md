@@ -1,0 +1,1 @@
+- **Acknowledging messages now preserves the read position in two more cases (#1237).** An already-read message leaves the position alone, and acknowledgment uses the same exact filename spelling as the inbox. Stored messages are unchanged by this part. Unreadable positions, future positions and messages with impossible dates will be handled in a later change.

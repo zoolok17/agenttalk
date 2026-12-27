@@ -7451,6 +7451,9 @@ class Store:
             return False
         if msg_id <= self.cursor(agent):
             return True
+        with os.scandir(self.messages_dir) as entries:
+            if not any(entry.name == f"{msg_id}.json" for entry in entries):
+                return False
         valid, *_ = self._validated_message_snapshot(
             paths=[self.messages_dir / f"{msg_id}.json"],
             collect_problems=False,
