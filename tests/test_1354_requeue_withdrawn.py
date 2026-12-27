@@ -6,11 +6,13 @@ send new work. No refusal advises a requeue that would then be refused, and the 
 suggests `dead-letter resolve` instead of `requeue` for a withdrawn request.
 """
 
+import re
+
 import pytest
 
 from agenttalk import cli
 from agenttalk.wrapper import recv_api
-from test_1069_tagged_reask import ITEM, RID
+from test_1069_tagged_reask import FRESH, ITEM, RID, _cli, _task, _team
 from test_1104_rescinded_resend import _unreadable
 from test_dead_letter import _dead_payload, _requeue, _requeue_store
 
@@ -128,7 +130,7 @@ def test_repeat_refusal_does_not_advise_retrying_a_copy_that_was_withdrawn(tmp_p
 
 
 def test_a_damaged_withdrawal_is_named_before_the_command_that_would_set_it_aside(tmp_path, monkeypatch, capsys):
-    """Setting the damaged withdrawal aside brings the withdrawn work back, so the refusal says so first."""
+    """A reset stops withdrawn work from looking current. The retry is only for a successful repair."""
     store = _requeue_store(tmp_path, monkeypatch, False)
     task, rescind = _withdrawn_dead_letter(store)
     (store.messages_dir / f"{rescind.id}.json").write_text("{bad", encoding="utf-8")
@@ -139,13 +141,41 @@ def test_a_damaged_withdrawal_is_named_before_the_command_that_would_set_it_asid
     assert _files(store) == before and f"{rescind.id}.json" in err, err
     steps = [
         "may be a withdrawal (rescind), of this request or of another one",
-        "agenttalk prune --invalid --dry-run lists them",
-        "If one is a withdrawal, leave the files and send work that is still wanted as a new request",
-        "Only when none is, set them aside with agenttalk prune --invalid.",
-        "Then send it again",
+        "stop here and keep the messages",
+        "try to repair",
+        "agenttalk prune --invalid --dry-run",
+        "agenttalk barrier bump --from <agent>",
+        "If that fails, stop here.",
+        "If it worked, run agenttalk prune --invalid",
+        "new request id",
+        "only if repair ruled out withdrawal and no reset was needed",
+        "Retry the same dead letter",
     ]
     places = [err.find(step) for step in steps]
     assert -1 not in places and places == sorted(places), err
+    assert "Then send it again" not in err
+
+
+def test_following_the_printed_steps_keeps_the_old_request_stopped_and_allows_new_work(tmp_path, capsys):
+    store = _team(tmp_path)
+    code, _, err = _task(capsys, store, RID, to="beta", tags=[])
+    assert code == 0, err
+    rescind = _withdraw(store)
+    damaged = store.messages_dir / f"{rescind.id}.json"
+    damaged.write_text("{bad", encoding="utf-8")
+    code, _, err = _task(capsys, store, RID, to="beta", tags=[])
+    assert code != 0 and damaged.name in err, err
+
+    # A preview changes nothing. The first command that moves files must come after the new marker.
+    commands = re.findall(r"agenttalk (barrier bump --from <agent>|prune --invalid(?: --dry-run)?)", err)
+    assert commands == ["prune --invalid --dry-run", "barrier bump --from <agent>", "prune --invalid"], err
+    check = ["check", "--for", "beta", "--epoch", "--gates", "--to-request"]
+    for command in commands:
+        assert _cli(capsys, store.root, *command.replace("<agent>", "lead").split())[0] == 0
+        assert _cli(capsys, store.root, *check, RID)[0] == 3
+    assert not damaged.exists()
+    assert _task(capsys, store, FRESH, to="beta", tags=[])[0] == 0
+    assert _cli(capsys, store.root, *check, FRESH)[0] == 0
 
 
 def _notice(store, task, failure_class="poison"):
