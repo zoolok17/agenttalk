@@ -15742,19 +15742,28 @@ def _reset_open_work(store: Store) -> tuple[list[str], list[str], list | None]:
     lines, ids = [f"{len(failures)} message file(s) cannot be read or are not valid"] if failures else [], []
     files = {m.id: p for m, p in found}
     agents, retired = store.load_config().get("agents") or [], set(store.retired_agents())
-    for agent in agents:
+    gone, left = [set(), 0, 0, 0, 0], sorted(retired - set(agents))  # #1215: agents no longer on the team, together
+    for agent in agents + left:
         ts = [t for t in th.derive_threads(msgs, agent=agent, cursor=store.cursor(agent),
               closed_rids=_closed_rids(store, agent), retired=retired) if t.state in words]
-        lines += [f"request {pc.meta_text(t.request_id)}: {pc.meta_text(agent)} {words[t.state]}" for t in ts]
         unread, drafts = store.unread_for(agent), reply_transport.stray_reply_drafts(store, agent)
         own = [m for rids in [{t.request_id for t in ts}] for m in msgs if m.meta.get("request_id") in rids]
         ids += [_reset_sum(files.get(m.id, store.messages_dir / f"{m.id}.json")) for m in own + unread]
         ids += [_reset_sum(p) for p in drafts]
+        if (saved := checkpoint_mod.checkpoint_path(store, agent)).exists():
+            ids.append(_reset_sum(saved))
+        if agent in left:  # counted for the one line below; their files count for the mark like everyone else's
+            gone = [gone[0] | {t.request_id for t in ts}, gone[1] + bool(ts or unread or drafts or saved.exists()),
+                    gone[2] + len(unread), gone[3] + len(drafts), gone[4] + saved.exists()]
+            continue
+        lines += [f"request {pc.meta_text(t.request_id)}: {pc.meta_text(agent)} {words[t.state]}" for t in ts]
         lines += [f"{pc.meta_text(agent)} has {len(unread)} unread message(s)"] if unread else []
         lines += [f"{pc.meta_text(agent)} has {len(drafts)} unsent reply draft(s)"] if drafts else []
-        if (saved := checkpoint_mod.checkpoint_path(store, agent)).exists():
-            lines.append(f"{pc.meta_text(agent)} has a saved conversation state")
-            ids.append(_reset_sum(saved))
+        lines += [f"{pc.meta_text(agent)} has a saved conversation state"] if saved.exists() else []
+    if gone[1]:
+        lines.append(f"{gone[1]} agent(s) no longer on the team also have open work: {len(gone[0])} request(s), "
+                     f"{gone[2]} unread message(s), {gone[3]} unsent reply draft(s), {gone[4]} saved conversation "
+                     "state(s)")
     if aside := ", ".join(pc.line(p.name) for p, *_ in store._reset_asides()):  # cut short: power, window, held file
         lines.append(f"a reset was interrupted ({aside} lie aside): starting an agent finishes it; so does this reset")
     with contextlib.suppress(lane_mod.LaneError):  # a damaged lanes.json is refused later, under the lane lock
@@ -23391,10 +23400,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     reset_about = ("Start a fresh session. Moves messages, state/ (read positions, closures, unsent reply drafts, "
                    "waits, owed actions) and checkpoints/ (saved conversation states) to archived/<session_id>/ and "
-                   "deletes nothing; that folder takes disk space until you remove it. --archive moves sessions/ "
-                   "there too. Keeps roster, settings, signing, lessons, dead letters, lane "
-                   "deliveries. Warning: open requests and unread messages drop out of every list; reset lists them "
-                   "first and stops (--seen-list).")
+                   "deletes nothing; that folder takes disk space until you remove it. A plain reset leaves "
+                   "sessions/ (exported transcripts) where it is; --archive moves it there too. Keeps roster, "
+                   "settings, signing, lessons, dead letters, lane deliveries. Warning: open requests and unread "
+                   "messages drop out of every list; reset lists them first and stops (--seen-list).")
     prst = sub.add_parser(
         "reset",
         description=reset_about + " Stop the agents first: while reset holds publication, "

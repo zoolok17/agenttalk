@@ -2179,16 +2179,27 @@ class Store:
         cfg = self.load_config()  # validates session_id format
         old_session_id = cfg.get("session_id") or _new_session_id()
         validate_session_id(old_session_id)  # it becomes part of folder names: fail closed against traversal
-        self._write_reset_index(old_session_id, self.valid_messages() if msgs is None else msgs)  # #1215: first
-        self._reset_set_aside(old_session_id, keep=archive)    # all of them or none
-        cfg = self._reset_new_session({**cfg, "session_id": old_session_id})    # from here on it is over
         archive_path = self.dir / "archived" / old_session_id
-        archive_path.mkdir(parents=True, exist_ok=True)
+        archive_path.mkdir(parents=True, exist_ok=True)  # #1215: before anything changes; a file in the way stops here
+        index = self.dir / "reset-index.json"
+        before = index.read_bytes() if index.exists() else None  # as bytes: a damaged list gets its own message
+        self._write_reset_index(old_session_id, self.valid_messages() if msgs is None else msgs)  # #1215: first
+        # A computer switched off between writing the list and putting the folders back leaves the entry (accepted).
+        try:
+            self._reset_set_aside(old_session_id, keep=archive)    # all of them or none
+        except ResetRefused as exc:
+            if not exc.left:  # every folder is back in its place, so the list is as it was before, too
+                if before is None:
+                    index.unlink()
+                else:  # latin-1 turns each byte into one character and back: the old list byte for byte
+                    _atomic_write_text(index, before.decode("latin-1"), encoding="latin-1")
+            raise
+        cfg = self._reset_new_session({**cfg, "session_id": old_session_id})    # from here on it is over
         self._reset_dispose()
         return cfg, archive_path
 
     def _reset_index(self) -> dict:
-        """#1215: {archived session: {request id: [the ids of its messages]}}, written by `reset --archive`. Any other
+        """#1215: {archived session: {request id: [the ids of its messages]}}, written by every reset. Any other
         shape, also an empty list, is damage: then every send that carries a request number is refused, whatever its
         kind, and so is the next archive reset; nobody can know which numbers are missing. A send without a number
         still goes out."""

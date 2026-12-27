@@ -3,12 +3,14 @@
   once: open requests and unread messages silently dropped out of every list, and after `reset --archive` a request
   that was already completed or withdrawn was accepted again under its old number. Now the reset first lists the open
   work: open requests per agent, unread messages, unsent reply drafts, saved conversation states and active lanes,
-  each with who has it (lanes used to get only a warning, and were gone after the reset). When there is any, it moves
-  nothing and prints the whole command to go on, with a short mark of the list just shown. The mark covers the content
-  of everything listed, not only its name: each file by a checksum and each lane by its whole stored record. So a
-  second question under the same number, a changed draft, or a lane assigned again under the same name counts as a
-  change even though it shows the same line; if the list has changed by then, that command stops again and shows the
-  new list. The reset reads the messages before it takes the publication lock. Under the lock, at the moment it would
+  each with who has it, and in one line together the open work of agents no longer on the team (lanes used to get only
+  a warning, and were gone after the reset). When there is any, it moves nothing and prints the whole command to go
+  on, with a short mark of the list just shown. A script meets exit code 2, the list on the error output, and the
+  option `--seen-list <mark>` in the printed command, which goes on with that list. The mark covers the content of
+  everything listed, not only its name: each file by a checksum and each lane by its whole stored record. So a second
+  question under the same number, a changed draft, or a lane assigned again under the same name counts as a change
+  even though it shows the same line; if the list has changed by then, that command stops again and shows the new
+  list. The reset reads the messages before it takes the publication lock. Under the lock, at the moment it would
   move, it checks again exactly what the mark covers: the file names, the content of each listed file and the active
   lanes. If anything is new or changed since the list was read, nothing moves and the list is read again. A reset now
   deletes nothing at all: a plain `reset` moves the messages, `state/` (with the unsent reply drafts and the lanes)
