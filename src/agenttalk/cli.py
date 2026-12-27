@@ -15681,9 +15681,43 @@ def cmd_tail(args: argparse.Namespace) -> int:
         return 0
 
 
+def _reset_open_work(store: Store) -> list[str]:
+    """#1215: the work a reset takes out of every list, read before any lock. What cannot be read is listed too."""
+    words = {"owed-inbound": "owes the answer", "reply-waiting": "has a reply it has not read",
+             "open-outbound": "is waiting for the answer"}
+    try:
+        msgs, _, _, _, failures = store._validated_message_snapshot(collect_problems=True)
+    except (OSError, ValueError) as exc:
+        return [f"the message history cannot be read ({pc.line(str(exc))})"]
+    lines = [f"{len(failures)} message file(s) cannot be read or are not valid"] if failures else []
+    agents, retired = store.load_config().get("agents") or [], set(store.retired_agents())
+    for agent in agents:
+        lines += [f"request {pc.meta_text(t.request_id)}: {pc.meta_text(agent)} {words[t.state]}" for t in
+                  th.derive_threads(msgs, agent=agent, cursor=store.cursor(agent),
+                                    closed_rids=_closed_rids(store, agent), retired=retired) if t.state in words]
+        unread, drafts = len(store.unread_for(agent)), len(reply_transport.stray_reply_drafts(store, agent))
+        lines += [f"{pc.meta_text(agent)} has {unread} unread message(s)"] if unread else []
+        lines += [f"{pc.meta_text(agent)} has {drafts} unsent reply draft(s)"] if drafts else []
+        if checkpoint_mod.checkpoint_path(store, agent).exists():
+            lines.append(f"{pc.meta_text(agent)} has a saved conversation state")
+    return sorted(set(lines), key=lines.index)
+
+
 def cmd_reset(args: argparse.Namespace) -> int:
     """Clear messages/cursors/heartbeats and start a fresh session."""
     store = _get_store(args)
+    open_work = _reset_open_work(store)
+    if open_work and args.seen_list != (mark := hashlib.sha256("\n".join(open_work).encode("utf-8")).hexdigest()[:8]):
+        ready = re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", root := str(store.root)) and not root.startswith("-")
+        sys.stderr.write(
+            f"agenttalk reset: {'the list has changed since; ' if args.seen_list else ''}nothing was moved. "
+            "This open work would drop out of every list:\n"
+            + "".join(f"  - {line}\n" for line in open_work)
+            + "Finish it first, or send it again after the reset under a new request id. To reset anyway, run:\n  "
+            + f"agenttalk --root {shlex.quote(root) if ready else '<root>'} reset"
+            + f"{' --archive' if args.archive else ''} --seen-list {mark}\n"
+            + ("" if ready else f"  (<root> is {pc.shown(root, pc.PATH_SHOWN_MAX_CHARACTERS)})\n"))
+        return 2
     # Incomplete delivery is a journal, so reset blocks it; ordinary ACTIVE
     # coordination remains resettable with an operator-visible warning. The
     # dedicated lock serializes this check+teardown with the first pending save
@@ -23201,22 +23235,25 @@ def build_parser() -> argparse.ArgumentParser:
     # Deliberately NO --host: the alias binds 127.0.0.1, period (NFR-002a).
     pdb.set_defaults(func=cmd_serve, landing="/dashboard")
 
+    reset_about = ("Start a fresh session. Deletes messages, state/ (read positions, closures, unsent reply drafts, "
+                   "waits, owed actions) and checkpoints/ (saved conversation states); --archive moves them and "
+                   "sessions/ to archived/<session_id>/. Keeps roster, settings, signing, lessons, dead letters, lane "
+                   "deliveries. Warning: open requests and unread messages drop out of every list; reset lists them "
+                   "first and stops (--seen-list).")
     prst = sub.add_parser(
         "reset",
-        description="Stop the agents first: while reset holds publication, "
+        description=reset_about + " Stop the agents first: while reset holds publication, "
                     "a send waiting there fails after 10 seconds. "
                     "Before that, a send may wait for retirement for up to 60 seconds while other turns finish, "
                     "or stop after two quiet 10-second waits; a send already holding a store lock keeps one wait.",
-        help="Clear active bus state (messages + cursors + heartbeats); "
-             "preserves historical transcripts in .agenttalk/sessions/. "
-             "Preserves config (roster). Use --archive to move EVERYTHING "
-             "(messages + state + sessions) under "
-             ".agenttalk/archived/<session_id>/ instead.",
+        help=reset_about,
     )
     prst.add_argument("--archive", action="store_true",
                       help="Move old messages/state/sessions to "
                            ".agenttalk/archived/<session_id>/ instead of "
                            "deleting active state.")
+    prst.add_argument("--seen-list", metavar="MARK",
+                      help="Go on despite the open work listed with this mark; a changed list stops again.")
     prst.set_defaults(func=cmd_reset)
 
     pd = sub.add_parser(

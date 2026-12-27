@@ -179,7 +179,7 @@ def test_cmd_reset_default_deletes_and_reports(
     capsys: pytest.CaptureFixture,
 ) -> None:
     s = Store(store_root)
-    s.send(sender="alpha", recipient="beta", body="goodbye")
+    s.advance_cursor("beta", s.send(sender="alpha", recipient="beta", body="goodbye").id)  # nothing open (#1215)
     rc = _run(["reset"], store_root)
     assert rc == 0
     out = capsys.readouterr().out
@@ -193,7 +193,7 @@ def test_cmd_reset_archive_flag_preserves_state(
     capsys: pytest.CaptureFixture,
 ) -> None:
     s = Store(store_root)
-    s.send(sender="alpha", recipient="beta", body="preserve me")
+    s.advance_cursor("beta", s.send(sender="alpha", recipient="beta", body="preserve me").id)  # nothing open (#1215)
     rc = _run(["reset", "--archive"], store_root)
     assert rc == 0
     out = capsys.readouterr().out

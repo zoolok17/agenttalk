@@ -11,6 +11,7 @@ test_lanes.py / test_wrapper_loop.py - it exercises the seams between them.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -170,7 +171,8 @@ def test_e2e_lifecycle(tmp_path: Path, capsys) -> None:
     assert lane_active_ids(s) == {"lsh"}                                # one active lane
 
     # ---- RESET: clears messages + state/lanes; preserves the durable assurance state
-    assert _run(["reset"], root) == 0
+    work = "\n".join(cli._reset_open_work(s))  # #1215: go on after the list of open work, with its mark
+    assert _run(["reset", "--seen-list", hashlib.sha256(work.encode("utf-8")).hexdigest()[:8]], root) == 0
     capsys.readouterr()
     assert not any(s.messages_dir.glob("*.json"))          # messages cleared
     assert lane_active_ids(s) == set()                      # state/lanes.json cleared

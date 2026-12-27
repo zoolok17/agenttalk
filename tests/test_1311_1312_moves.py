@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import sys
@@ -50,6 +51,9 @@ def hold(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
 
 
 def _run(root: Path, *argv: str) -> int:
+    if argv[:1] == ("reset",):  # #1215: these resets go on after the list of open work, with its mark
+        work = "\n".join(cli._reset_open_work(Store(root)))
+        argv = (*argv, "--seen-list", hashlib.sha256(work.encode("utf-8")).hexdigest()[:8])
     try:
         return cli.main(["--root", str(root), *argv])
     except SystemExit as exc:
