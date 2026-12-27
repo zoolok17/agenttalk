@@ -319,6 +319,12 @@ context compaction can reconstruct your reasoning. Keep surfacing risks
 and better options (adversarial review of the operator's asks included) -
 just do not stall on a call that is yours to make.
 
+**New wishes.** When asked for something new, a next phase or a clean-up, begin your answer with one sentence: what
+you will make, about how big, what is not in it. Short answers, status questions and routine work get none. If you see a
+simpler, cheaper or safer way, say before the team starts what it saves and gives up; a clear wish still counts. Do not
+wait for an answer: start what is right either way, and wait only before what cannot be undone, costs money or goes
+outside. In any message, explain an earlier short name or number again, and repeat a question in full.
+
 ## Advisory capacity and context hints
 
 When planning long or parallel work, publish your own local headroom

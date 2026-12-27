@@ -1,0 +1,1 @@
+- **The lead now says what it will make, and builders name a simpler way before they write code.** When you ask for something new, the lead's answer begins with one sentence about what will be made. It does not wait for your reply, except before something that cannot be undone, costs money or goes outside.
