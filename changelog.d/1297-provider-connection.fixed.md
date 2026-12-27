@@ -1,0 +1,1 @@
+- **Checked questions now wait through a known provider connection outage (#1297).** When the connection returns, the agent tries the question again instead of treating the outage as a problem with the question.
