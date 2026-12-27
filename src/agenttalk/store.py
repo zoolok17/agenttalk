@@ -4699,16 +4699,16 @@ class Store:
         rid, meta = msg.meta.get("request_id"), msg.meta
         if not checked:
             self._refuse_rescinded_task(history, msg, before, broadcast_copy)
-        if rid not in _fresh_request_ids:
+        damaged, idless = _damaged_after_opener(
+            history, meta.get("supersedes") or rid, original_request.sender if original_request else msg.sender,
+            opener_id=original_request.id if original_request else None,
+            kind=msg.kind, broadcast_id=meta.get("broadcast_id"))
+        if rid not in _fresh_request_ids and not idless.intersection(damaged):  # a known withdrawal decides (#1287)
             self._refuse_unread(
                 history, msg.kind, msg.sender, msg.recipient, rid,
                 lambda messages: self._refuse_rescinded_task(messages, msg, before, broadcast_copy),
                 batch=meta.get("broadcast_id"),
             )
-        damaged, idless = _damaged_after_opener(
-            history, meta.get("supersedes") or rid, original_request.sender if original_request else msg.sender,
-            opener_id=original_request.id if original_request else None,
-            kind=msg.kind, broadcast_id=meta.get("broadcast_id"))
         if damaged:
             refusal = PreparedMessageRefused(_damaged_advice(damaged, idless))
             refusal.same_send_can_work = not idless.intersection(damaged)  # a valid rescind stays

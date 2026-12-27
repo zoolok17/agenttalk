@@ -65,6 +65,7 @@ def test_pending_answer_depends_on_turn_and_both_looks(tmp_path, mode, one_shot)
     ("task", "alpha", "message", None, False),
     ("review-request", "alpha", "review-result", "approved", True),
     ("review-request", "alpha", "note", None, False),
+    ("question", "alpha", "rescind", None, False),  # a withdrawal is no answer
 ])
 def test_only_a_waiting_message_that_would_answer_counts(tmp_path, asked, recipient, kind, status, started):
     store = Store(tmp_path)

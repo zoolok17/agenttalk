@@ -335,3 +335,25 @@ def test_no_retry_is_offered_while_a_valid_withdrawal_names_no_request(tmp_path,
     assert _files(store) == before and f"{rescind.id}.json (valid rescind)" in err, err
     assert "Retry the same dead letter" not in err and "dead-letter requeue --agent" not in err, err
     assert "new request id" in err and "agenttalk task --from <lead-or-liaison> --to beta" in err, err
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_a_known_withdrawal_without_a_number_decides_while_another_file_is_busy(tmp_path, monkeypatch, capsys, damaged):
+    store = _requeue_store(tmp_path, monkeypatch, False)
+    task, rescind = _withdrawn_dead_letter(store)
+    path = store.messages_dir / f"{rescind.id}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["meta"]["request_id"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    note = store.send(sender="lead", recipient="beta", kind="note", body="other")
+    if damaged:
+        broken = store.send(sender="lead", recipient="beta", kind="note", body="other")
+        (store.messages_dir / f"{broken.id}.json").write_text("{", encoding="utf-8")
+    before = _files(store)
+    capsys.readouterr()
+    with _unreadable(monkeypatch, {note.id}) as failed:
+        assert _requeue(store, task) == 2
+    err = capsys.readouterr().err
+    assert failed and _files(store) == before and f"{rescind.id}.json (valid rescind)" in err, err
+    assert "Retry the same dead letter" not in err and "dead-letter requeue --agent" not in err, err
+    assert "the same command works" not in err and "new request id" in err, err

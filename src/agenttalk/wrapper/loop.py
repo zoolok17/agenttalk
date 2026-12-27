@@ -413,6 +413,7 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
             meta["rr_correlation_broadcast_id"] = correlation["broadcast_id"]
         store.send(sender=agent, recipient=target, kind="question",
                    subject="reply-refusal notice", body=body, meta=meta, _single_wait=True)
+        record["warned"] = target  # only once it is delivered
     except Exception:  # noqa: BLE001 - a notification must never crash the loop
         return
 
@@ -616,6 +617,7 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
                 try:
                     if target := store.stopped_agent_notice_recipient(agent):
                         store.send(sender=agent, recipient=target, kind="note", body=body, _single_wait=True)
+                        record["warned"] = target
                 except Exception as exc:
                     print(f"Could not notify the lead: {pc.line(str(exc))}", file=sys.stderr)
                 return "reply_unsent"
@@ -2865,7 +2867,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                 continue
             missing_answer.notify(store, agent, record, gate=legacy_gate_resolution,
-                                  told=draft_reason_code is not None, sleep=sleep, started=turn_started)
+                                  told=record.get("warned"), sleep=sleep, started=turn_started)
             _disposed(record, site="plain_commit", counted_turn=True)
             if on_health_idle is not None and (draft_reason_code is not None or stray_draft_warnings):
                 health_kwargs = {}
@@ -3602,6 +3604,8 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
             draft_reason_code = _deliver_reply_draft(store, agent, record, clock=clock, sleep=sleep, stamp=_stamp)
             if draft_reason_code == "reply_unsent":
                 on_reply_unsent(draft_reason_code)
+                missing_answer.notify(store, agent, record, gate=legacy_gate_resolution,  # the asker hears of it too
+                                      told=record.get("warned"), sleep=sleep, started=turn_started)
                 return turns
             # #wrapper-reply-channels increment C: same disk-based scan as
             # the continuous loop - one-shot invocations are exactly the
@@ -3662,7 +3666,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
             else:
                 recv_api.commit(store, agent, record)   # SCOPED: thread-seen only
             missing_answer.notify(store, agent, record, gate=legacy_gate_resolution,
-                                  told=draft_reason_code is not None, sleep=sleep, started=turn_started)
+                                  told=record.get("warned"), sleep=sleep, started=turn_started)
             _runtime_idle()
             last_hb = clock()
             fail_sleep = idle_interval

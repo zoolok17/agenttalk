@@ -21,6 +21,7 @@ def pending_answers(store, agent, record, started):
             info = path.lstat()  # never the file a link points at
             # Only what would end the request if it were stored: the rule for stored answers.
             if (info.st_mtime_ns > started and data["meta"]["request_id"] == record["meta"]["request_id"]
+                    and data["kind"] != "rescind"  # a withdrawal is no answer, as for stored messages
                     and threads._classify_event(record["kind"], Message.from_raw(data), record["from"], agent, agent)
                     == ("terminal", None)):
                 found.add((path.name, info.st_ino))
@@ -92,7 +93,7 @@ def notify(store, agent, record, *, gate, told, sleep, started=0):
         meta = record.get("meta") or {}
         rid, asker = meta.get("request_id"), record.get("from")
         if (record.get("kind") not in OPENER_KINDS or record.get("to") != agent or not rid
-                or not asker or asker == agent or (told and asker == (store.operator_facing() or store.sole_lead()))
+                or not asker or asker == agent or asker == told  # told: who a warning about this answer reached
                 or (gate is not None and not gate.allows_legacy_commit)):
             return
         owed = still_owed(store, agent, record)
