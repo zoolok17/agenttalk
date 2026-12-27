@@ -2151,10 +2151,12 @@ class Store:
         return cfg, archive_path
 
     def _reset_index(self) -> dict:
-        """#1215: {archived session: {request id: [its files, under .agenttalk/]}}, written by `reset --archive`."""
+        """#1215: {archived session: {request id: [the ids of its messages]}}, written by `reset --archive`. An index
+        of any other shape cannot be read: every send a history check reads is refused, and so is the next archive
+        reset. Messages and notes are not checked against the history, before a reset or after, so they go through."""
         with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError):  # not a dict: no .items()
             index = json.loads(p.read_text(encoding="utf-8")) if (p := self.dir / "reset-index.json").exists() else {}
-            if all(_SESSION_ID_RE.match(s) and isinstance(rids, dict) for s, rids in index.items()):
+            if all(_SESSION_ID_RE.match(s) and all(isinstance(v, list) for v in r.values()) for s, r in index.items()):
                 return index
         raise PreparedMessageRefused(f"Cannot read {pc.line(str(p))}; nothing was published or moved.")
 
@@ -2166,15 +2168,17 @@ class Store:
         owner = {m.id: rid for rid, group in grouped_history(msgs).items() for m in group}
         for m in msgs:  # a note linked only by in_reply_to belongs to the request of what it answers
             if owner.setdefault(m.id, owner.get(str(m.meta.get("in_reply_to")))):
-                names.setdefault(owner[m.id], []).append(f"archived/{session_id}/messages/{m.id}.json")
+                names.setdefault(owner[m.id], []).append(m.id)
         _atomic_write_text(self.dir / "reset-index.json", json.dumps({**index, session_id: names}))
 
     def _with_archived(self, history, rid, cfg: dict, before: frozenset[str] | set[str] = frozenset()):
         """#1215: what a reset archived under ``rid`` joins the history the checks read, so they decide as they did
         before the reset. Returns it and ``before`` with the archived names (they existed before any send); a file
-        that is missing or cannot be read refuses this request id only."""
+        that is missing or cannot be read refuses this request id only; so does an empty list or one that holds
+        something other than message ids (it must not erase a refusal)."""
         index = self._reset_index() if isinstance(rid, str) and rid else {}
-        paths = [self.dir / n for s, rids in index.items() if s != cfg.get("session_id") for n in rids.get(rid, ())]
+        paths = [self.dir / "archived" / s / "messages" / f"{n if _ID_RE.match(str(n)) else '-'}.json"
+                 for s, rids in index.items() if s != cfg.get("session_id") and rid in rids for n in rids[rid] or "-"]
         if not paths:
             return history, before
         found, problems, *_ = self._validated_message_snapshot(paths=paths, collect_problems=True)
