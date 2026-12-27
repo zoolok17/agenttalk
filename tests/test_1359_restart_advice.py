@@ -12,7 +12,7 @@ NOTICES = ["parked", "launch"]
 COMMAND = "agenttalk request-restart --for {agent} --from {reader}"
 
 
-def _team(tmp_path, monkeypatch, *, liaison, leads=("lead",), supervised=True) -> Store:
+def _team(tmp_path, monkeypatch, *, liaison, leads=("lead",), supervised=True, managed="beta") -> Store:
     monkeypatch.delenv("AGENTTALK_SELF", raising=False)
     monkeypatch.setattr(cli, "_supervisor_running", lambda _store: supervised)    # nothing is started or stopped
     store = Store(tmp_path)
@@ -23,6 +23,9 @@ def _team(tmp_path, monkeypatch, *, liaison, leads=("lead",), supervised=True) -
     store.config_path.write_text(json.dumps(config), encoding="utf-8")
     if liaison:
         store.set_operator_facing(liaison)
+    if supervised:
+        agents = {managed: {"auto_restart": True}}
+        (store.dir / "supervisor.json").write_text(json.dumps({"agents": agents}), encoding="utf-8")
     return store
 
 
@@ -44,6 +47,13 @@ def _restart(store, agent: str, reader: str) -> int:
     return cli.main(["--root", str(store.root), "request-restart", "--for", agent, "--from", reader])
 
 
+def _planned_agents(store, reader):
+    config = sup.load_supervisor_config(store.dir / "supervisor.json")
+    report = sup.build_report(store, now_epoch=1000, supervisor_config=config)
+    assert report["agents"]["beta"]["restart_request"]["requested_by"] == reader
+    return sup.plan_actions(report, {}, config, now_epoch=1000, snapshot=[])["agents"]
+
+
 @pytest.mark.parametrize("kind", NOTICES)
 @pytest.mark.parametrize("liaison", ["desk", None], ids=["liaison", "sole-lead"])
 def test_where_the_command_works_it_is_printed_and_queues_the_restart(tmp_path, monkeypatch, kind, liaison):
@@ -54,6 +64,30 @@ def test_where_the_command_works_it_is_printed_and_queues_the_restart(tmp_path, 
     assert body.endswith(f"After repairing the {repaired}, run: " + COMMAND.format(agent="beta", reader=reader)), body
     assert _restart(store, "beta", reader) == 0
     assert store.read_restart_request("beta")["requested_by"] == reader
+    assert _planned_agents(store, reader)["beta"]["state"] == "MANUAL_RESTART"
+
+
+@pytest.mark.parametrize("kind", NOTICES)
+@pytest.mark.parametrize("agents", [{}, {"beta": {"auto_restart": False}}], ids=["absent", "disabled"])
+def test_accepted_request_with_empty_plan_gets_manual_steps(tmp_path, monkeypatch, kind, agents):
+    store = _team(tmp_path, monkeypatch, liaison="desk")
+    (store.dir / "supervisor.json").write_text(json.dumps({"agents": agents}), encoding="utf-8")
+    reader, body = _notice(store, kind, "beta")
+    assert _restart(store, "beta", reader) == 0
+    assert _planned_agents(store, reader) == {}
+    assert "This supervisor does not restart beta" in body and "request-restart" not in body, body
+    assert "repair the" in body and "start beta again the way it was started" in body
+    assert ("stop the parked copy" in body) is (kind == "parked")
+    assert "stop a running supervisor" not in body
+
+
+@pytest.mark.parametrize("kind", NOTICES)
+def test_damaged_supervisor_settings_still_send_the_uncertain_advice(tmp_path, monkeypatch, kind):
+    store = _team(tmp_path, monkeypatch, liaison="desk")
+    (store.dir / "supervisor.json").write_text('{"agents":', encoding="utf-8")
+    _, body = _notice(store, kind, "beta")
+    assert "You may not be able to request this restart. Ask the person to repair" in body, body
+    assert "request-restart" not in body and "start beta again by hand" in body
 
 
 @pytest.mark.parametrize("kind", NOTICES)
@@ -63,7 +97,7 @@ def test_where_the_command_works_it_is_printed_and_queues_the_restart(tmp_path, 
 )
 def test_a_reader_who_would_be_refused_gets_words_about_the_person(tmp_path, monkeypatch, capsys, kind, liaison,
                                                                     leads, agent):
-    store = _team(tmp_path, monkeypatch, liaison=liaison, leads=leads)
+    store = _team(tmp_path, monkeypatch, liaison=liaison, leads=leads, managed=agent)
     reader, body = _notice(store, kind, agent)
     assert "--from" not in body and "Ask the person to repair" in body, body
     assert f"start {agent} again by hand" in body
@@ -77,11 +111,12 @@ def test_a_reader_who_would_be_refused_gets_words_about_the_person(tmp_path, mon
 
 @pytest.mark.parametrize("kind", NOTICES)
 def test_a_protected_agent_is_the_liaisons_decision_in_words(tmp_path, monkeypatch, capsys, kind):
-    store = _team(tmp_path, monkeypatch, liaison="desk")
+    store = _team(tmp_path, monkeypatch, liaison="desk", managed="lead")
     reader, body = _notice(store, kind, "lead")
     assert reader == "desk" and "--from desk" not in body and "--for lead" not in body, body
-    for word in ("your decision", "--from", "--force-protected", "--acknowledge-live-protected-kill",
-                 "stops a running program"):
+    for word in ("your decision", "--from", "--force-protected", "request waits while lead has a fresh heartbeat",
+                 "last report gets old", "automatically stop the program, even if it is still running",
+                 "start lead again", "allow an immediate stop, also add --acknowledge-live-protected-kill"):
         assert word in body, body
     assert "agenttalk request-restart --help" in body
     with pytest.raises(SystemExit) as helped:

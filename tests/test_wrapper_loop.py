@@ -4080,6 +4080,7 @@ def test_cmd_wrap_launch_blocked_with_live_supervisor_keeps_request_restart(
     tmp_path,
 ) -> None:
     s = _store(tmp_path)
+    (s.dir / "supervisor.json").write_text('{"agents": {"beta": {"auto_restart": true}}}', encoding="utf-8")
     assert s.claim_supervisor_instance(pid=os.getpid()) is not None
     body = _launch_blocked_notice_body(tmp_path, s)
     assert "run: agenttalk request-restart --for beta" in body

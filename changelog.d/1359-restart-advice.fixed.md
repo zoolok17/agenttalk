@@ -1,5 +1,5 @@
-- **A notice about a blocked agent no longer prints a restart command that would be refused (#1359).** When an agent is blocked,
-  agenttalk tells the person's contact agent or a lead. Where that reader may ask for a restart, the command is printed as
-  before. Where not, the notice now says in words who can act and how: the person repairs the setup and starts the agent
-  again by hand, or the contact agent decides about restarting a protected lead. Without a running supervisor no restart
-  command is printed. (Refs #1359)
+- **A blocked agent's notice now tells you when to restart it by hand (#1359).** Before, the notice could suggest a
+  command that would be refused or leave you waiting for a restart that would never happen. Now it shows the command
+  only when the reader may ask and a running supervisor handles restarts for that agent. For a protected lead, the
+  notice explains the choice. A waiting request can stop a program that is still running once the lead's last report
+  gets old. The contact agent can also allow an immediate stop. (Refs #1359)

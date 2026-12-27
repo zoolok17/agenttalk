@@ -16743,25 +16743,30 @@ def _supervisor_running(store) -> bool:
 
 
 def _restart_advice(store, agent: str, target: str, *, parked: bool) -> str:
-    """#1359: the restart command only where this reader's request would be accepted, else words. Never raises."""
+    """#1359: show the command only if the reader may ask and the supervisor manages restarts for this agent."""
     from agenttalk import supervisor as sup
 
     what = "child bus invocation/config" if parked else "launch config"
     stop, naming = "stop the parked copy (stop a running supervisor first, or it can start the copy again), ", ""
     again = f"start {agent} again by hand, the way it was started (for example the same agenttalk wrap command)"
     with contextlib.suppress(Exception):    # unsure who may act: words, and the notice still goes
-        # #508 item 2: request-restart only asks a supervisor to relaunch the agent, so without one it does nothing.
+        manual = (f"repair the {what} as the remediation says, then {'stop the parked copy and ' if parked else ''}"
+                  f"start {agent} again the way it was started (for example the same agenttalk wrap command)")
         if not _supervisor_running(store):
-            return (f"No supervisor is running, so agenttalk request-restart would do nothing: repair the {what} as "
-                    f"the remediation says, then {'stop the parked copy and ' if parked else ''}start {agent} again "
-                    "the way it was started (for example the same agenttalk wrap command)")
+            return "No supervisor is running, so agenttalk request-restart would do nothing: " + manual
+        entry = _load_supervisor_config(store).get("agents", {}).get(agent, {})
+        if not entry.get("auto_restart"):
+            return f"This supervisor does not restart {agent}. Please " + manual
         if sup.resolve_restart_request_authority(store, target)["authority_result"] == "authorized":
             if agent not in store.protected_agents():
                 return (f"After repairing the {what}, run: "
                         + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=agent, f=target))
-            return (f"After repairing the {what}: {agent} is protected, so restarting it is your decision. See "
-                    "agenttalk request-restart --help, name yourself with --from and add --force-protected. While it "
-                    "still runs, --acknowledge-live-protected-kill is also needed, and that stops a running program.")
+            return (f"{agent} is protected, so restarting it is your decision. After repairing the {what}, see "
+                    "agenttalk request-restart --help. To ask for a restart, name yourself with --from and add "
+                    f"--force-protected. The request waits while {agent} has a fresh heartbeat (a recent report). "
+                    f"Once {agent}'s last report gets old, the supervisor may automatically stop the program, "
+                    f"even if it is still running, and start {agent} again. To allow an immediate stop, also add "
+                    "--acknowledge-live-protected-kill.")
         if not store.operator_facing():
             naming = " Or the person names an operator-facing agent with the roster command, and that agent asks."
     return (f"You may not be able to request this restart. Ask the person to repair the {what}, "
