@@ -769,7 +769,7 @@ def _disposal_report(
     landed: bool | None = None,
     dead_lettered: bool = False,
     attempts: int | None = None,
-    site: str | None = None,
+    site: str | None = None, outcome: DriveOutcome | None = None,
 ) -> tuple[str, dict]:
     """The disposition and the raw facts of one DURABLE consumption (observer only).
 
@@ -800,6 +800,7 @@ def _disposal_report(
         "dead_lettered": bool(dead_lettered),
         "terminal_failure": failure,
     }
+    facts.update({"failure_class": outcome.failure_class, "failure_summary": outcome.summary} if outcome else {})
     if attempts is not None:
         facts["attempts_recorded"] = attempts
     if dead_lettered:
@@ -2864,8 +2865,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 return turns
             continue
         # FAILED turn.
-        if commit_gate is None and missing_answer.withdrawn(store, agent, record) and _commit(record):
-            _disposed(record, site="withdrawn", counted_turn=True)
+        if (commit_gate is None and outcome.limit_fact is None and outcome.failure_class != CLASS_GATEWAY_HELD
+                and missing_answer.withdrawn(store, agent, record) and _commit(record)):
+            _disposed(record, site="withdrawn", counted_turn=True, outcome=outcome)
             store.clear_attempt(agent, head_id)
             fail_sleep = idle_interval
             turns += 1
@@ -3634,7 +3636,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         else:
             # FAILED: do NOT commit (the scoped request stays unseen -> redelivers/pending on
             # relaunch), back off, and let the bound exit nonzero at the caller.
-            if commit_gate is None and missing_answer.withdrawn(store, agent, record):
+            if commit_gate is None and outcome.limit_fact is None and missing_answer.withdrawn(store, agent, record):
                 recv_api.commit(store, agent, record)
                 _runtime_idle()
                 turns += 1
