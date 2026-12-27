@@ -5979,8 +5979,9 @@ def _cleanup_failed_provision(
 
     def which_branch(kept=""):
         save = "; once the folder can be looked into, save or move any work in it"
-        name = "; Git keeps the branch " + pc.line(lane_mod.lane_branch(lane_id))
-        return name + (save if "folder that could not be looked into" in kept else "")
+        name = f"; setup asked for the branch {pc.line(lane_mod.lane_branch(lane_id))}"
+        name += ", and this cleanup did not delete it"
+        return name + (save if "it is, or holds, a folder that could not be looked into:" in kept else "")
 
     if add_timed_out and (kept := _lane_by_hand(str(created_path), "")):
         return "branch kept: setup timed out; automatic folder cleanup was skipped; " + kept + which_branch(kept)

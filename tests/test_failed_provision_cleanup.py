@@ -300,16 +300,19 @@ def test_uncertain_entry_after_failed_removal_keeps_branch(tmp_path, monkeypatch
     assert "once the folder can be looked into, save or move any work in it" in note
 
 
-@pytest.mark.parametrize("case", ["guard", "link", "store", "unseen", "timeout-unseen"])
+@pytest.mark.parametrize("case", ["guard", "link", "store", "unseen", "timeout-unseen", "path-words"])
 def test_every_kept_branch_note_without_steps_names_the_branch(tmp_path, monkeypatch, case):
     target = tmp_path / "checkout"
     target.mkdir()
     reason = cli._GuardRefusal("left alone") if case == "guard" else "removal refused"
-    warning = {"link": "link", "store": "store", "unseen": "folder that could not be looked into"}
+    warning = {"link": "link", "store": "store", "unseen": "folder that could not be looked into",
+               "path-words": "link"}
     kind = warning.get(case.removeprefix("timeout-"))
+    # a path may hold the warning's words; only the reason itself counts
+    at = "x/folder that could not be looked into" if case == "path-words" else "x"
     monkeypatch.setattr(cli, "_git_write", lambda *args: (1, "", reason))
     monkeypatch.setattr(cli, "_lane_entry_present", lambda path: True)
-    found = f"do not remove x by hand: a {kind}" if kind else ""
+    found = f"do not remove {at} by hand: it is, or holds, a {kind}: {at}" if kind else ""
     monkeypatch.setattr(cli, "_lane_by_hand", lambda folder, advice: found)
     monkeypatch.setattr(cli, "_git", _no_registration)
     monkeypatch.setattr(cli, "_git", _after_owned_checkout(tmp_path, target, "retained", cli._git))
@@ -319,6 +322,22 @@ def test_every_kept_branch_note_without_steps_names_the_branch(tmp_path, monkeyp
     )
     assert "branch kept:" in note and "lane/retained" in note and "worktree remove" not in note
     assert ("save or move any work" in note) == case.endswith("unseen")
+
+
+def test_kept_branch_note_does_not_claim_a_branch_a_hook_deleted(tmp_path):
+    repo, base = _test_repo(tmp_path)
+    hook = repo / ".git" / "hooks" / "post-checkout"
+    hook.write_text("#!/bin/sh\ngit update-ref -d refs/heads/lane/retained\nmkdir .agenttalk\n", newline="\n")
+    hook.chmod(0o755)
+    target = repo / ".worktrees" / "retained"
+    _real_git(repo, "worktree", "add", "-b", "lane/retained", str(target), base)
+    assert _real_git(repo, "rev-parse", "--verify", "refs/heads/lane/retained", check=False).returncode != 0
+    note = cli._cleanup_failed_provision(
+        SimpleNamespace(root=repo), lane_id="retained", base_sha=base, created_path=target, cleanup_branch=True
+    )
+    assert "branch kept:" in note and "Git keeps the branch" not in note
+    assert "setup asked for the branch lane/retained, and this cleanup did not delete it" in note
+    assert target.is_dir()
 
 
 def test_kept_branch_recovery_commands_do_not_embed_shell_metacharacters(tmp_path, monkeypatch):
