@@ -3,7 +3,7 @@
 import sys
 
 from agenttalk import printed_commands as pc, threads, work_tags
-from agenttalk.store import OPENER_KINDS
+from agenttalk.store import OPENER_KINDS, _ID_RE
 
 SECOND_LOOK_SECONDS = 5
 
@@ -12,7 +12,7 @@ def still_owed(store, agent, record):
     """Return None when the lock-free history or scoped state is incomplete."""
     try:
         messages, problems = store.validated_messages_with_problems(locked=False)
-        if any(not p.get("id") or p["id"] > record["id"] for p in problems):
+        if any(not p.get("id") or (_ID_RE.fullmatch(p["id"]) and p["id"] > record["id"]) for p in problems):
             return None
         state = store._threadstate_or_none(agent)
         if state is None:

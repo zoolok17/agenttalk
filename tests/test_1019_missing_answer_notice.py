@@ -53,6 +53,9 @@ def test_unlocked_history_read_does_not_block_send(tmp_path, monkeypatch):
     store = Store(tmp_path)
     store.init(["alpha", "beta"])
     writer_store = Store(tmp_path)
+    request = store.send(sender="alpha", recipient="beta", kind="question", body="q",
+                         meta={"request_id": "rq-lock"})
+    record = recv_api.to_record(request, mode=recv_api.GLOBAL, cursor_before="", cursor_after="")
     entered, release = threading.Event(), threading.Event()
     original = store._validated_message_snapshot
 
@@ -66,7 +69,7 @@ def test_unlocked_history_read_does_not_block_send(tmp_path, monkeypatch):
 
     def read():
         try:
-            store.validated_messages_with_problems(locked=False)
+            assert missing_answer.still_owed(store, "beta", record) is True
         except Exception as exc:
             errors.append(exc)
             entered.set()
@@ -182,6 +185,18 @@ def test_problem_before_request_does_not_make_notice_uncertain(tmp_path):
     (store.messages_dir / "20000101-000000-000000-aaaa.json").write_text("{", encoding="utf-8")
     store.send(sender="alpha", recipient="beta", kind="question", body="q", meta={"request_id": "rq-old"})
     loop.run_loop(store, "beta", lambda _: True, clock=lambda: 0, sleep=lambda _: None, max_turns=1)
+    notices = [m for m in store.messages_for("alpha") if (m.meta or {}).get("missing_answer_request_id")]
+    assert len(notices) == 1 and notices[0].meta["missing_answer_checked"] == "yes"
+
+
+@pytest.mark.parametrize("one_shot", [False, True])
+def test_non_message_filename_does_not_make_notice_uncertain(tmp_path, one_shot):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.send(sender="alpha", recipient="beta", kind="question", body="q", meta={"request_id": "rq-stray"})
+    (store.messages_dir / "notes.json").write_text("{}", encoding="utf-8")
+    options = {"only_request_id": "rq-stray"} if one_shot else {}
+    loop.run_loop(store, "beta", lambda _: True, clock=lambda: 0, sleep=lambda _: None, max_turns=1, **options)
     notices = [m for m in store.messages_for("alpha") if (m.meta or {}).get("missing_answer_request_id")]
     assert len(notices) == 1 and notices[0].meta["missing_answer_checked"] == "yes"
 
