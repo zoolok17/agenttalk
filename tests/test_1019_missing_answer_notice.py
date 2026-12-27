@@ -1,7 +1,9 @@
 """The wrapper reports a committed request for which no answer was stored."""
 
+import os
 import threading
 from contextlib import contextmanager
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -27,8 +29,7 @@ def test_missing_answer_notice_does_not_close_request(tmp_path, kind, one_shot):
     assert notice.kind == "note" and notice.sender == "beta"
     assert notice.meta["missing_answer_message_id"] == request.id
     assert notice.meta["missing_answer_checked"] == "yes"
-    assert "no answer was stored" in notice.body
-    assert "Its answer may have been cut off, or it may still arrive; look before you ask again." in notice.body
+    assert "no answer to it was stored. It may have been cut off, or it may still arrive." in notice.body
     rows = threads.derive_threads(store.valid_messages(), agent="beta", cursor="", closed_rids={})
     assert any(row.request_id == "rq-missing" and row.state == "owed-inbound" for row in rows)
     assert "request_id" not in notice.meta and "in_reply_to" not in notice.meta
@@ -47,6 +48,34 @@ def test_answer_stored_during_second_look_is_silent(tmp_path, one_shot):
     loop.run_loop(store, "beta", lambda record: True, clock=lambda: 0.0, sleep=sleep,
                   max_turns=1, **options)
     assert [m.body for m in store.messages_for("alpha") if m.sender == "beta"] == ["Answer"]
+
+
+@pytest.mark.parametrize("one_shot", [False, True])
+def test_answer_arrives_before_notice_which_reports_only_the_earlier_check(tmp_path, monkeypatch, one_shot):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    request = store.send(sender="alpha", recipient="beta", kind="question", body="q", meta={"request_id": "rq-race"})
+    send = store.send
+
+    def answer_first(**kwargs):
+        if (kwargs.get("meta") or {}).get("missing_answer_request_id"):
+            send(sender="beta", recipient="alpha", kind="message", body="Answer", meta={"request_id": "rq-race"})
+        return send(**kwargs)
+
+    monkeypatch.setattr(store, "send", answer_first)
+    options = {"only_request_id": "rq-race"} if one_shot else {}
+    waits = []
+    clock = SimpleNamespace(now=lambda tz: datetime(2026, 12, 27, 12, 1, 3 + sum(waits), tzinfo=tz))
+    monkeypatch.setattr(missing_answer, "datetime", clock)
+    loop.run_loop(store, "beta", lambda _: True, clock=lambda: 0, sleep=waits.append, max_turns=1, **options)
+    assert waits == [5]
+    answer, notice = store.messages_for("alpha")
+    assert answer.body == "Answer"
+    assert notice.body == (
+        f"[missing-answer] At 12:01:03Z, when beta ended its turn on question {request.id} (request rq-race) "
+        "from alpha, no answer to it was stored. It may have been cut off, or it may still arrive. "
+        "Look before you ask again: agenttalk threads --for beta --all"
+    )
 
 
 def test_unlocked_history_read_does_not_block_send(tmp_path, monkeypatch):
@@ -327,22 +356,35 @@ def test_active_question_gate_remains_the_only_voice(tmp_path, one_shot):
     assert not [m for m in store.messages_for("alpha") if (m.meta or {}).get("missing_answer_request_id")]
 
 
-def test_a_failed_search_for_unfinished_answers_keeps_the_plain_notice_when_sending_works(tmp_path, monkeypatch):
+@pytest.mark.skipif(os.name != "nt", reason="needs a Windows file that no other handle may open")
+@pytest.mark.parametrize("one_shot", [False, True])
+def test_an_original_request_that_cannot_be_read_still_gets_a_notice(tmp_path, one_shot):
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = ctypes.c_void_p
     store = Store(tmp_path)
     store.init(["alpha", "beta"])
-    store.send(sender="alpha", recipient="beta", kind="question", body="q", meta={"request_id": "rq-list"})
-    real_glob = type(store.messages_dir).glob
-    refused = []
+    sent = store.send(sender="alpha", recipient="beta", kind="question", body="q", meta={"request_id": "rq-held"})
+    held = []
 
-    def refuse_pending(path, pattern, *args, **kwargs):
-        if pattern == ".*.pending":
-            refused.append(path)
-            raise PermissionError(13, "Permission denied")
-        return real_glob(path, pattern, *args, **kwargs)
+    def drive(_):
+        path = str(store.messages_dir / f"{sent.id}.json")
+        held.append(ctypes.c_void_p(kernel.CreateFileW(path, 0x80000000, 0, None, 3, 0, None)))
+        assert held[0].value != ctypes.c_void_p(-1).value
+        return True
 
-    monkeypatch.setattr(type(store.messages_dir), "glob", refuse_pending)
-    loop.run_loop(store, "beta", lambda _: True, clock=lambda: 0, sleep=lambda _: None, max_turns=1)
-
+    options = {"only_request_id": "rq-held"} if one_shot else {}
+    try:
+        loop.run_loop(store, "beta", drive, clock=lambda: 0, sleep=lambda _: None, max_turns=1, **options)
+    finally:
+        for handle in held:
+            kernel.CloseHandle(handle)
     notices = [m for m in store.messages_for("alpha") if (m.meta or {}).get("missing_answer_request_id")]
-    assert refused and len(notices) == 1
-    assert "no answer was stored" in notices[0].body
+    assert len(notices) == 1 and notices[0].meta["missing_answer_checked"] == "no"
+    assert notices[0].meta["missing_answer_request_id"] == "rq-held"
+    assert notices[0].body == (
+        f"[missing-answer] beta ended its turn on question {sent.id} (request rq-held) from alpha. "
+        "We could not check whether an answer was stored; look before you ask again. "
+        "Look: agenttalk threads --for beta --all"
+    )

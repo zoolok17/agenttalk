@@ -1,4 +1,4 @@
-"""A lost answer: the asker hears of it exactly once, from the first warning or from the missing-answer notice."""
+"""A committed turn sends a missing-answer notice only if the asker missed the warning."""
 
 import pytest
 
@@ -12,7 +12,7 @@ from agenttalk.wrapper import loop
 @pytest.mark.parametrize("liaison", [None, "worker", "third", "asker"])
 @pytest.mark.parametrize("asker", ["lead", "peer"])
 @pytest.mark.parametrize("lost", ["unsent", "refused"])
-def test_the_asker_is_told_exactly_once(tmp_path, monkeypatch, lost, asker, liaison, warning, one_shot):
+def test_notice_depends_on_commit_and_warning(tmp_path, monkeypatch, lost, asker, liaison, warning, one_shot):
     store = Store(tmp_path)
     store.init(["lead", "worker", "peer", "third"])
     store.set_role("lead", "lead")
@@ -52,6 +52,6 @@ def test_the_asker_is_told_exactly_once(tmp_path, monkeypatch, lost, asker, liai
     got = {name: ["missing" if "missing_answer_request_id" in (m.meta or {}) else "warning"
                   for m in store.messages_for(name)] for name in ("lead", "peer", "third")}
     expected = {name: ["warning"] if name == delivered else [] for name in got}
-    if delivered != asker:
+    if delivered != asker and not (one_shot and lost == "unsent"):
         expected[asker].append("missing")
     assert got == expected
