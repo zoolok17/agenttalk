@@ -73,7 +73,9 @@
         "-q",
         "-rs",
         "--durations=0",
-        "--durations-min=0"
+        "--durations-min=0",
+        "-o",
+        "faulthandler_timeout=900"
       ],
       "posix_parallel_args": [
         "-p",

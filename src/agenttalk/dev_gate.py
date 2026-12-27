@@ -475,7 +475,8 @@ def validate_manifest(data: Any) -> dict[str, Any]:
             # time of every setup, call and teardown, printed into this same
             # bound log before the summary lines (#378, #234's design: no new
             # file, write path or upload).
-            "args": ["-q", "-rs", "--durations=0", "--durations-min=0"],
+            # After 15 minutes in one test, log every thread's stack and let the test continue.
+            "args": ["-q", "-rs", "--durations=0", "--durations-min=0", "-o", "faulthandler_timeout=900"],
             # --max-worker-restart=0 (#582): a test that crashes its worker ends
             # the run at once; without it xdist hands the same test to each
             # replacement worker (nine runs with two workers).
