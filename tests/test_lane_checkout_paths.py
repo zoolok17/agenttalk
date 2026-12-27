@@ -6435,3 +6435,23 @@ def test_a_row_stored_under_the_wrong_name_gets_the_warning_and_no_step(tmp_path
         assert cli.main(["--root", str(store.root), "lane", command[0], "--id", lane_id, *command[1:]]) == 2
         assert "the two must match" in capsys.readouterr().err
     assert lanes.lanes_path(store).read_bytes() == before
+
+
+def test_lane_status_json_names_the_key_of_a_record_stored_under_the_wrong_name(tmp_path, monkeypatch, capsys):
+    store, lane_id, _worktree, _head, _artifact = _committed_unpublished_delivery(tmp_path, monkeypatch)
+    data = lanes.load_lanes(store)
+    data["lanes"][lane_id].update(record_key="planted", identity_problem="planted")  # a hand edit is not a finding
+    lanes.save_lanes(store, data)
+    capsys.readouterr()
+    assert cli.main(["--root", str(store.root), "lane", "status", "--json"]) == 0
+    healthy = json.loads(capsys.readouterr().out)
+    assert healthy and all("record_key" not in row and "identity_problem" not in row for row in healthy)
+
+    data["lanes"][lane_id].update(lane_id="beta")
+    lanes.save_lanes(store, data)
+    assert cli.main(["--root", str(store.root), "lane", "status", "--json"]) == 0
+    rows = [row for row in json.loads(capsys.readouterr().out) if row.get("lane_id") == "beta"]
+    reason = lanes.row_identity_reason(lane_id, data["lanes"][lane_id])
+    assert (
+        rows and reason and all(row["record_key"] == lane_id and row["identity_problem"] == reason for row in rows)
+    ), rows

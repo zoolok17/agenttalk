@@ -7579,6 +7579,8 @@ def _lane_absolute_canonical(store, lane: dict) -> str | None:
 
 
 _LANE_CANNOT_COMPLETE_REPORT = "this version cannot complete this delivery; the evidence is kept; report it"
+# What `lane status` found in THIS run; a stored field of the same name is never printed as one (#778, #793).
+_LANE_FINDING_FIELDS = ("checkout_path_error", "record_key", "identity_problem")
 
 
 def _lane_row_delivery_unlocatable(store, row) -> bool:
@@ -9766,9 +9768,12 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     unfinishable[id(lane)] = (state, f"{state_detail} ({_LANE_CANNOT_COMPLETE_REPORT})")
 
         def shown(row: dict) -> dict:
-            view = {name: value for name, value in row.items() if name != "checkout_path_error"}
+            view = {name: value for name, value in row.items() if name not in _LANE_FINDING_FIELDS}
             if id(row) in found and id(row) not in unfinishable:
                 view["checkout_path_error"] = found[id(row)]
+            key = next((key for key, stored in (data.get("lanes") or {}).items() if stored is row), None)
+            if key is not None and (why := lane_mod.row_identity_reason(key, row)) is not None:  # #793: JSON too
+                view["record_key"], view["identity_problem"] = key, why
             return view
 
         # #834: the text names each lane by its registry key, and marks a record whose inside id is not that key.
