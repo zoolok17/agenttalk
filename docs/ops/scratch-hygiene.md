@@ -423,7 +423,11 @@ In order:
    says not to remove something by hand, do not. The command is idempotent:
    re-running after fixing permissions removes what's left.
 
-The janitor never touches: the main checkout's `.agenttalk/` (the bus), its tracked files, a
+At the top of the main project, `agenttalk janitor` keeps files and folders Git tracks and whole folders containing
+tracked files (even ones just added with `git add`), and if Git cannot list them, it keeps every cleanup candidate
+there and reports it as not checked.
+
+The janitor never touches: the main checkout's `.agenttalk/` (the bus), a
 configured `"foreign"` folder under the temp root (`scratch.foreign` in
 config - reported and kept, never removed), or the target behind a
 symlink/junction candidate. Outside `.worktrees/` (where every directory

@@ -157,6 +157,7 @@ class Candidate:
     mtime: float
     reason: str  # "repo-dir", "repo-file", "worktrees-dir", "tmp", "scratch-stale"
     link: bool = False  # a symlink/junction when found: removed as the link itself
+    git_keep: str = ""  # Keep this project item even if no checkout is using it.
 
 
 @dataclasses.dataclass
@@ -822,6 +823,16 @@ def build_report(cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | No
             in_use[c.path] = reasons[0]
         if why := _leftover_keep_reason(c, cfg):
             in_use.setdefault(c.path, why)
+    if known and (project_items := [c for c in candidates if c.reason in {"repo-dir", "repo-file"}]):
+        try:
+            tracked = {cfg.repo / index_safety._path(p).parts[0] for p in index_safety._records(cfg.repo, option=None)}
+            for c in project_items:
+                if c.path in tracked:
+                    in_use[c.path] = c.git_keep = "Git tracks this path or files inside it. Review your changes in Git."
+        except (OSError, ValueError, subprocess.SubprocessError):
+            for c in project_items:
+                checked[c.path] = ("failed", "Git could not list tracked files. Item not checked. Fix Git and retry.")
+                failed_candidates[c.path] = [c.path]
     return JanitorReport(
         candidates=candidates, registered_worktrees=registered,
         dirty_worktrees=dirty, foreign_kept=foreign, access_errors=access_errors,
@@ -916,7 +927,7 @@ def format_report(report: JanitorReport, cfg: JanitorConfig, *, apply: bool) -> 
 
     def kept(c: Candidate) -> list[str]:  # a failed checkout gets one line, under the first candidate that holds it
         if c.path not in report.failed_candidates:
-            return [f"  KEPT {c.path}: {report.in_use[c.path]}"]
+            return [f"  {'REFUSED (kept)' if c.git_keep else 'KEPT'} {c.path}: {report.in_use[c.path]}"]
         new = [w for w in report.failed_candidates[c.path] if w not in shown]
         shown.update(new)
         return [f"  KEPT {w}: {report.check_failures[w]}" for w in new]
@@ -1301,7 +1312,7 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                     if not c.link:
                         worktrees = [w for w in report.registered_worktrees
                                      if w.exists() and _contains_worktree(c.path, w)]
-                    keep = _leftover_keep_reason(c, cfg)
+                    keep = c.git_keep or _leftover_keep_reason(c, cfg)
                     for w in report.registered_worktrees:
                         if (not c.link and w.exists() and not _same_worktree(w, cfg.repo)
                                 and not _same_worktree(w, c.path) and _contains_worktree(w, c.path)):
@@ -1504,7 +1515,7 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
         # Never "remove it yourself": a folder whose checkout status could not be established may hold a live
         # checkout, and removing it by hand skips the very check that could not be made.
         lines.append(f"FAILED ({len(not_checked)}) - kept, not removed, and not checked: janitor could not establish "
-                     "whether these folders hold a checkout or are in use, so do not remove them by hand. Fix the "
+                     "that these items were safe to delete, so do not remove them by hand. Fix the "
                      "cause named for each (for Git: fix Git for this repository), then run the sweep again:")
         for path, reason in not_checked:
             lines.append(f"  {_scanned_root_relative(path, cfg)}: {reason}")
