@@ -16,7 +16,7 @@ from agenttalk import janitor
 from test_janitor import _git, _init_repo
 
 CONTENT = ("store-top", "store-deep", "env-file", "link-out", "unreadable", "ordinary")
-UNLISTED_KEPT = "Git does not list this folder; protected worktree content: "
+UNLISTED_KEPT = "protected worktree content: "
 # What the report says about the folder, for each cell that keeps it: (Git lists it, content).
 SAYS = {
     (True, "store-top"): "protected worktree content: .agenttalk",
@@ -131,11 +131,65 @@ def test_a_part_that_can_no_longer_be_read_keeps_the_folder(cfg, tmp_path, monke
     assert (folder / "notes.txt").is_file() and "could not check worktree contents" in text, text
 
 
+@pytest.mark.parametrize(
+    "settings,store",
+    [
+        ({"root": ".worktrees"}, "left/task/.agenttalk/records"),
+        ({"repo_dir_families": [".work*"]}, "left/task/.agenttalk/records"),
+        ({}, ".AgentTalk/records"),
+        ({"root": ".worktrees/left"}, "left/.agenttalk/a/records"),
+    ],
+    ids=["scratch-root-is-worktrees", "a-family-names-worktrees", "the-store-is-the-leftover", "a-rule-inside-a-store"],
+)
+def test_no_rule_takes_a_store_below_worktrees(cfg, settings, store):
+    files = [cfg.repo / ".worktrees" / store, cfg.repo / ".worktrees" / Path(store).parts[0] / "other.txt"]
+    for file in files:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text("irreplaceable", encoding="utf-8")
+    if "root" in settings:
+        cfg.scratch_root, cfg.keep_days = cfg.repo / settings["root"], 0
+    cfg.repo_dir_families = settings.get("repo_dir_families", cfg.repo_dir_families)
+    text = janitor.apply(cfg, janitor.build_report(cfg))
+    assert files[0].read_text(encoding="utf-8") == "irreplaceable", text
+    if store.startswith("left/task"):  # the task folder that holds the store is kept whole
+        assert files[0].parent.parent.is_dir(), text
+
+
+@pytest.mark.parametrize("apply", [False, True], ids=["preview", "apply"])
+def test_a_scratch_root_elsewhere_sweeps_as_before(cfg, tmp_path, apply):
+    cfg.scratch_root, cfg.keep_days = tmp_path / "scratch", 0
+    task = cfg.scratch_root / "agent" / "task"  # a throwaway project of a test, with a store of its own
+    (task / ".agenttalk").mkdir(parents=True)
+    report = janitor.build_report(cfg)
+    text = janitor.apply(cfg, report) if apply else janitor.format_report(report, cfg, apply=False)
+    assert task.exists() == (not apply) and "protected" not in text, text
+
+
+def test_a_folder_that_is_gone_after_the_list_is_absent_not_kept(cfg, tmp_path):
+    folder = _folder(cfg, listed=False)
+    report = janitor.build_report(cfg)
+    folder.rename(tmp_path / "moved-away")
+    text = janitor.apply(cfg, report)
+    assert "absent: 1" in text and "REFUSED" not in text, text
+
+
+def test_a_failed_look_at_a_folder_is_not_taken_as_gone(cfg, monkeypatch):
+    folder = _folder(cfg, listed=False)
+    candidate = janitor.Candidate(path=folder, mtime=0, reason="worktrees-dir")
+
+    def cannot_tell(path):
+        raise PermissionError(13, "access is denied")
+
+    monkeypatch.setattr(janitor, "_exists", cannot_tell)
+    monkeypatch.setattr(janitor, "_safe_iterdir", lambda path: ([], (path, "access is denied")))
+    assert "could not check" in janitor._leftover_keep_reason(candidate, cfg)
+
+
 def test_a_scratch_folder_with_a_store_is_still_swept(cfg):
     task = cfg.tmp_root / "pytest-of-someone"  # a throwaway project of a test run
     (task / ".agenttalk").mkdir(parents=True)
     candidate = janitor.Candidate(path=task, mtime=0, reason="tmp")
-    assert janitor._leftover_keep_reason(candidate, []) is None
+    assert janitor._leftover_keep_reason(candidate, cfg) is None
 
 
 def test_a_delete_that_fails_part_way_does_not_send_a_person_to_a_store(cfg, monkeypatch):
