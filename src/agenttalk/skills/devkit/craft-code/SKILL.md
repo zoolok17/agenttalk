@@ -37,6 +37,9 @@ Work the checklist top to bottom; don't skip the AFTER gate.
 - [ ] Read the target file **plus 1–2 neighbors**. Note the naming style,
       error-handling pattern, formatter/linter config, and test layout. Match them —
       inconsistency is the top agent failure mode.
+- [ ] **Design it twice**: for non-trivial work, compare a second, simpler way before any code.
+      If it matters to whoever ordered the work, tell them what it saves and gives up. Your own
+      choices need no answer. Silence never permits changing what was explicitly asked for.
 - [ ] If the project has a profile ([profile reference](../_shared/references/project-profile.md)) and your change adds production behaviour (a new function, class, module or cross-area import), read its placement and dependency rows first and write one handoff line: `placement: <row id>` or `profile silent: <what is missing>`. Edits inside existing functions, documentation-only and test-only changes skip this. The code's existing conventions win over the profile's reader note.
 - [ ] If your change adds or alters an entry point or a way to reach data (a route or command, a query or branch in a dispatcher, a changed lookup, a new returned field, a changed filter), with or without a profile, write one handoff line: `access: <allowed caller, resource, operation>; <where the check lives>; <allowed case tested>; <refused case tested>` or `access: not applicable: <true reason>`. With no answer you have an unknown policy: stop work on that exposure only and ask the lead or the person; never waive it. Existing access checks stay ([rules](../_shared/references/project-profile.md)).
 - [ ] Search for code that already does part of the job and **reuse/extend it**
@@ -79,8 +82,7 @@ Work the checklist top to bottom; don't skip the AFTER gate.
       where you can.
 - [ ] Keep functions to one clear job; treat high cyclomatic complexity as a smell.
       If a function balloons, extract a **genuinely deeper** helper, not shallow shards.
-- [ ] **Design it twice**: for any non-trivial implementation, sketch one alternative
-      and pick deliberately. Build in small increments and sanity-check each.
+- [ ] Build in small increments and sanity-check each.
 
 - [ ] **Misleading success** (only for a check, gate, test, validation or workflow step
       that you add or change): look for one plausible way someone could follow the visible

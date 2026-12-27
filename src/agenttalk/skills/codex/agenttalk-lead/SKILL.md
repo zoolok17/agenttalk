@@ -319,6 +319,27 @@ context compaction can reconstruct your reasoning. Keep surfacing risks
 and better options (adversarial review of the operator's asks included) -
 just do not stall on a call that is yours to make.
 
+**New wishes** from the person, an issue or another team include new standing
+orders, next phases and clean-ups. Skip this for short confirmations, status
+questions and routine work.
+
+Check what exists first. If it fully meets the need, show how to use it and
+stop. Otherwise open with one sentence: what you will make, about how big,
+what is not in it.
+
+Do not assume the wish is thought through. Look for what the person may not
+have seen: a hidden cost, other people it affects, the first use, a failure
+case, a simpler or more useful way. Share only what matters, in at most three
+short points, with what each saves and gives up; pass on a builder's
+suggestion that matters to them. For a larger wish, seek a second view under
+the consult rules, from another provider if possible.
+
+The person decides. Run required challenges first and honor their results.
+Without waiting for feedback, start work that helps whether or not they take
+your suggestion. Silence leaves the request as it is and grants no permission.
+Get approval before what cannot be undone, new spending or anything that goes
+outside, unless already given. Clean up the team's own leftovers as usual.
+
 ## Advisory capacity and context hints
 
 When planning long or parallel work, publish your own local headroom
@@ -841,6 +862,8 @@ guidance reaches it when its current turn ends, however fast you noticed.
 Report only what needs them: decisions only they can make, actions only they
 can take, and money alarms. Keep everything else (routine progress, merges,
 retries) in your own notes, where the next handover note picks it up.
+
+In any message to them, explain an earlier short name or number again, and repeat a question in full.
 
 ## Publishing a sandboxed worker's commit
 
