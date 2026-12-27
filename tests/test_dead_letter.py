@@ -297,21 +297,28 @@ def test_728_reset_timeout_changes_nothing(tmp_path, monkeypatch, capsys):
         assert _728_finish(holder) == ("ok", "")
 
 
-@pytest.mark.parametrize("failure", ["archive", "config"])
+@pytest.mark.parametrize("failure", ["archive", "index", "config"])
 def test_728_reset_failure_releases_locks(tmp_path, monkeypatch, failure):
     from agenttalk import close, store as module
 
     s = _requeue_store(tmp_path, monkeypatch, False)
-    real_rename = module.os.rename
+    real_rename, real_write = module.os.rename, module._atomic_write_text
 
-    def fail(*a, **kw):
-        if failure == "archive" and not Path(a[0]).name.startswith("messages.reset-"):
+    def fail_rename(*a, **kw):
+        if not Path(a[0]).name.startswith("messages.reset-"):
             return real_rename(*a, **kw)
         raise OSError("injected reset failure")
 
+    def fail_write(path, *a, **kw):  # #1215: the list of archived requests is written first, then the settings
+        if Path(path).name != ("reset-index.json" if failure == "index" else "config.json"):
+            return real_write(path, *a, **kw)
+        raise OSError("injected reset failure")
+
     with monkeypatch.context() as patch:
-        patch.setattr(module.os if failure == "archive" else module,
-                      "rename" if failure == "archive" else "_atomic_write_text", fail)
+        if failure == "archive":
+            patch.setattr(module.os, "rename", fail_rename)
+        else:
+            patch.setattr(module, "_atomic_write_text", fail_write)
         if failure == "archive":  # the new session is saved by then: the next reset archives the rest (#1312, #1215)
             s.reset()
             assert list(s.dir.glob("messages.reset-drop.*"))

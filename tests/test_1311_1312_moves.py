@@ -81,7 +81,7 @@ def _checks(root: Path, name: str) -> list:
 
 def _content(store: Store) -> dict[str, bytes]:
     paths = [*store.messages_dir.glob("*"), *store.state_dir.glob("*.cursor"), *(store.dir / "checkpoints").glob("*"),
-             *store.sessions_dir.glob("*"), store.config_path]
+             *store.sessions_dir.glob("*"), store.config_path, store.dir / "reset-index.json"]  # #1215: the list too
     return {p.relative_to(store.dir).as_posix(): p.read_bytes() for p in paths if p.is_file()}
 
 

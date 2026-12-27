@@ -500,3 +500,85 @@ def test_way_2_a_plain_reset_keeps_the_refusals_too(tmp_path):
     store.reset()
     _healthy(store)
     assert _outcome(store, _task(RID)) != "accepted" and _outcome(store, _task("r-new")) == "accepted"
+
+
+# Round 11, the maintainers' P1 and P2: a reset that is refused before anything is kept leaves the list of archived
+# requests exactly as it was, so nothing it names is missing later.
+INDEX = "reset-index.json"
+
+
+def _refused_reset(store: Store, monkeypatch, *, undo_refused: bool = False) -> store_mod.ResetRefused:
+    """The system refuses to move state/ (a file in it held open on Windows): messages/ was moved already and is put
+    back, unless ``undo_refused``."""
+    real = store_mod.os.rename
+
+    def rename(source, target, *args, **kwargs):
+        refused = Path(source).name == "state" or (undo_refused and Path(target).name == "messages")
+        if refused:
+            raise PermissionError(13, "refused [by the test]", str(source))
+        return real(source, target, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_mod.os, "rename", rename)
+        with pytest.raises(store_mod.ResetRefused) as refused:
+            store.reset()
+    return refused.value
+
+
+def _without_session_number(store: Store) -> None:
+    cfg = store.load_config()
+    cfg.pop("session_id")
+    store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
+
+
+THEN = {
+    "init-force-gives-a-new-session-number": lambda s: _cli(s, "init", "--agents", "lead,alpha,beta", "--force"),
+    "no-session-number-in-the-settings": _without_session_number,
+}
+
+
+@pytest.mark.parametrize("then", THEN)
+def test_p1_a_refused_reset_leaves_the_list_of_archived_requests_as_it_was(tmp_path, monkeypatch, then):
+    """The maintainers' path: a task is open, the reset is refused and puts everything back, the session gets a new
+    number (or has none), and the answer to the task must still go through."""
+    store = _team(tmp_path / "s")
+    store.send(sender="lead", recipient="beta", kind="task", body="work", meta={"request_id": "t-1"})
+    assert not _refused_reset(store, monkeypatch).left
+    THEN[then](store)
+    _healthy(store)
+    argv = ["reply", "--from", "beta", "--to-request", "t-1", "--kind", "task-response", "-m", "done"]
+    rc, err = _cli(store, *argv, "--meta", "status=done", "--meta", "verdict=done")
+    assert rc == 0, err
+    assert not (store.dir / INDEX).exists()  # as before the reset: there was no list
+
+
+def test_p1_an_older_list_is_put_back_byte_for_byte(tmp_path, monkeypatch):
+    store = _team(tmp_path / "s")
+    _withdrawn(store)
+    store.reset(archive=True)
+    _healthy(store)
+    before = (store.dir / INDEX).read_bytes()
+    store.send(sender="lead", recipient="beta", kind="task", body="work", meta={"request_id": "t-1"})
+    _refused_reset(store, monkeypatch)
+    assert (store.dir / INDEX).read_bytes() == before
+
+
+def test_p1_when_a_folder_cannot_be_put_back_the_entry_stays(tmp_path, monkeypatch):
+    """messages/ still lies aside, so the next start of an agent archives it: the list must keep naming its files."""
+    store = _team(tmp_path / "s")
+    store.send(sender="lead", recipient="beta", kind="task", body="work", meta={"request_id": "t-1"})
+    session = store.load_config()["session_id"]
+    assert _refused_reset(store, monkeypatch, undo_refused=True).left
+    assert "t-1" in _index(store)[session]
+
+
+def test_p2_a_file_named_archived_stops_the_reset_before_anything_changes(tmp_path):
+    store = _team(tmp_path / "s")
+    store.send(sender="lead", recipient="beta", kind="task", body="work", meta={"request_id": "t-1"})
+    (store.dir / "archived").write_text("not a folder", encoding="utf-8")
+    session, files = store.load_config()["session_id"], sorted(p.name for p in store.messages_dir.iterdir())
+    with pytest.raises(OSError):
+        store.reset()
+    assert store.load_config()["session_id"] == session
+    assert sorted(p.name for p in store.messages_dir.iterdir()) == files
+    assert not list(store.dir.glob("*.reset-*")) and not (store.dir / INDEX).exists()
