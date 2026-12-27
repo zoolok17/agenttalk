@@ -15704,7 +15704,14 @@ def _reset_open_work(store: Store) -> tuple[list[str], list[str], list | None]:
         lines += [f"{pc.meta_text(agent)} has {len(drafts)} unsent reply draft(s)"] if drafts else []
         if checkpoint_mod.checkpoint_path(store, agent).exists():
             lines.append(f"{pc.meta_text(agent)} has a saved conversation state")
+    with contextlib.suppress(lane_mod.LaneError):  # a damaged lanes.json is refused later, under the lane lock
+        lines += _reset_lanes(lane_mod.load_lanes(store))
     return sorted(set(lines), key=lines.index), sorted(set(ids) | {f[0].name for f in failures}), msgs
+
+
+def _reset_lanes(lane_data: dict) -> list[str]:
+    """#1215: active lanes are open work too; a reset ends them."""
+    return [f"lane {pc.meta_text(key)} is active" for key, _ln in lane_mod.active_lane_items(lane_data)]
 
 
 def cmd_reset(args: argparse.Namespace) -> int:
@@ -15723,8 +15730,8 @@ def cmd_reset(args: argparse.Namespace) -> int:
             + f"{' --archive' if args.archive else ''} --seen-list {mark}\n"
             + ("" if ready else f"  (<root> is {pc.shown(root, pc.PATH_SHOWN_MAX_CHARACTERS)})\n"))
         return 2
-    # Incomplete delivery is a journal, so reset blocks it; ordinary ACTIVE
-    # coordination remains resettable with an operator-visible warning. The
+    # Incomplete delivery is a journal, so reset blocks it; an ACTIVE lane is
+    # in the list of open work above (#1215). The
     # dedicated lock serializes this check+teardown with the first pending save
     # without putting filesystem teardown under the global config lock.
     with store._exclusive_lock(_lane_reset_lock_path(store), what="lane delivery/reset lock"):
@@ -15745,19 +15752,13 @@ def cmd_reset(args: argparse.Namespace) -> int:
                 "for each lane first.\n"
             )
             return 2
-        active = lane_mod.active_lane_items(lane_data)
-        if active:
-            sys.stderr.write(
-                f"warning: reset will clear {len(active)} ACTIVE lane(s) "
-                f"({', '.join(key for key, _ln in active)}); lane "
-                "coordination state does not survive reset (delivery artifacts under "
-                ".agenttalk/lane-deliveries/ are NOT touched).\n")
+        new_lane = not set(_reset_lanes(lane_data)) <= set(open_work)  # #1215: active since the list was read
         try:
-            cfg, archive_path = store.reset(archive=args.archive, seen=seen, msgs=msgs)
+            cfg, archive_path = ({}, None) if new_lane else store.reset(archive=args.archive, seen=seen, msgs=msgs)
         except store_mod.ResetRefused as exc:
             sys.stderr.write(f"agenttalk reset: {exc.explain()}\n")
             return 2
-    if not cfg:  # #1215: a file is new since the list was read, and nothing was moved: read the list again
+    if not cfg:  # #1215: a file or an active lane is new since the list was read, nothing was moved: read it again
         return cmd_reset(args)
     left = ", ".join(pc.line(str(p)) for p in store.reset_leftovers())
     if left:

@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from agenttalk import checkpoint, cli, reply_transport
+from agenttalk import lanes as lane_mod
 from agenttalk.store import Store
 
 GO_ON = re.compile(r"agenttalk --root \S+ reset(?P<archive> --archive)? --seen-list (?P<mark>[0-9a-f]{8})")
@@ -207,3 +208,71 @@ def test_help_names_what_moves_and_what_stays_and_warns(capsys):
         "--seen-list",
     ):
         assert words in text, (words, text)
+
+
+def _activate(store: Store, key: str) -> None:
+    data = lane_mod.load_lanes(store)
+    data["lanes"][key] = {"lane_id": key, "status": lane_mod.STATUS_ACTIVE}  # a hand-built ACTIVE row
+    lane_mod.save_lanes(store, data)
+
+
+@pytest.mark.parametrize("archive", [["--archive"], []], ids=["archive", "plain"])
+def test_an_active_lane_is_open_work_named_in_the_stop_and_covered_by_the_mark(tmp_path, capsys, archive):
+    """The maintainers' rehearsal, point 1: six active lanes were warned about, then gone. Now they stop it."""
+    store = _team(tmp_path)
+    _activate(store, "l1")
+    rc, out, err = _run(capsys, store, "reset", *archive)
+    assert rc == 2, (out, err)
+    assert "  - lane l1 is active\n" in err and "nothing was moved" in err, err
+    assert [key for key, _ in lane_mod.active_lane_items(lane_mod.load_lanes(store))] == ["l1"]
+    argv, mark = _go_on(err)
+    _activate(store, "l2")  # the list has changed since: the old mark no longer fits
+    rc, out, err = _run(capsys, store, *argv)
+    assert rc == 2 and "the list has changed since" in err and "lane l2 is active" in err, (out, err)
+    argv, _ = _go_on(err)
+    rc, out, err = _run(capsys, store, *argv)
+    assert rc == 0, (out, err)
+    assert "warning" not in err, err  # the old warning is gone: the list says it
+    assert lane_mod.active_lane_items(lane_mod.load_lanes(store)) == []
+
+
+def test_a_lane_that_becomes_active_after_the_list_was_read_stops_the_reset(tmp_path, capsys, monkeypatch):
+    store = _team(tmp_path)
+    store.send(sender="lead", recipient="alpha", kind="note", body="fyi", meta={"request_id": "r-done"})
+    _read_all(store)
+    read, calls = cli._reset_open_work, []
+
+    def then_a_lane_starts(s):
+        found = read(s)
+        if not calls:
+            _activate(store, "late")  # after the list was read, before the lane lock
+        calls.append(found[0])
+        return found
+
+    monkeypatch.setattr(cli, "_reset_open_work", then_a_lane_starts)
+    session = store.load_config()["session_id"]
+    rc, out, err = _run(capsys, store, "reset", "--archive")
+    assert rc == 2, (out, err)
+    assert calls == [[], ["lane late is active"]], calls  # read again, and the new list names the lane
+    assert "lane late is active" in err, err
+    assert store.load_config()["session_id"] == session and not (store.dir / "archived").exists()
+
+
+def test_a_set_aside_task_with_a_later_done_answer_is_not_listed(tmp_path, capsys):
+    """Point 2: finished work must not look open. A set-aside task is in the dead-letter sink, which a reset keeps, so
+    the list never shows it, answered or not."""
+    store = _team(tmp_path)
+    for rid in ("r-done", "r-open"):
+        task = store.send(sender="lead", recipient="alpha", kind="task", body="do", meta={"request_id": rid})
+        store.dead_letter("alpha", {"id": task.id}, reason="poison", failure_class="poison", at="2026-12-27T00:00:00Z")
+    store.send(
+        sender="alpha",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": "r-done", "status": "done", "verdict": "done"},
+    )
+    _read_all(store)
+    assert len(store.list_dead_letters()) == 2
+    lines, ids, _ = cli._reset_open_work(store)
+    assert lines == [] and ids == [], (lines, ids)

@@ -280,7 +280,8 @@ def test_e2e_worktree_isolation_negative_paths(tmp_path: Path, capsys) -> None:
     squash_lane = lanes.load_lanes(s)["lanes"]["squashlike"]
     squash_wt = Path(squash_lane["worktree_path"])
     _commit(squash_wt, "src/core/a.py", "base\nsquash-like branch only\n")
-    assert _run(["reset"], root) == 0
+    lines, ids, _ = cli._reset_open_work(s)  # #1215: the active lane is in the list; go on with its mark
+    assert _run(["reset", "--seen-list", hashlib.sha256("\n".join(lines + ids).encode()).hexdigest()[:8]], root) == 0
     capsys.readouterr()
     assert _run(["lane", "gc", "--delete", "--json", "--target", br], root) == 0
     payload = _json_out(capsys)
