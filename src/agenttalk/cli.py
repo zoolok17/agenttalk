@@ -19349,7 +19349,7 @@ def cmd_reply_refusal(args: argparse.Namespace) -> int:
         print(f"---- resolved: {resolved} ----")
         print(f"reason: {pc.line(record.get('reason'))}")
         print(f"draft path: {pc.line(record.get('draft_path'))}")
-        print("---- re-publish recipe (run as the affected seat) ----")
+        print("---- an answer may already be there: look first. Re-publish recipe (run as the affected seat) ----")
         print(pc.cmd("agenttalk reply --from {a} --to-id {m} --file {f}", a=args.agent,
                      m=record.get("original_message_id"), f=record.get("draft_path"),
                      lookup="the whole path is on the draft path: line above",
