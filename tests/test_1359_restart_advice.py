@@ -1,12 +1,14 @@
 """#1359: a notice about a blocked agent names the restart command only where its reader may use it."""
 
 import json
+import time
 
 import pytest
 
 from agenttalk import cli
 from agenttalk import supervisor as sup
 from agenttalk.store import Store
+from agenttalk.wrapper import loop
 
 NOTICES = ["parked", "launch"]
 COMMAND = "agenttalk request-restart --for {agent} --from {reader}"
@@ -59,7 +61,7 @@ def _planned_agents(store, reader):
 def test_where_the_command_works_it_is_printed_and_queues_the_restart(tmp_path, monkeypatch, kind, liaison):
     store = _team(tmp_path, monkeypatch, liaison=liaison)
     reader, body = _notice(store, kind, "beta")
-    repaired = "child bus invocation/config" if kind == "parked" else "launch config"
+    repaired = "cause of the block" if kind == "parked" else "launch config"
     assert reader == (liaison or "lead")
     assert body.endswith(f"After repairing the {repaired}, run: " + COMMAND.format(agent="beta", reader=reader)), body
     assert _restart(store, "beta", reader) == 0
@@ -114,10 +116,19 @@ def test_a_protected_agent_is_the_liaisons_decision_in_words(tmp_path, monkeypat
     store = _team(tmp_path, monkeypatch, liaison="desk", managed="lead")
     reader, body = _notice(store, kind, "lead")
     assert reader == "desk" and "--from desk" not in body and "--for lead" not in body, body
-    for word in ("your decision", "--from", "--force-protected", "request waits while lead has a fresh heartbeat",
-                 "last report gets old", "automatically stop the program, even if it is still running",
-                 "start lead again", "allow an immediate stop, also add --acknowledge-live-protected-kill"):
+    words = {
+        # a parked copy keeps reporting, so its report never gets old while it runs
+        "parked": ("keeps reporting (a heartbeat) while it runs", "with --force-protected alone the request waits and "
+                   "nothing happens by itself", "stop that copy, so the waiting request can act once its last report "
+                   "gets old", "or add --acknowledge-live-protected-kill to let the supervisor stop it and start lead "
+                   "again now"),
+        "launch": ("request waits while lead has a fresh heartbeat", "last report gets old",
+                   "automatically stop the program, even if it is still running", "start lead again",
+                   "allow an immediate stop, also add --acknowledge-live-protected-kill"),
+    }[kind]
+    for word in ("your decision", "--from", "--force-protected", *words):
         assert word in body, body
+    assert ("request waits while lead has" in body) is (kind == "launch")
     assert "agenttalk request-restart --help" in body
     with pytest.raises(SystemExit) as helped:
         cli.main(["request-restart", "--help"])
@@ -149,3 +160,34 @@ def test_the_notice_is_still_sent_when_the_check_fails(tmp_path, monkeypatch, ki
     monkeypatch.setattr(target, name, fail)
     _reader, body = _notice(store, kind, "beta")
     assert "--from" not in body and "Ask the person to repair" in body, body
+
+
+def test_a_parked_protected_copy_is_refused_while_it_runs_and_waits_once_stopped(tmp_path, monkeypatch):
+    """The advice for a parked copy, against the planner. The wrapper's own loop parks and keeps its report fresh."""
+    store = _team(tmp_path, monkeypatch, liaison="desk", managed="lead")
+    store.send(sender="desk", recipient="lead", kind="task", body="work")
+    notify = cli._dead_letter_notifier(store, "lead")
+    blocked = loop.DriveOutcome(ok=False, failure_class=loop.CLASS_CONFIG_BLOCKED, summary="python not found")
+
+    def planned(later: float = 0) -> str:
+        now = time.time() + later
+        config = sup.load_supervisor_config(store.dir / "supervisor.json")
+        report = sup.build_report(store, now_epoch=now, supervisor_config=config)
+        return sup.plan_actions(report, {}, config, now_epoch=now, snapshot=[])["agents"]["lead"]["state"]
+
+    beats, plans = [], []
+
+    def while_parked(_seconds):
+        beats.append(store.read_heartbeat("lead"))
+        if len(beats) == 2:
+            assert cli.main(["--root", str(store.root), "request-restart", "--for", "lead", "--from", "desk",
+                             "--force-protected"]) == 0
+        if len(beats) > 1:
+            plans.append(planned())
+
+    loop.run_loop(store, "lead", lambda _record: blocked, sleep=while_parked, clock=lambda: 0.0, max_polls=4,
+                  k_poison=0, k_escalate=0, on_escalate=lambda info: notify(info, disposed=False))
+    [notice] = [m for m in store.messages_for("desk") if m.sender == "lead"]
+    assert "nothing happens by itself" in notice.body
+    assert beats[-1] > beats[0] and plans and set(plans) == {"LIVE_PROTECTED_REFUSED"}
+    assert planned(later=3600) == "MANUAL_RESTART"    # the copy was stopped: no report since

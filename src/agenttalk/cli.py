@@ -16746,7 +16746,7 @@ def _restart_advice(store, agent: str, target: str, *, parked: bool) -> str:
     """#1359: show the command only if the reader may ask and the supervisor manages restarts for this agent."""
     from agenttalk import supervisor as sup
 
-    what = "child bus invocation/config" if parked else "launch config"
+    what = "cause of the block" if parked else "launch config"
     stop, naming = "stop the parked copy (stop a running supervisor first, or it can start the copy again), ", ""
     again = f"start {agent} again by hand, the way it was started (for example the same agenttalk wrap command)"
     with contextlib.suppress(Exception):    # unsure who may act: words, and the notice still goes
@@ -16761,12 +16761,17 @@ def _restart_advice(store, agent: str, target: str, *, parked: bool) -> str:
             if agent not in store.protected_agents():
                 return (f"After repairing the {what}, run: "
                         + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=agent, f=target))
+            waits = ("The blocked copy keeps reporting (a heartbeat) while it runs, so with --force-protected alone "
+                     "the request waits and nothing happens by itself. Either stop that copy, so the waiting request "
+                     "can act once its last report gets old, or add --acknowledge-live-protected-kill to let the "
+                     f"supervisor stop it and start {agent} again now.") if parked else (
+                     f"The request waits while {agent} has a fresh heartbeat (a recent report). Once {agent}'s last "
+                     "report gets old, the supervisor may automatically stop the program, even if it is still "
+                     f"running, and start {agent} again. To allow an immediate stop, also add "
+                     "--acknowledge-live-protected-kill.")
             return (f"{agent} is protected, so restarting it is your decision. After repairing the {what}, see "
                     "agenttalk request-restart --help. To ask for a restart, name yourself with --from and add "
-                    f"--force-protected. The request waits while {agent} has a fresh heartbeat (a recent report). "
-                    f"Once {agent}'s last report gets old, the supervisor may automatically stop the program, "
-                    f"even if it is still running, and start {agent} again. To allow an immediate stop, also add "
-                    "--acknowledge-live-protected-kill.")
+                    f"--force-protected. {waits}")
         if not store.operator_facing():
             naming = " Or the person names an operator-facing agent with the roster command, and that agent asks."
     return (f"You may not be able to request this restart. Ask the person to repair the {what}, "
