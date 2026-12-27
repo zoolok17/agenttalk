@@ -459,7 +459,7 @@ def test_publication_that_landed_before_its_release_timed_out_is_not_duplicated(
     turns = _run(s, _inactive_gate(s), driver, health)
 
     assert turns == 1 and driver.calls == 1
-    assert len(nonces) == 2 and nonces[0] == nonces[1]  # a STABLE operation identity
+    assert len(nonces) == 1  # the second look found the stored answer before another send
     assert len(_replies(s)) == 1
     assert s.cursor("beta") == m.id
     assert health.contended_phases() == [loop.LOCK_CONTENTION_PHASE_PUBLICATION]
@@ -741,17 +741,17 @@ def test_unexpected_publish_error_keeps_the_never_raise_contract(
     assert _replies(s) == []
 
 
-def test_publication_failure_that_is_not_contention_is_refused_once(
+def test_publication_validation_failure_is_refused_once(
     tmp_path, monkeypatch,
 ) -> None:
-    # Unchanged #162 contract: a non-contention publish failure is refused LOUDLY
+    # Unchanged #162 contract: a validation failure is refused LOUDLY
     # (preserved draft + lead notice), never retried.
     s, m = _bus(tmp_path)
     calls = {"n": 0}
 
     def denied(**kwargs):
         calls["n"] += 1
-        raise PermissionError(13, "access denied")
+        raise ValueError("invalid answer")
 
     monkeypatch.setattr(s, "send_operation", denied)
     health = Health()

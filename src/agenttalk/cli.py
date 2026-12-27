@@ -2491,7 +2491,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"dead-letter: {payload['dead_lettered_count']} poison message(s) "
               "(see `agenttalk dead-letter list`; recoverable via requeue)")
     if payload.get("reply_refused_count"):
-        print(f"reply-refused: {payload['reply_refused_count']} refused reply draft(s) "
+        print(f"reply-refused: {payload['reply_refused_count']} unsent answer(s) "
               "(see `agenttalk reply-refusal list`; draft bytes preserved, resolvable)")
     for a in payload["agents"]:
         cursor = a["cursor"] or "(none)"
@@ -17609,6 +17609,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         )
 
     one_shot_busy: list[str] = []
+    one_shot_unsent: list[str] = []
 
     def _one_shot_contention(exc):
         one_shot_busy[:] = [f"{exc.what or 'store lock'}: {exc}"] if exc is not None else []
@@ -17681,6 +17682,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             on_health_parked=health_writer.parked,  # #58: config-blocked park is visible, not a frozen 'idle'
             on_health_contention=health_writer.lock_contention,  # #154
             on_one_shot_contention=_one_shot_contention if one_shot_request_id else None,
+            on_one_shot_unsent=one_shot_unsent.append,
             on_contention_persisting=_on_contention_persisting,  # #154
             on_runtime_idle=runtime_writer.idle,
             on_idle_poll=_apply_fresh_when_idle,
@@ -17717,6 +17719,8 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         if journal is not None:
             journal.close()  # bounded by one deadline; never raises
     if one_shot_request_id and turns < 1:
+        if one_shot_unsent:
+            return _wrapper_exit(1, one_shot_unsent[-1])
         # Distinguish a dead thread from a never-arriving request for the diagnostic
         # (read-only scoped poll; either way it is a nonzero one-shot exit).
         from .wrapper import recv_api as _recv_api

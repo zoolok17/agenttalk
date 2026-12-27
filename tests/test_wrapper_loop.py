@@ -531,7 +531,7 @@ def test_refused_reply_draft_commits_the_turn_but_records_the_refusal(
     m = s.send(sender="alpha", recipient="beta", kind="question", body="q?")
 
     def boom(**kwargs):
-        raise OSError("publication lock timeout")
+        raise ValueError("answer did not pass validation")
 
     monkeypatch.setattr(s, "send_operation", boom)
 
@@ -563,7 +563,7 @@ def test_deliver_reply_draft_returns_the_reason_code_directly(
     m = s.send(sender="alpha", recipient="beta", kind="question", body="q?")
 
     def boom(**kwargs):
-        raise OSError("publication lock timeout")
+        raise ValueError("answer did not pass validation")
 
     monkeypatch.setattr(s, "send_operation", boom)
     record = loop._with_reply_draft(
@@ -584,7 +584,7 @@ def test_refused_reply_draft_notifies_the_lead(tmp_path, monkeypatch) -> None:
                meta={"request_id": "q-162"})
 
     def boom(**kwargs):
-        raise OSError("publication lock timeout")
+        raise ValueError("answer did not pass validation")
 
     monkeypatch.setattr(s, "send_operation", boom)
 
@@ -601,7 +601,7 @@ def test_refused_reply_draft_notifies_the_lead(tmp_path, monkeypatch) -> None:
     assert notice.meta.get("needs_operator") == "true"
     assert notice.meta.get("rr_original_message_id") == m.id
     assert notice.meta.get("rr_correlation_request_id") == "q-162"
-    assert "publication lock timeout" in notice.body
+    assert "answer did not pass validation" in notice.body
     assert m.id in notice.body
 
 
@@ -615,7 +615,7 @@ def test_refused_reply_draft_does_not_notify_itself(tmp_path, monkeypatch) -> No
     s.send(sender="alpha", recipient="beta", kind="question", body="q?")
 
     def boom(**kwargs):
-        raise OSError("publication lock timeout")
+        raise ValueError("answer did not pass validation")
 
     monkeypatch.setattr(s, "send_operation", boom)
 

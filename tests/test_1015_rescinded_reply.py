@@ -307,20 +307,17 @@ def test_loop_preserves_rescinded_draft_across_restart(bus, one_shot):
     options = {"only_request_id": "tk-old"} if one_shot else {"max_turns": 1}
     loop.run_loop(bus, "worker", drive, clock=lambda: 0.0, sleep=lambda _: None, max_polls=5, **options)
     assert paths
-    preserved = paths[0].with_suffix(".refused.md")
+    # The wrapper sees the withdrawal before attempting delivery, so there is no refusal.
+    preserved = paths[0].with_suffix(".earlier.md")
     assert preserved.read_bytes() == b"valuable draft\n"
-    refusal = reply_refusals.list_reply_refusals(bus, "worker")
-    assert len(refusal) == 1 and refusal[0]["original_message_id"] == old.id
-    assert "rescind" in refusal[0]["reason"].lower()
-    notices = [m for m in bus.messages_for("lead") if m.meta.get("reply_refusal") == "true"]
-    assert len(notices) == 1
-    assert not [m for m in bus.messages_for("lead") if m.kind == "task-response"]
+    assert paths[0].stem == old.id and not paths[0].exists()
+    assert not reply_refusals.list_reply_refusals(bus, "worker")
+    assert not bus.messages_for("lead")
     WrapperHealthWriter(bus, "worker", "claude", mode="wrapper-loop").idle()
-    assert bus.read_health("worker", ttl_seconds=999999)["reason_code"] == "reply_refused"
+    assert bus.read_health("worker", ttl_seconds=999999)["reason_code"] == "idle_waiting"
     loop.run_loop(bus, "worker", lambda record: True, clock=lambda: 0.0, sleep=lambda _: None, max_polls=3)
-    notices = [m for m in bus.messages_for("lead") if m.meta.get("reply_refusal") == "true"]
-    assert len(notices) == 1
-    assert not [m for m in bus.messages_for("lead") if m.kind == "task-response"]
+    assert preserved.read_bytes() == b"valuable draft\n"
+    assert not bus.messages_for("lead")
 
 
 def test_dead_letter_requeue_after_rescind_is_refused(bus, capsys):

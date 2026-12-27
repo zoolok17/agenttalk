@@ -354,6 +354,17 @@ def _with_reply_draft(store, agent: str, record: dict) -> dict:
     return decorated
 
 
+def _record_unsent_reply(store, agent, record, saved, reason, kind="message"):
+    from agenttalk import reply_refusals
+
+    meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
+    correlation = {k: meta[k] for k in ("request_id", "broadcast_id") if isinstance(meta.get(k), str)}
+    path = reply_refusals.record_reply_refusal(
+        store, agent=agent, original_message_id=record["id"], original_from=str(record.get("from") or ""),
+        intended_kind=kind, reason=reason, draft_path=str(saved), correlation=correlation, at=_iso_now())
+    return path, correlation
+
+
 def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
                           reason_path: Path) -> None:
     """#162: record + escalate one refused reply draft. Best-effort, never raises
@@ -368,8 +379,6 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
     :func:`agenttalk.cli._dead_letter_notifier`'s own target resolution.
     """
     try:
-        from agenttalk import reply_refusals
-
         inbound_id = record.get("id")
         if not isinstance(inbound_id, str) or not inbound_id:
             return
@@ -381,19 +390,8 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
         except OSError:
             reason = "(refusal reason unavailable - the sidecar itself could not be read)"
         original_from = record.get("from")
-        record_meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
-        correlation = {
-            k: record_meta[k] for k in ("request_id", "broadcast_id")
-            if isinstance(record_meta.get(k), str)
-        }
         refused_draft_path = draft.with_suffix(".refused.md")
-        recorded_path = reply_refusals.record_reply_refusal(
-            store, agent=agent, original_message_id=inbound_id,
-            original_from=str(original_from) if original_from else "",
-            intended_kind="message", reason=reason,
-            draft_path=str(refused_draft_path), correlation=correlation,
-            at=_iso_now(),
-        )
+        recorded_path, correlation = _record_unsent_reply(store, agent, record, refused_draft_path, reason)
         body = (
             f"[reply-refusal] agent {agent} could not publish its reply to message "
             f"{pc.meta_text(inbound_id)} from {original_from} - the draft was written but the "
@@ -496,13 +494,14 @@ _PUBLISH_FAILED = object()
 
 
 def _deliver_reply_draft(store, agent: str, record: dict, *,
+                         clock=time.monotonic, sleep=time.sleep, stamp=lambda: None,
                          retry: Callable[..., object] | None = None) -> str | None:
     """Publish a child-written freeform draft after a CLEAN turn.
 
     #154: with ``retry`` (the continuous loop's in-place contention retry), the
     publication gets ONE operation nonce minted here, reused by every retry, and
     store lock contention is retried through ``retry`` instead of refusing the
-    draft. Without it (one-shot), contention is refused like before. The publish
+    draft. Other file errors and one-shot waits have a five-minute limit. The publish
     step keeps the never-raise contract itself, so the only exception that can
     leave ``retry`` is the retry machinery's own fatal signal (e.g. a lease lost
     while backing off) - that one escapes the boundary below instead of being
@@ -542,7 +541,13 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
                 except OSError:
                     pass
             return
-        if reply_transport.landed_reply_exists(store, agent=agent, record=record):
+
+        def settled():
+            if missing_answer.withdrawn(store, agent, record):
+                reply_transport.keep_earlier_draft(draft)
+                return True
+            if not reply_transport.landed_reply_exists(store, agent=agent, record=record):
+                return False
             if record.get("kind") == "task":
                 # #wrapper-reply-channels increment A: a task-response draft
                 # racing an already-landed CLI reply on the same thread must
@@ -565,32 +570,55 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
                     preserved.unlink(missing_ok=True)
                 except OSError:
                     pass
-            return
-        if retry is None:
-            published = reply_transport.deliver_draft_reply(
-                store, agent=agent, record=record, draft_path=draft,
-            )
-        else:
-            nonce = secrets.token_hex(16)   # ONE operation identity for every attempt
+            return True
 
+        nonce, deadline, attempts = secrets.token_hex(16), clock() + 300, 0
+        while True:
             def publish():
                 try:
+                    if settled():
+                        return True
                     return reply_transport.deliver_draft_reply(
                         store, agent=agent, record=record, draft_path=draft,
                         operation_nonce=nonce,
                     )
-                except LockContention:
+                except OSError as exc:
+                    if not retry or not isinstance(exc, LockContention):
+                        return exc
                     raise                   # the retry's to handle, same nonce
                 except Exception:  # noqa: BLE001 - the never-raise contract, as below
                     return _PUBLISH_FAILED
 
             try:
-                published = retry(LOCK_CONTENTION_PHASE_PUBLICATION, publish)
+                published = retry(LOCK_CONTENTION_PHASE_PUBLICATION, publish) if retry else publish()
+                if isinstance(published, OSError):
+                    attempts += 1
+                    if attempts == 1:
+                        print(f"{pc.line(str(published))}. Retrying for up to five minutes.", file=sys.stderr)
+                    stamp()
+                    sleep(min(_contention_backoff(attempts), max(0, deadline - clock())))
             except Exception as exc:
                 retry_abort = exc
                 raise
             if published is _PUBLISH_FAILED:
                 return None
+            if not isinstance(published, OSError) or ((expired := clock() >= deadline) and settled()):
+                break
+            if expired:
+                saved = reply_transport.keep_earlier_draft(draft) or draft
+                body = pc.line(f"{agent} could not send the finished answer in five minutes. {published}. See {saved}")
+                print(body, file=sys.stderr)
+                try:
+                    kind = reply_transport.draft_reply_kind_for(record.get("kind"))
+                    _record_unsent_reply(store, agent, record, saved, str(published), kind)
+                except Exception as exc:
+                    print(f"Could not record the unsent answer. {pc.line(str(exc))}", file=sys.stderr)
+                try:
+                    if target := store.stopped_agent_notice_recipient(agent):
+                        store.send(sender=agent, recipient=target, kind="note", body=body, _single_wait=True)
+                except Exception as exc:
+                    print(f"Could not notify the lead: {pc.line(str(exc))}", file=sys.stderr)
+                return "reply_unsent"
         if published is None and draft.exists():
             # The child wrote an answer the wrapper refused (oversize, bad
             # encoding, publish failure). The turn still commits, so without
@@ -847,6 +875,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
              on_health_parked: Callable[[dict, str], None] | None = None,
              on_health_contention: Callable[[str], None] | None = None,
              on_one_shot_contention: Callable[[LockContention | None], None] | None = None,
+             on_one_shot_unsent: Callable[[str], None] = lambda reason: None,
              on_contention_persisting: Callable[[dict], None] | None = None,
              on_runtime_idle: Callable[[], None] | None = None,
              on_idle_poll: Callable[[], None] | None = None,
@@ -874,7 +903,8 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
         heartbeat fresh while waiting; exits on the scoped thread going
         closed/superseded; and is bounded by ``max_wall``/``max_polls`` so it exits
         (turns==0 -> the caller maps a nonzero process exit) instead of spinning
-        forever if its request never arrives.
+        forever if its request never arrives. If the turn finished but sending
+        timed out, ``on_one_shot_unsent`` tells the caller why the request stays open.
 
     The ``.waiting`` marker is generation-bound and cleared on exit (try/finally)
     only while it still carries this loop's token, so an older wrapper cannot erase
@@ -985,7 +1015,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
                 max_turns=max_turns, max_polls=max_polls, max_wall=max_wall,
                 stamp=stamp, on_health_idle=on_health_idle,
                 on_runtime_idle=on_runtime_idle,
-                commit_gate=commit_gate, on_contention=on_one_shot_contention)
+                commit_gate=commit_gate, on_contention=on_one_shot_contention, on_reply_unsent=on_one_shot_unsent)
         return _run_continuous(
             store, agent, drive, idle_interval=idle_interval,
             max_idle_interval=max_idle_interval, heartbeat_interval=heartbeat_interval,
@@ -2732,7 +2762,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             # #154: the turn is complete - from here on only publication and
             # finalization are retried (in place), never drive().
             draft_reason_code = _deliver_reply_draft(
-                store, agent, record, retry=_await_lock)
+                store, agent, record, retry=_await_lock, clock=clock, sleep=sleep, stamp=stamp)
             # #wrapper-reply-channels increment C: disk-based on every clean
             # turn, regardless of THIS turn's own kind - a stray from a past
             # turn must surface even while the current turn is unrelated.
@@ -3073,7 +3103,8 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                   stamp: Callable[[], None] | None = None,
                   on_health_idle: Callable[..., None] | None = None,
                   on_runtime_idle: Callable[[], None] | None = None,
-                  commit_gate=None, on_contention: Callable[[LockContention | None], None] | None = None) -> int:
+                  commit_gate=None, on_contention: Callable[[LockContention | None], None] | None = None,
+                  on_reply_unsent: Callable[[str], None] = lambda reason: None) -> int:
     """SCOPED one-shot loop for an ephemeral reviewer (see run_loop). Receives only
     messages on ``rid`` so unrelated traffic neither starves it nor is consumed from
     the global inbox; bounded so it always terminates."""
@@ -3568,7 +3599,10 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         draft_reason_code = None
         stray_draft_warnings: list[str] = []
         if outcome.ok:
-            draft_reason_code = _deliver_reply_draft(store, agent, record)
+            draft_reason_code = _deliver_reply_draft(store, agent, record, clock=clock, sleep=sleep, stamp=_stamp)
+            if draft_reason_code == "reply_unsent":
+                on_reply_unsent(draft_reason_code)
+                return turns
             # #wrapper-reply-channels increment C: same disk-based scan as
             # the continuous loop - one-shot invocations are exactly the
             # shape (a fresh process per turn) most likely to strand a draft

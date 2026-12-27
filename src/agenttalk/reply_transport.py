@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from agenttalk import gates as gate_mod
-from agenttalk.store import LockContention
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from agenttalk.store import Message, Store
@@ -456,7 +455,7 @@ def read_reply_draft(draft_path: Path) -> str | None:
         if draft_path.stat().st_size > MAX_DRAFT_BYTES:
             return None
         body = draft_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError, ValueError):
+    except (FileNotFoundError, UnicodeError, ValueError):
         return None
     if not body.strip():
         return None
@@ -499,8 +498,8 @@ def deliver_draft_reply(
     freeform replies are not obligatory.
 
     #154: a caller that supplies ``operation_nonce`` owns this publication's
-    identity AND its retry. Store lock contention then propagates as
-    ``LockContention`` with the draft left live and unrefused, so the caller
+    identity AND its retry. File errors then propagate with the draft
+    left live and unrefused, so the caller
     can retry with the SAME nonce: ``send_operation`` dedupes on it, which also
     covers a publication that landed before its lock release timed out.
     Without a nonce, a fresh one is minted and contention is refused like any
@@ -575,15 +574,11 @@ def deliver_draft_reply(
             operation_digest=digest,
         )
     except Exception as e:  # noqa: BLE001 - refusal contract: the caller preserves
-        if operation_nonce is not None and isinstance(e, LockContention):
-            raise  # #154: the nonce's owner retries; see the docstring
-        # ValueError (nonce/validator) AND operational failures (publication
-        # lock timeout, I/O): returning None routes ALL of them into the
-        # caller's observable refused-draft preservation instead of a silent
-        # drop. In-process durable retry of publish failures is PR-2 scope
-        # (the captured-operation machinery). #162: the reason is no longer
-        # discarded here - write it beside the draft BEFORE returning, so the
-        # caller's rename-to-.refused.md never races an unwritten sidecar.
+        # The publication order reader wraps file errors in ValueError.
+        error = e.__cause__ if isinstance(e, ValueError) else e
+        if operation_nonce is not None and isinstance(error, OSError):
+            raise error from None
+        # Save the reason before the caller moves a bad draft aside.
         write_refused_reason(draft_path, f"{type(e).__name__}: {e}")
         return None
     try:
