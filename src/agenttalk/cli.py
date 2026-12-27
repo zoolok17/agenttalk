@@ -14896,7 +14896,7 @@ def cmd_janitor(args: argparse.Namespace) -> int:
     store_mod.check_store_fence(root)          # before its config is read
     if (code := _store_repository_refusal("janitor", root)) is not None:  # the store's own repository (#946)
         return code
-    cfg = janitormod.JanitorConfig.load(root)
+    cfg = janitormod.JanitorConfig.load(root, check_roots=True)
     releasing = getattr(args, "release", None) is not None or getattr(args, "release_report", False)
     origin = "origin"
     listing = None

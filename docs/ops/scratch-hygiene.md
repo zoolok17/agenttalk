@@ -347,6 +347,9 @@ In order:
    the scanned root it was found in (`[repo]`, `[tmp]` or `[scratch]`,
    the roots on the report's first line). The janitor only ever uses the
    ordinary delete:
+   - For `scratch.root` and `scratch.tmp_root`, use ordinary paths without `\\?\` or `\\.\` — preview and `--apply`
+     stop before listing anything (exit 2) if a setting uses either prefix, points to a folder containing
+     `.git` or `.agenttalk`, names or leads into `.git`, `.agenttalk` or `.worktrees`, or cannot be checked.
    - **Before scanning,** it checks the repo, scratch and temp roots themselves
      and every parent, starting at the drive or filesystem root. Each existing
      root and parent must be a plain folder with a readable file identity.
@@ -414,8 +417,7 @@ In order:
    reported as `REFUSED (kept)` and are not removal failures. A folder below
    `.worktrees/` that Git does not list is kept the same way when it holds an
    `.agenttalk` or `.env` entry anywhere inside, or a part that cannot be read.
-   The same holds whichever rule or setting names a folder that is `.worktrees/`,
-   lies in it or holds it. The janitor protects what it sees when it looks, so
+   The janitor protects what it sees when it looks, so
    stop programs that write there before you run `--apply` (#1366).
    Look at each `FAILED` path and do what the report says next to it: where it
    says not to remove something by hand, do not. The command is idempotent:

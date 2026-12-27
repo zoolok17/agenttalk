@@ -91,6 +91,26 @@ _NEVER_AUTO_COMMIT_BRANCHES_SENTINELS = {None, "HEAD"}
 IGNORED_CACHE_DIR_PATTERNS = ("__pycache__", ".pytest_cache", ".ruff_cache", "*.egg-info")
 
 
+def _check_root(key: str, value: str) -> None:
+    label = f"scratch.{key} ({store_mod.escape_controls(value)})"
+    if value.replace("/", "\\").startswith(("\\\\?\\", "\\\\.\\")):
+        raise ValueError(f"{label} has a device prefix. Use the ordinary path instead. Nothing was removed.")
+    path = Path(value).absolute()
+    store_mod.check_folder_fence(path)
+    try:
+        present = _exists(path)
+        parts = path.parts + path.resolve(strict=present).parts
+        if any(part.casefold() in {".git", ".agenttalk", ".worktrees"} for part in parts):
+            reason = "the path includes .git, .agenttalk or .worktrees"
+        elif present and any(name.casefold() in {".git", ".agenttalk"} for name in os.listdir(path)):
+            reason = "this is a project folder containing .git or .agenttalk"
+        else:
+            return
+    except (OSError, ValueError, RuntimeError):
+        reason = "could not check the folder"
+    raise ValueError(f"{label} - {reason}. Use a separate folder for temporary work. Nothing was removed.")
+
+
 @dataclasses.dataclass
 class JanitorConfig:
     repo: Path
@@ -105,10 +125,13 @@ class JanitorConfig:
     default_branches: list[str]
 
     @classmethod
-    def load(cls, repo: Path) -> "JanitorConfig":
+    def load(cls, repo: Path, *, check_roots: bool = False) -> "JanitorConfig":
         # Keep links visible to the scan's checks; resolve() would hide them.
         repo = Path(repo).absolute()
         cfg = _read_scratch_config(repo)
+        for key in ("root", "tmp_root"):
+            if check_roots and isinstance(cfg.get(key), str) and cfg[key]:
+                _check_root(key, cfg[key])
         scratch_root = cfg.get("root")
         tmp_root = cfg.get("tmp_root")
         tmp_keep_days = cfg.get("tmp_keep_days")
