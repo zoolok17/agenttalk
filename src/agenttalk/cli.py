@@ -15732,10 +15732,26 @@ def _reset_unchanged(store: Store, names: set[str], ids: list[str]) -> bool:
     except lane_mod.LaneError:
         return False  # read the list again: the lane check before the reset says what is wrong
     return (
-        store._reset_names() == names
+        {n.rpartition(os.sep)[2] for n in store._reset_names()} == {n.rpartition(os.sep)[2] for n in names}
         and set(lanes) <= set(ids)
         and all(_reset_sum(Path(i[65:])) == i for i in ids if not i.startswith("lane "))
     )
+
+
+def _reset_unlisted(store: Store, kept: Path, names: set[str], ids: list[str]) -> list[str]:
+    """#1215: what the reset moved that was not on the list the person confirmed: a file new since the list was read,
+    or a listed file with other content. Each by the place where it lies now, under ``kept``."""
+    sums = {str(Path(i[65:]).relative_to(store.dir)): i[:64] for i in ids if not i.startswith("lane ")}
+    places = [*kept.glob("messages*"), *kept.glob("checkpoints*"), *kept.glob("state*/reply-drafts")]
+    cut, late = len(str(kept)) + 1, []
+    for top, _, files in (step for place in places for step in os.walk(place)):
+        folder, sep, rest = top[cut:].partition(os.sep)
+        before = folder.split(".")[0] + sep + rest  # where it lay before the move, as in ``names``
+        for name in files:
+            was = before + os.sep + name
+            if was not in names or (was in sums and sums[was] != _reset_sum(Path(top, name))[:64]):
+                late.append(os.path.join(top, name))
+    return sorted(late)
 
 
 def _reset_lanes(lane_data: dict) -> tuple[list[str], list[str]]:
@@ -15794,12 +15810,14 @@ def cmd_reset(args: argparse.Namespace) -> int:
         return cmd_reset(args)
     left = ", ".join(pc.line(str(p)) for p in store.reset_leftovers())
     if left:
-        how = f"archived to: {archive_path}" if archive_path is not None else "deleted"
-        print(f"previous session only partly {how}; still left: {left}. Starting an agent finishes this.")
-    elif archive_path is not None:
-        print(f"archived previous session to: {archive_path}")
+        print(
+            f"previous session only partly archived to: {archive_path}; still left: {left}. Starting an agent "
+            "finishes this; nothing was deleted."
+        )
     else:
-        print("previous session deleted (no archive — pass --archive to keep it)")
+        print(f"archived previous session to: {archive_path}; it takes disk space until you remove that folder.")
+    if late := _reset_unlisted(store, archive_path, names, ids):  # #1215: kept, and the person is told
+        print(f"not on the list you confirmed, kept in {archive_path}: {', '.join(map(pc.line, late))}")
     print(f"new session_id: {cfg['session_id']}")
     print(f"roster:         {', '.join(cfg.get('agents', []))}")
     return 0
@@ -23275,9 +23293,10 @@ def build_parser() -> argparse.ArgumentParser:
     # Deliberately NO --host: the alias binds 127.0.0.1, period (NFR-002a).
     pdb.set_defaults(func=cmd_serve, landing="/dashboard")
 
-    reset_about = ("Start a fresh session. Deletes messages, state/ (read positions, closures, unsent reply drafts, "
-                   "waits, owed actions) and checkpoints/ (saved conversation states); --archive moves them and "
-                   "sessions/ to archived/<session_id>/. Keeps roster, settings, signing, lessons, dead letters, lane "
+    reset_about = ("Start a fresh session. Moves messages, state/ (read positions, closures, unsent reply drafts, "
+                   "waits, owed actions) and checkpoints/ (saved conversation states) to archived/<session_id>/ and "
+                   "deletes nothing; that folder takes disk space until you remove it. --archive moves sessions/ "
+                   "there too. Keeps roster, settings, signing, lessons, dead letters, lane "
                    "deliveries. Warning: open requests and unread messages drop out of every list; reset lists them "
                    "first and stops (--seen-list).")
     prst = sub.add_parser(
@@ -23289,9 +23308,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=reset_about,
     )
     prst.add_argument("--archive", action="store_true",
-                      help="Move old messages/state/sessions to "
-                           ".agenttalk/archived/<session_id>/ instead of "
-                           "deleting active state.")
+                      help="Also move sessions/ (exported transcripts) to .agenttalk/archived/<session_id>/; every "
+                           "reset moves the rest there.")
     prst.add_argument("--seen-list", metavar="MARK", help="Go on despite the open work listed with this mark.")
     prst.set_defaults(func=cmd_reset)
 

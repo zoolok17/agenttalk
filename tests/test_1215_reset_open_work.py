@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -498,3 +499,139 @@ def test_p1_a_a_change_just_before_the_lock_is_seen_where_the_reset_commits(
     assert rc == 2 and "the list has changed since" in err, (out, err)
     assert _now(thing) == changed[0] and store.load_config()["session_id"] == session
     assert not (store.dir / "archived").exists()
+
+
+# Round 9, the maintainers' way 2: a reset deletes nothing. Plain or with --archive, it moves the old session into
+# archived/<session id>/, says where, and names in one line what it moved that was not on the list the person confirmed.
+NOT_LISTED = "not on the list you confirmed, kept in "
+
+
+@pytest.mark.parametrize("archive", [["--archive"], []], ids=["archive", "plain"])
+def test_way_2_every_reset_keeps_the_old_session_and_says_where(tmp_path, capsys, archive):
+    store = _team(tmp_path)
+    export = store.sessions_dir / "transcript.md"
+    export.parent.mkdir(parents=True, exist_ok=True)
+    export.write_text("an exported transcript", encoding="utf-8")
+    before = {p: p.read_bytes() for p in (_open_question(store), _with_draft(store), _with_saved_state(store))}
+    session = store.load_config()["session_id"]
+    _, _, err = _run(capsys, store, "reset", *archive)
+    argv, _ = _go_on(err)
+    rc, out, err = _run(capsys, store, *argv)
+    assert rc == 0, (out, err)
+    kept = store.dir / "archived" / session
+    assert {p: (kept / p.relative_to(store.dir)).read_bytes() for p in before} == before
+    exported = kept / "sessions" / "transcript.md" if archive else export  # a plain reset leaves sessions/ alone
+    assert exported.read_text(encoding="utf-8") == "an exported transcript"
+    assert f"archived previous session to: {kept}" in out, out
+    assert "takes disk space until you remove that folder" in " ".join(out.split()), out
+    assert NOT_LISTED not in out, out  # all of it was on the list
+
+
+def _draft_rewritten(store: Store):
+    draft = _with_draft(store)
+    return [draft], lambda: draft.write_text("written after the last check", encoding="utf-8")
+
+
+def _draft_new(store: Store):
+    _with_draft(store)
+    late = reply_transport.reply_draft_path(store, "beta", "20261227-000000-000001-abcd")  # beside the listed one
+    return [late], lambda: late.write_text("a draft begun after the last check", encoding="utf-8")
+
+
+def _saved_state_rewritten(store: Store):
+    saved = _with_saved_state(store)
+    return [saved], lambda: saved.write_text('{"agent": "lead", "summary": "after the last check"}', encoding="utf-8")
+
+
+LAST = {
+    "draft-rewritten": _draft_rewritten,
+    "draft-new": _draft_new,
+    "saved-state-rewritten": _saved_state_rewritten,
+}
+
+
+@pytest.mark.parametrize("archive", [["--archive"], []], ids=["archive", "plain"])
+@pytest.mark.parametrize("what", LAST)
+def test_way_2_a_change_after_the_last_check_is_kept_and_named(tmp_path, capsys, monkeypatch, what, archive):
+    """The reviewer's last window: a file changes after the check under the lock, just before the move. It is not
+    lost: it lies in the archived session, and the reset names it in one line with where it lies now."""
+    store = _team(tmp_path)
+    paths, change = LAST[what](store)
+    _, _, err = _run(capsys, store, "reset", *archive)
+    argv, _ = _go_on(err)
+    set_aside, changed = Store._reset_set_aside, {}
+
+    def changed_just_before_the_move(self, *a, **kw):
+        if not changed:  # once: after the last check, before anything is moved
+            change()
+            changed.update({p: p.read_bytes() for p in paths})
+        return set_aside(self, *a, **kw)
+
+    monkeypatch.setattr(Store, "_reset_set_aside", changed_just_before_the_move)
+    session = store.load_config()["session_id"]
+    rc, out, err = _run(capsys, store, *argv)
+    assert rc == 0, (out, err)
+    kept = store.dir / "archived" / session
+    assert {p: (kept / p.relative_to(store.dir)).read_bytes() for p in changed} == changed  # nothing is gone
+    (line,) = [line for line in out.splitlines() if NOT_LISTED in line]
+    for p in paths:
+        assert str(kept / p.relative_to(store.dir)) in line, line
+
+
+def test_a_checkpoint_save_during_the_reset_waits_and_never_lands_in_between(tmp_path, capsys, monkeypatch):
+    """Round 9, the lock-order question. A seat that saves its state while the reset runs (another thread, as another
+    process would) needs the acceptance lock the reset holds: it waits, gives up after its 2 s and writes nothing. The
+    same save from inside the reset's own thread, as the reviewer's probe did it, is refused by the lock-order check:
+    it would take that lock after the publication lock. That order is the probe's, not the command's."""
+    store = _team(tmp_path)
+    first = checkpoint.save_checkpoint(store, "lead", {"agent": "lead", "summary": "before the list"}).read_bytes()
+    _, _, err = _run(capsys, store, "reset")
+    argv, _ = _go_on(err)
+    set_aside, outcome = Store._reset_set_aside, {}
+
+    def save(where):
+        try:
+            checkpoint.save_checkpoint(store, "lead", {"agent": "lead", "summary": "during the reset"})
+            outcome[where] = "saved"
+        except TimeoutError as exc:
+            outcome[where] = str(exc)
+
+    def during_the_reset(self, *a, **kw):
+        if not outcome:
+            worker = threading.Thread(target=save, args=("another thread",))
+            worker.start()
+            worker.join(30)
+            save("the reset's own thread")
+        return set_aside(self, *a, **kw)
+
+    monkeypatch.setattr(Store, "_reset_set_aside", during_the_reset)
+    session = store.load_config()["session_id"]
+    rc, out, err = _run(capsys, store, *argv)
+    assert rc == 0, (out, err)
+    assert "acceptance store writer lock" in outcome["another thread"], outcome
+    assert "lock order inversion" in outcome["the reset's own thread"], outcome
+    assert (store.dir / "archived" / session / "checkpoints" / "lead.json").read_bytes() == first
+
+
+def test_way_2_a_late_file_beside_an_older_copy_is_named_too(tmp_path, capsys, monkeypatch):
+    """When archived/<session id>/state/ is there already, the reset keeps its folder under a dated name beside it;
+    a late draft in there is named all the same."""
+    store = _team(tmp_path)
+    paths, change = _draft_new(store)
+    session = store.load_config()["session_id"]
+    (store.dir / "archived" / session / "state").mkdir(parents=True)
+    _, _, err = _run(capsys, store, "reset")
+    argv, _ = _go_on(err)
+    set_aside = Store._reset_set_aside
+
+    def changed_just_before_the_move(self, *a, **kw):
+        change()
+        return set_aside(self, *a, **kw)
+
+    monkeypatch.setattr(Store, "_reset_set_aside", changed_just_before_the_move)
+    rc, out, err = _run(capsys, store, *argv)
+    assert rc == 0, (out, err)
+    (dated,) = list((store.dir / "archived" / session).glob("state.*"))
+    (line,) = [line for line in out.splitlines() if NOT_LISTED in line]
+    assert str(dated / paths[0].relative_to(store.state_dir)) in line, line
+    assert "20261227-000000-000000-abcd.md" not in line, line  # the listed draft, unchanged, is not named

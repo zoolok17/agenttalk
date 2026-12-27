@@ -491,3 +491,12 @@ def test_the_index_as_agenttalk_writes_it_passes_the_shape_check(tmp_path):
     _healthy(store)
     assert any(not rids for rids in _index(store).values()) and any(_index(store).values())
     assert _outcome(store, _task(RID)) != "accepted" and _outcome(store, _task("r-new")) == "accepted"
+
+
+def test_way_2_a_plain_reset_keeps_the_refusals_too(tmp_path):
+    """Round 9: a plain reset now keeps the old session as --archive does, so it keeps what agenttalk refused."""
+    store = _team(tmp_path / "s")
+    _withdrawn(store)
+    store.reset()
+    _healthy(store)
+    assert _outcome(store, _task(RID)) != "accepted" and _outcome(store, _task("r-new")) == "accepted"

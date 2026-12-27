@@ -2130,18 +2130,11 @@ class Store:
         state. When the user really wants a clean slate they call
         this explicitly.
 
-        Default behavior:
-        - **deletes** ``messages/``, ``state/``, and ``checkpoints/``
-          (active bus and context-resume state)
-        - **preserves** ``sessions/`` (historical transcript exports
-          — those are user-visible artifacts, not active bus state)
-        - bumps ``session_id``
-
-        With ``archive=True``:
-        - **moves** ``messages/``, ``state/``, ``checkpoints/``, AND
-          ``sessions/`` into
-          ``.agenttalk/archived/<old_session_id>/`` so the full prior
-          session is recoverable.
+        #1215: it deletes nothing. It **moves** ``messages/``, ``state/``
+        and ``checkpoints/`` into ``.agenttalk/archived/<old_session_id>/``,
+        which keeps the prior session until a person removes that folder,
+        and bumps ``session_id``. ``sessions/`` (exported transcripts) stays
+        where it is; with ``archive=True`` it moves too.
 
         Returns ``(new_config, archive_path_or_None)``.
 
@@ -2155,10 +2148,11 @@ class Store:
             return self._reset_locked(archive=archive, msgs=msgs) if seen is None or seen() else ({}, None)
 
     def _reset_names(self) -> set[str]:
-        """#1215: the names of the files the open work is read from: messages, saved states, reply drafts."""
-        return {p.name for d in ("messages", "checkpoints", "state/reply-drafts") for p in (self.dir / d).rglob("*")}
+        """#1215: the files the open work is read from (messages, saved states, reply drafts), by path in the store."""
+        cut, read = len(str(self.dir)) + 1, ("messages", "checkpoints", "state/reply-drafts")
+        return {str(p)[cut:] for d in read for p in (self.dir / d).rglob("*")}
 
-    def _reset_locked(self, *, archive: bool, msgs=None) -> tuple[dict, Path | None]:
+    def _reset_locked(self, *, archive: bool, msgs=None) -> tuple[dict, Path]:
         if not self.initialized():
             raise FileNotFoundError(
                 f"agenttalk not initialized in {self.root}. Nothing to reset."
@@ -2167,14 +2161,11 @@ class Store:
         cfg = self.load_config()  # validates session_id format
         old_session_id = cfg.get("session_id") or _new_session_id()
         validate_session_id(old_session_id)  # it becomes part of folder names: fail closed against traversal
-        if archive:
-            self._write_reset_index(old_session_id, self.valid_messages() if msgs is None else msgs)  # #1215: first
+        self._write_reset_index(old_session_id, self.valid_messages() if msgs is None else msgs)  # #1215: first
         self._reset_set_aside(old_session_id, keep=archive)    # all of them or none
         cfg = self._reset_new_session({**cfg, "session_id": old_session_id})    # from here on it is over
-        archive_path = None
-        if archive:
-            archive_path = self.dir / "archived" / old_session_id
-            archive_path.mkdir(parents=True, exist_ok=True)
+        archive_path = self.dir / "archived" / old_session_id
+        archive_path.mkdir(parents=True, exist_ok=True)
         self._reset_dispose()
         return cfg, archive_path
 
@@ -2266,18 +2257,14 @@ class Store:
         current = self.load_config().get("session_id")
         return [path for path, _, _, of in self._reset_asides() if of != current]
 
-    def _reset_dispose(self, *, keep_all: bool = False) -> list[Path]:
-        """Delete only what the saved session says it replaced; archive everything else. Returns what was archived."""
-        cfg = self.load_config()
-        current, replaced = cfg.get("session_id"), cfg.get("replaced_session_id")
+    def _reset_dispose(self) -> list[Path]:
+        """Move what lies aside into archived/<session id>/; delete nothing (#1215). Returns what was archived."""
+        current = self.load_config().get("session_id")
         kept: list[Path] = []
-        for path, folder, tag, of in self._reset_asides():
+        for path, folder, _tag, of in self._reset_asides():
             if of == current:
                 continue
             try:
-                if tag == "drop" and of == replaced and not keep_all:
-                    shutil.rmtree(path)
-                    continue
                 target = self.dir / "archived" / of
                 target.mkdir(parents=True, exist_ok=True)
                 dst = target / folder
@@ -2314,7 +2301,7 @@ class Store:
                     except OSError as exc:
                         raise self._reset_refused(exc, _held_file(path), session_id) from exc
             self._reset_new_session(cfg)
-        kept = self._reset_dispose(keep_all=keep)
+        kept = self._reset_dispose()    # nothing is deleted, also what an older version marked "drop" (#1215)
         if kept and not self.reset_leftovers():
             sys.stderr.write("agenttalk: a stopped reset is now finished; kept under: "
                              f"{', '.join(pc.line(str(p)) for p in kept)}\n")
