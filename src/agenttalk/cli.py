@@ -6,6 +6,7 @@ import argparse
 from bisect import bisect_left
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import io
 import json
@@ -15703,11 +15704,104 @@ def cmd_tail(args: argparse.Namespace) -> int:
         return 0
 
 
+def _reset_open_work(store: Store) -> tuple[list[str], list[str], list | None]:
+    """#1215: the work a reset takes out of every list, read before any lock; the complete records behind it, for the
+    mark: each file (open messages, unread messages, drafts, saved states, what cannot be read) by its name and a
+    checksum, each active lane by its whole stored record; and the messages read, for the index."""
+    words = {"owed-inbound": "owes the answer", "reply-waiting": "has a reply it has not read",
+             "open-outbound": "is waiting for the answer"}
+    try:
+        msgs, _, _, found, failures = store._validated_message_snapshot(collect_problems=True)
+    except (OSError, ValueError) as exc:
+        return [f"the message history cannot be read ({pc.line(str(exc))})"], [], None
+    lines, ids = [f"{len(failures)} message file(s) cannot be read or are not valid"] if failures else [], []
+    files = {m.id: p for m, p in found}
+    agents, retired = store.load_config().get("agents") or [], set(store.retired_agents())
+    for agent in agents:
+        ts = [t for t in th.derive_threads(msgs, agent=agent, cursor=store.cursor(agent),
+              closed_rids=_closed_rids(store, agent), retired=retired) if t.state in words]
+        lines += [f"request {pc.meta_text(t.request_id)}: {pc.meta_text(agent)} {words[t.state]}" for t in ts]
+        unread, drafts = store.unread_for(agent), reply_transport.stray_reply_drafts(store, agent)
+        own = [m for rids in [{t.request_id for t in ts}] for m in msgs if m.meta.get("request_id") in rids]
+        ids += [_reset_sum(files.get(m.id, store.messages_dir / f"{m.id}.json")) for m in own + unread]
+        ids += [_reset_sum(p) for p in drafts]
+        lines += [f"{pc.meta_text(agent)} has {len(unread)} unread message(s)"] if unread else []
+        lines += [f"{pc.meta_text(agent)} has {len(drafts)} unsent reply draft(s)"] if drafts else []
+        if (saved := checkpoint_mod.checkpoint_path(store, agent)).exists():
+            lines.append(f"{pc.meta_text(agent)} has a saved conversation state")
+            ids.append(_reset_sum(saved))
+    if aside := ", ".join(pc.line(p.name) for p, *_ in store._reset_asides()):  # cut short: power, window, held file
+        lines.append(f"a reset was interrupted ({aside} lie aside): starting an agent finishes it; so does this reset")
+    with contextlib.suppress(lane_mod.LaneError):  # a damaged lanes.json is refused later, under the lane lock
+        lane_lines, lane_records = _reset_lanes(lane_mod.load_lanes(store))
+        lines, ids = lines + lane_lines, ids + lane_records
+    return sorted(set(lines), key=lines.index), sorted(set(ids) | {_reset_sum(f[0]) for f in failures}), msgs
+
+
+def _reset_sum(path: Path) -> str:
+    """#1215: a file behind the list, for the mark: a checksum of its content (dashes when it cannot be read), then
+    its path, so that under the lock the reset can read the same file again."""
+    with contextlib.suppress(OSError):
+        return f"{hashlib.sha256(path.read_bytes()).hexdigest()} {path}"
+    return f"{'-' * 64} {path}"
+
+
+def _reset_unchanged(store: Store, names: set[str], ids: list[str]) -> bool:
+    """#1215: called under the lock, where the reset commits: the same file names, the same content in each listed file
+    and no active lane record new since the list, so what moves or is deleted is what the mark covered."""
+    try:
+        lanes = _reset_lanes(lane_mod.load_lanes(store))[1]
+    except lane_mod.LaneError:
+        return False  # read the list again: the lane check before the reset says what is wrong
+    return (
+        {n.rpartition(os.sep)[2] for n in store._reset_names()} == {n.rpartition(os.sep)[2] for n in names}
+        and set(lanes) <= set(ids)
+        and all(_reset_sum(Path(i[65:])) == i for i in ids if not i.startswith("lane "))
+    )
+
+
+def _reset_unlisted(store: Store, kept: Path, names: set[str], ids: list[str]) -> list[str]:
+    """#1215: what the reset moved that was not on the list the person confirmed: a file new since the list was read,
+    or a listed file with other content. Each by the place where it lies now, under ``kept``."""
+    sums = {str(Path(i[65:]).relative_to(store.dir)): i[:64] for i in ids if not i.startswith("lane ")}
+    places = [*kept.glob("messages*"), *kept.glob("checkpoints*"), *kept.glob("state*/reply-drafts")]
+    cut, late = len(str(kept)) + 1, []
+    for top, _, files in (step for place in places for step in os.walk(place)):
+        folder, sep, rest = top[cut:].partition(os.sep)
+        before = folder.split(".")[0] + sep + rest  # where it lay before the move, as in ``names``
+        for name in files:
+            was = before + os.sep + name
+            if was not in names or (was in sums and sums[was] != _reset_sum(Path(top, name))[:64]):
+                late.append(os.path.join(top, name))
+    return sorted(late)
+
+
+def _reset_lanes(lane_data: dict) -> tuple[list[str], list[str]]:
+    """#1215: active lanes are open work too; a reset ends them. The line says who has the lane; the mark covers its
+    whole stored record, so a lane assigned again under the same name, or a field changed or added later, is new."""
+    items = lane_mod.active_lane_items(lane_data)
+    return ([f"lane {pc.meta_text(key)} is active for {pc.meta_text(str(ln.get('assignee')))}" for key, ln in items],
+            [f"lane {key} {json.dumps(ln, sort_keys=True)}" for key, ln in items])
+
+
 def cmd_reset(args: argparse.Namespace) -> int:
     """Clear messages/cursors/heartbeats and start a fresh session."""
     store = _get_store(args)
-    # Incomplete delivery is a journal, so reset blocks it; ordinary ACTIVE
-    # coordination remains resettable with an operator-visible warning. The
+    names = store._reset_names()  # before the list: under the lock the reset looks at what is new since
+    open_work, ids, msgs = _reset_open_work(store)
+    if open_work and args.seen_list != (mark := hashlib.sha256("\n".join(open_work + ids).encode()).hexdigest()[:8]):
+        ready = re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", root := str(store.root)) and not root.startswith("-")
+        sys.stderr.write(
+            f"agenttalk reset: {'the list has changed since; ' if args.seen_list else ''}nothing was moved. "
+            "This open work would drop out of every list:\n"
+            + "".join(f"  - {line}\n" for line in open_work)
+            + "Finish it first, or send it again after the reset under a new request id. To reset anyway, run:\n  "
+            + f"agenttalk --root {shlex.quote(root) if ready else '<root>'} reset"
+            + f"{' --archive' if args.archive else ''} --seen-list {mark}\n"
+            + ("" if ready else f"  (<root> is {pc.shown(root, pc.PATH_SHOWN_MAX_CHARACTERS)})\n"))
+        return 2
+    # Incomplete delivery is a journal, so reset blocks it; an ACTIVE lane is
+    # in the list of open work above (#1215). The
     # dedicated lock serializes this check+teardown with the first pending save
     # without putting filesystem teardown under the global config lock.
     with store._exclusive_lock(_lane_reset_lock_path(store), what="lane delivery/reset lock"):
@@ -15728,26 +15822,24 @@ def cmd_reset(args: argparse.Namespace) -> int:
                 "for each lane first.\n"
             )
             return 2
-        active = lane_mod.active_lane_items(lane_data)
-        if active:
-            sys.stderr.write(
-                f"warning: reset will clear {len(active)} ACTIVE lane(s) "
-                f"({', '.join(key for key, _ln in active)}); lane "
-                "coordination state does not survive reset (delivery artifacts under "
-                ".agenttalk/lane-deliveries/ are NOT touched).\n")
         try:
-            cfg, archive_path = store.reset(archive=args.archive)
+            seen = functools.partial(_reset_unchanged, store, names, ids)  # #1215: the mark, checked under the lock
+            cfg, archive_path = store.reset(archive=args.archive, seen=seen, msgs=msgs)
         except store_mod.ResetRefused as exc:
             sys.stderr.write(f"agenttalk reset: {exc.explain()}\n")
             return 2
+    if not cfg:  # #1215: a file or an active lane is new since the list was read, nothing was moved: read it again
+        return cmd_reset(args)
     left = ", ".join(pc.line(str(p)) for p in store.reset_leftovers())
     if left:
-        how = f"archived to: {archive_path}" if archive_path is not None else "deleted"
-        print(f"previous session only partly {how}; still left: {left}. Starting an agent finishes this.")
-    elif archive_path is not None:
-        print(f"archived previous session to: {archive_path}")
+        print(
+            f"previous session only partly archived to: {archive_path}; still left: {left}. Starting an agent "
+            "finishes this; nothing was deleted."
+        )
     else:
-        print("previous session deleted (no archive — pass --archive to keep it)")
+        print(f"archived previous session to: {archive_path}; it takes disk space until you remove that folder.")
+    if late := _reset_unlisted(store, archive_path, names, ids):  # #1215: kept, and the person is told
+        print(f"not on the list you confirmed, kept in {archive_path}: {', '.join(map(pc.line, late))}")
     print(f"new session_id: {cfg['session_id']}")
     print(f"roster:         {', '.join(cfg.get('agents', []))}")
     return 0
@@ -23243,22 +23335,24 @@ def build_parser() -> argparse.ArgumentParser:
     # Deliberately NO --host: the alias binds 127.0.0.1, period (NFR-002a).
     pdb.set_defaults(func=cmd_serve, landing="/dashboard")
 
+    reset_about = ("Start a fresh session. Moves messages, state/ (read positions, closures, unsent reply drafts, "
+                   "waits, owed actions) and checkpoints/ (saved conversation states) to archived/<session_id>/ and "
+                   "deletes nothing; that folder takes disk space until you remove it. --archive moves sessions/ "
+                   "there too. Keeps roster, settings, signing, lessons, dead letters, lane "
+                   "deliveries. Warning: open requests and unread messages drop out of every list; reset lists them "
+                   "first and stops (--seen-list).")
     prst = sub.add_parser(
         "reset",
-        description="Stop the agents first: while reset holds publication, "
+        description=reset_about + " Stop the agents first: while reset holds publication, "
                     "a send waiting there fails after 10 seconds. "
                     "Before that, a send may wait for retirement for up to 60 seconds while other turns finish, "
                     "or stop after two quiet 10-second waits; a send already holding a store lock keeps one wait.",
-        help="Clear active bus state (messages + cursors + heartbeats); "
-             "preserves historical transcripts in .agenttalk/sessions/. "
-             "Preserves config (roster). Use --archive to move EVERYTHING "
-             "(messages + state + sessions) under "
-             ".agenttalk/archived/<session_id>/ instead.",
+        help=reset_about,
     )
     prst.add_argument("--archive", action="store_true",
-                      help="Move old messages/state/sessions to "
-                           ".agenttalk/archived/<session_id>/ instead of "
-                           "deleting active state.")
+                      help="Also move sessions/ (exported transcripts) to .agenttalk/archived/<session_id>/; every "
+                           "reset moves the rest there.")
+    prst.add_argument("--seen-list", metavar="MARK", help="Go on despite the open work listed with this mark.")
     prst.set_defaults(func=cmd_reset)
 
     pd = sub.add_parser(

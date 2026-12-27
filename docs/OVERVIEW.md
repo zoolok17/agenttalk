@@ -133,7 +133,7 @@ flowchart TB
 | --- | --- |
 | `messages/`, `state/`, `checkpoints/` | `config.json` (the session id is renewed), `sessions/` (unless `--archive` moves it), `knowledge/`, `attention/`, `closes/`, `gates.json`, `signoffs.json`, `dod.json`, `domains.json`, `lane-deliveries/`, `acceptance/`, `assurance/`, `dead-letter/`, `reply-refusals/`, `quarantine/`, `archived/`, `gateway/`, the supervisor's files |
 
-With `--archive`, `messages/`, `state/`, `checkpoints/` and `sessions/` move into `archived/<session-id>/` instead of being deleted. `reset` also refuses to run while a lane delivery is half done, and warns about active lanes.
+With `--archive`, `messages/`, `state/`, `checkpoints/` and `sessions/` move into `archived/<session-id>/` instead of being deleted. `reset` also refuses to run while a lane delivery is half done. It first lists the open work, active lanes included, and moves nothing until that list is confirmed with `--seen-list`.
 
 ### The important files, by purpose
 

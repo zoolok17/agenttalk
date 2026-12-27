@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import sys
@@ -50,6 +51,10 @@ def hold(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
 
 
 def _run(root: Path, *argv: str) -> int:
+    if argv[:1] == ("reset",):  # #1215: these resets go on after the list of open work, with its mark
+        lines, ids, _ = cli._reset_open_work(Store(root))  # the mark covers the lines and the open messages' ids
+        work = "\n".join(lines + ids)
+        argv = (*argv, "--seen-list", hashlib.sha256(work.encode()).hexdigest()[:8])
     try:
         return cli.main(["--root", str(root), *argv])
     except SystemExit as exc:
@@ -110,7 +115,7 @@ def test_a_reset_that_is_refused_changes_nothing(
 
     release()
     assert _run(tmp_path, "reset", *mode) == 0
-    assert len(_copies(store, asked)) == (1 if mode else 0) and not _asides(store)
+    assert len(_copies(store, asked)) == 1 and not _asides(store)  # #1215: a plain reset keeps it too
 
 
 class _Killed(BaseException):
@@ -157,18 +162,13 @@ def test_a_reset_stopped_at_any_step_is_finished_by_the_next_one(
             break
         if first:
             assert len(_copies(store, asked)) == 1, step            # somewhere, whatever the step
-        committed = store.load_config()["session_id"] != old
 
         assert _run(store.root, "reset", *second) == 0
 
         assert not _asides(store), step
         assert store.all_messages() == [] and store.load_config()["session_id"] != old
         archived = [c.split("/")[0] for c in _copies(store, asked)]
-        unsaved = step > 0 and not committed                        # at step 0 nothing had happened yet
-        if unsaved or (first and committed) or (second and step == 0):
-            assert archived == ["archived"], step                   # a reset that was never saved deletes nothing
-        elif not second:
-            assert archived == [], step
+        assert archived == ["archived"], step                       # #1215: no reset deletes anything
         if first and step > 0:      # asked to keep it: the whole old session is kept, not only what had been moved
             assert [p.name for p in store.dir.glob("archived/*/checkpoints/alpha.json")], step
             assert [p.name for p in store.dir.glob("archived/*/sessions/transcript-old.md")], step
@@ -353,22 +353,12 @@ def test_a_reset_that_cannot_clear_away_everything_says_partly(
 ) -> None:
     store, _ = _team(tmp_path)
     old = store.load_config()["session_id"]
-    if mode:
-        _refuse_renames(monkeypatch, lambda source, target: source.name.startswith("messages.reset-"))
-    else:
-        real = store_module.shutil.rmtree
-
-        def rmtree(path, *args, **kwargs):
-            if Path(path).name.startswith("messages.reset-"):
-                raise PermissionError(errno.EACCES, "refused [by the test]", str(path))
-            return real(path, *args, **kwargs)
-
-        monkeypatch.setattr(store_module.shutil, "rmtree", rmtree)
+    _refuse_renames(monkeypatch, lambda source, target: source.name.startswith("messages.reset-"))
 
     assert _run(tmp_path, "reset", *mode) == 0
 
     said = capsys.readouterr()
-    assert "only partly " + ("archived" if mode else "deleted") in said.out and _asides(store)[0] in said.out
+    assert "only partly archived" in said.out and "nothing was deleted" in said.out and _asides(store)[0] in said.out
     assert _asides(store) == [f"messages.reset-{'keep' if mode else 'drop'}.{old}"]
     assert "starting an agent finishes this" in said.err
 
@@ -465,7 +455,7 @@ def test_a_finishing_run_says_kept_only_after_it_kept(
     assert bool(_asides(store)) == refused
 
 
-def test_a_plain_reset_without_a_session_id_still_deletes(tmp_path: Path) -> None:
+def test_a_plain_reset_without_a_session_id_still_keeps_everything(tmp_path: Path) -> None:
     store, asked = _team(tmp_path)
     cfg = store.load_config()
     cfg.pop("session_id")
@@ -473,4 +463,5 @@ def test_a_plain_reset_without_a_session_id_still_deletes(tmp_path: Path) -> Non
 
     store.reset()
 
-    assert _copies(store, asked) == [] and not _asides(store)
+    (copy,) = _copies(store, asked)  # #1215: kept under a new name for the session
+    assert copy.startswith("archived/") and not _asides(store)
