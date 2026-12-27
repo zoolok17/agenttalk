@@ -8,6 +8,23 @@ from agenttalk.store import OPENER_KINDS, _ID_RE
 SECOND_LOOK_SECONDS = 5
 
 
+def withdrawn(store, agent, record):
+    try:
+        if record.get("kind") not in OPENER_KINDS or record.get("to") != agent:
+            return False
+        messages, problems = store.validated_messages_with_problems(locked=False)
+        if any(not p.get("id") or (_ID_RE.fullmatch(p["id"]) and p["id"] > record["id"]) for p in problems):
+            return False
+        opener = next((m for m in messages if m.id == record["id"] and m.recipient == agent
+                       and m.kind in OPENER_KINDS), None)
+        if opener is None or not (rid := (opener.meta or {}).get("request_id")):
+            return False
+        group = [m for m in messages if (m.meta or {}).get("request_id") == rid]
+        return threads._find_superseding_rescind(group, opener.sender, opener.id) is not None
+    except Exception:  # A failed check keeps the normal retry behavior.
+        return False
+
+
 def still_owed(store, agent, record):
     """Return None when the lock-free history or scoped state is incomplete."""
     try:
