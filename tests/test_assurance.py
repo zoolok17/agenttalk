@@ -933,6 +933,31 @@ def test_fake_tools_map_findings_raw_logs_and_errors(tmp_path: Path) -> None:
     assert any(run["tool_id"] == "bandit" and run["raw_log"] for run in artifact["tools"]["run"])
 
 
+_BANDIT_ROW = {"test_id": "B999", "issue_severity": "high", "filename": "src/samplepkg/__init__.py",
+               "line_number": 1, "issue_text": "bad"}
+
+
+@pytest.mark.parametrize("report, expected", [
+    ({"results": [_BANDIT_ROW], "errors": []}, "fail-blocking"),
+    ({"results": [_BANDIT_ROW], "errors": [{"filename": "x.py", "reason": "syntax error"}]}, "error-optional-tool"),
+    # The earlier input form (#1356): no longer a report that can be read in full.
+    ({"findings": [{"rule_id": "B999", "severity": "high", "path": "src/samplepkg/__init__.py", "line": 1,
+                    "message": "bad"}]}, "error-optional-tool"),
+], ids=["complete", "with-errors", "earlier-form"])
+def test_a_bandit_finding_blocks_even_when_its_report_is_incomplete(tmp_path: Path, report, expected) -> None:
+    _make_python_project(tmp_path)
+    bandit = _fake_tool(tmp_path / "fake_bandit.py", f"import sys\nprint({json.dumps(report)!r})\nsys.exit(1)\n")
+    _manifest(tmp_path, {"tools": {"bandit": {"command": [sys.executable, str(bandit)]}}})
+    _baseline(tmp_path)
+    result = _run_scan(tmp_path)
+    assert {item["tool_id"]: item["status"] for item in result.tools_run}["bandit"] == expected
+    artifact = assurance.write_artifact(result, tmp_path / ".agenttalk" / "assurance" / "runs").artifact
+    artifact = json.loads(artifact.read_text(encoding="utf-8"))
+    [finding] = [f for f in artifact["findings"] if f["tool_id"] == "bandit"]
+    assert (finding["rule_id"], finding["blocking"]) == ("B999", True) and finding["raw_ref"]
+    assert "SECURE: blocking finding present" in artifact["attestation"]["reasons"]
+
+
 def test_main_produces_artifact_when_optional_tools_are_absent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _make_python_project(tmp_path)
     _manifest(tmp_path)

@@ -32,7 +32,7 @@ from agenttalk import cli, gates, lanes
 from agenttalk.store import Store
 
 # The one single-command template the cleanup advice prints (#800): captures skip exactly it, so any other
-# single-command call is still captured and counted.
+# command printed on its own is still captured.
 CONTAINS_TEMPLATES = ["git -C {repo} branch --contains {base}"]
 
 SHA = "a" * 40
@@ -9754,7 +9754,7 @@ def test_786_unmerged_base_printed_recovery_allows_same_id_retry(tmp_path, capsy
 
     def capture(steps, **values):
         result = real_cmds(steps, **values)
-        if len(steps) > 1:
+        if list(steps) != CONTAINS_TEMPLATES:
             captured.append((result[0], values))
         return result
 
@@ -9815,7 +9815,7 @@ def test_786_printed_checkout_index_refuses_existing_content(tmp_path, monkeypat
 
     def capture(steps, **values):
         result = real_cmds(steps, **values)
-        if len(steps) > 1:
+        if list(steps) != CONTAINS_TEMPLATES:
             captured.append((result[0], values))
         return result
 

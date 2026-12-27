@@ -41,6 +41,7 @@ def test_a_refused_restart_shows_the_whole_command_with_the_reason(tmp_path, cap
     capsys.readouterr()
     assert _run(tmp_path, "request-restart", "--for", "chief", "--from", "lead", "--reason", reason) == 2
     err = capsys.readouterr().err.strip()
+    assert "While it still runs, the operator-facing agent also adds --acknowledge-live-protected-kill." in err
     argv = shlex.split(err.split("Run: agenttalk ")[1])
     assert _run(tmp_path, *argv) == 0
     assert store.read_restart_request("chief")["reason"] == reason
