@@ -582,3 +582,31 @@ def test_p2_a_file_named_archived_stops_the_reset_before_anything_changes(tmp_pa
     assert store.load_config()["session_id"] == session
     assert sorted(p.name for p in store.messages_dir.iterdir()) == files
     assert not list(store.dir.glob("*.reset-*")) and not (store.dir / INDEX).exists()
+
+
+# Round 13, codex-rev on 995edc46: the copy of the list taken before a reset is taken as bytes.
+@pytest.mark.parametrize("argv", [["reset"], ["reset", "--archive"]], ids=["plain", "archive"])
+def test_p2_a_list_that_is_not_utf8_gets_the_damaged_list_message(tmp_path, argv):
+    """The copy read the list as text, so a list that is not UTF-8 stopped the reset with a bare codec error. Now the
+    damaged-list message comes first again: it names the file and says how to go on."""
+    store = _team(tmp_path / "s")
+    (store.dir / INDEX).write_bytes(b'{"\xff": {}}')
+    session = store.load_config()["session_id"]
+    rc, err = _cli(store, *argv)
+    text = " ".join(err.split())
+    assert rc == 2, text
+    for words in ("Cannot read", INDEX, "To go on, restore it or move it out"):
+        assert words in text, (words, text)
+    assert store.load_config()["session_id"] == session and (store.dir / INDEX).read_bytes() == b'{"\xff": {}}'
+
+
+def test_p3_a_list_with_windows_line_ends_is_put_back_byte_for_byte(tmp_path, monkeypatch):
+    store = _team(tmp_path / "s")
+    _withdrawn(store)
+    store.reset(archive=True)
+    _healthy(store)
+    before = json.dumps(_index(store), indent=1).replace("\n", "\r\n").encode("utf-8")
+    (store.dir / INDEX).write_bytes(before)
+    store.send(sender="lead", recipient="beta", kind="task", body="work", meta={"request_id": "t-1"})
+    _refused_reset(store, monkeypatch)
+    assert (store.dir / INDEX).read_bytes() == before
