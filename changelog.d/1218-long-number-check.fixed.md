@@ -1,1 +1,0 @@
-- **Check now names a damaged message containing an unusually long number.** It reports the file as unreadable in both text and JSON, without changing the store. (#1218)

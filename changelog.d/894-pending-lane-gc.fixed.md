@@ -1,1 +1,0 @@
-- **Lane cleanup keeps a checkout and branch while delivery is unfinished or its publication marker is damaged.** It asks you to run `lane status`, then `lane recover`, then `lane deliver` or `lane abandon`. Finished deliveries and older lanes without a marker are cleaned up as before. (#894)
