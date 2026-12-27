@@ -117,9 +117,8 @@ def test_doctor_powershell_check_keeps_result_and_locks_only_set_up_project(
         name="powershell_host",
         status="error",
         details=(
-            "PowerShell Core host unavailable: no PowerShell host is selected; "
-            f"{doctor.psh.INSTALL_REMEDIATION}. Without a usable PowerShell selection, "
-            "a Codex agent that hangs is not stopped automatically; task status UNKNOWN"
+            "A Codex agent that hangs is not stopped automatically because no PowerShell host is selected; "
+            f"{doctor.psh.INSTALL_REMEDIATION}. Task status UNKNOWN"
         ),
         fix=doctor.psh.INSTALL_REMEDIATION,
         data={"status": "error", "task_status": "unknown"},
@@ -167,7 +166,7 @@ def test_doctor_powershell_check_says_found_not_verified_when_pwsh_is_present_bu
     # the message no longer tells the reader to install what is there
     assert "no PowerShell host is selected" in check.details
     assert "aka.ms" not in check.details
-    assert check.details.endswith("; task status UNKNOWN")
+    assert check.details.endswith(". Task status UNKNOWN")
 
 
 _SPELLINGS = {"plain": "{}", "quoted": '"{}"', "quoted-and-padded": ' "{}" '}  # how an environment value may be written
@@ -3090,7 +3089,7 @@ def test_any_supervisor_setup_file_keeps_the_missing_host_error(tmp_path, monkey
     target.write_text(content, encoding="utf-8")
     check = doctor._check_powershell_host(store)
     assert (check.status, check.data) == ("error", {"status": "error", "task_status": "unknown"})
-    assert "no PowerShell host is selected" in check.details and check.details.endswith("; task status UNKNOWN")
+    assert "no PowerShell host is selected" in check.details and check.details.endswith(". Task status UNKNOWN")
     assert check.fix == doctor.psh.INSTALL_REMEDIATION
 
 
@@ -3114,7 +3113,7 @@ def test_a_codex_wrapper_loop_marker_keeps_the_error_and_names_every_agent(tmp_p
     sentence = "A continuous Codex wrapper ran here for: alpha, gamma. Its hang watchdog needs a selected host"
     assert sentence in check.details
     assert "beta" not in check.details and "no PowerShell host is selected" in check.details
-    assert check.fix == doctor.psh.INSTALL_REMEDIATION and check.details.endswith("; task status UNKNOWN")
+    assert check.fix == doctor.psh.INSTALL_REMEDIATION and check.details.endswith(". Task status UNKNOWN")
 
 
 @pytest.mark.parametrize(
@@ -3472,7 +3471,7 @@ def test_a_departed_seats_continuous_codex_marker_keeps_the_host_error(tmp_path,
     assert sentence + " host" in check.details
     assert "keeps its marker file after it is retired, renamed or removed, and its wrapper may still be running" \
         in check.details
-    assert check.details.endswith("; task status UNKNOWN") and "no PowerShell host is selected" in check.details
+    assert check.details.endswith(". Task status UNKNOWN") and "no PowerShell host is selected" in check.details
     # How to clear it, and only what is true: a marker is advisory, a running wrapper writes it again.
     assert "If no wrapper runs for that seat any more, remove its marker file, state/<seat>.health.json" in check.fix
     assert "a wrapper that is still running writes it again" in check.fix

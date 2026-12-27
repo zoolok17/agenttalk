@@ -217,13 +217,11 @@ def test_root_start_mismatch_fails_open() -> None:
     assert not d.fire and "start mismatch" in d.reason
 
 
-def test_descendant_pid_reuse_reads_young_via_create_time() -> None:
-    # a descendant pid present with a RECENT create_epoch (pid reused) reads as young even if
-    # it was first-seen long ago -> create-time wins -> not eligible.
-    snap = _snap((ROOT, 1, "codex.exe", 0.0), (2002, ROOT, "node.exe", 9950.0))
-    d = evaluate(snap, root_pid=ROOT, root_start=0.0, elapsed=9999.0, now=10_000.0,
-                 cfg=CFG, first_seen={2002: 0.0})   # first-seen old, but create-time recent
-    assert not d.fire
+@pytest.mark.parametrize("start", [9950.0, None], ids=["recent", "unknown"])
+def test_tool_with_recent_or_unknown_start_does_not_trigger_stop(start) -> None:
+    snap = _snap((ROOT, 1, "codex.exe", 0.0), (2002, ROOT, "node.exe", start))
+    d = evaluate(snap, root_pid=ROOT, root_start=0.0, elapsed=9999.0, now=10_000.0, cfg=CFG)
+    assert not d.fire and not d.kill_order
 
 
 def test_unnamed_descendant_is_not_a_candidate() -> None:
@@ -236,13 +234,6 @@ def test_unknown_named_descendant_is_a_candidate() -> None:
     snap = _snap((ROOT, 1, "codex.exe", 0.0), (2001, ROOT, "weird-tool.exe", 0.0))
     assert evaluate(snap, root_pid=ROOT, root_start=0.0, elapsed=9999.0,
                     now=10_000.0, cfg=CFG).fire
-
-
-def test_first_seen_cannot_prove_parentage_when_create_time_missing() -> None:
-    snap = _snap((ROOT, 1, "codex.exe", 0.0), (2001, ROOT, "node.exe", None))
-    d = evaluate(snap, root_pid=ROOT, root_start=0.0, elapsed=9999.0, now=10_000.0,
-                 cfg=CFG, first_seen={2001: 9300.0})
-    assert not d.fire
 
 
 @pytest.mark.parametrize("start", [50_000, 94_999, None, float("nan")])

@@ -154,8 +154,7 @@ class WatchdogDecision:
 
 
 def evaluate(snapshot: Snapshot | None, *, root_pid: int, root_start: object,
-             elapsed: float, now: float, cfg: TurnWatchdogConfig,
-             first_seen: dict | None = None) -> WatchdogDecision:
+             elapsed: float, now: float, cfg: TurnWatchdogConfig) -> WatchdogDecision:
     """PURE two-factor decision. FAIL-OPEN: returns ``fire=False`` whenever the snapshot is
     missing, the root is gone, the root start-time does not match (pid reuse), or no aged
     tool descendant is present."""

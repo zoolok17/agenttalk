@@ -1209,7 +1209,7 @@ def _check_powershell_host(store: Store) -> Check:
         return Check(
             name="powershell_host",
             status="error",
-            details=f"PowerShell Core host unavailable: {message}{loops}. {psh.HANG_EFFECT}; task status UNKNOWN",
+            details=f"{psh.HANG_EFFECT} because {message}{loops}. Task status UNKNOWN",
             fix=fix,
             data={"status": "error", "task_status": "unknown"},
         )

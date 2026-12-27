@@ -210,7 +210,7 @@ def test_powershell_hang_advice_requires_a_bad_choice(tmp_path, monkeypatch, cap
     monkeypatch.setattr(cli, "os", SimpleNamespace(**{**vars(cli.os), "name": "nt"}))
     monkeypatch.setattr(doctor, "_found_pwsh_fix", lambda: "")
     path = store.dir / psh.SELECTION_FILENAME
-    if problem == "loop only":
+    if problem in ("loop only", "busy"):
         store.health_path("worker").write_text('{"cli":"codex","mode":"wrapper-loop"}', encoding="utf-8")
     elif problem == "config only":
         (store.dir / "supervisor.json").write_text("{}", encoding="utf-8")
@@ -224,7 +224,8 @@ def test_powershell_hang_advice_requires_a_bad_choice(tmp_path, monkeypatch, cap
         path.write_text("{", encoding="utf-8")
     if problem == "busy":
 
-        def busy(self):
+        def busy(self, *, timeout=10.0):
+            assert timeout == (10.0 if command == "doctor" else 1.0)
             raise LockContention("busy")
 
         monkeypatch.setattr(Store, "_powershell_selection_lock", busy)
@@ -239,6 +240,10 @@ def test_powershell_hang_advice_requires_a_bad_choice(tmp_path, monkeypatch, cap
             text = json.loads(text)["powershell_host"]["warning"]
     if problem == "busy":
         assert "busy" in text and "hangs" not in text and "--select-pwsh" not in text
+        if command != "doctor":
+            assert "The PowerShell selection lock was busy. Run agenttalk status again." in text
     else:
-        assert "a Codex agent that hangs is not stopped automatically" in text
+        assert "A Codex agent that hangs is not stopped automatically because " in text
+        if problem in ("missing", "loop only", "config only"):
+            assert "because no PowerShell host is selected" in text
         assert "agenttalk supervise --select-pwsh" in text

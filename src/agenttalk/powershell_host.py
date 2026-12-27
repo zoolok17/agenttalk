@@ -35,7 +35,7 @@ MAX_FUTURE_SKEW_SECONDS = 5 * 60
 PROBE_TIMEOUT_SECONDS = 5.0
 PROBE_SENTINEL = "AGENTTALK_PWSH_PROBE_V1:"
 SELECTION_FILENAME = "powershell-host.json"
-HANG_EFFECT = "Without a usable PowerShell selection, a Codex agent that hangs is not stopped automatically"
+HANG_EFFECT = "A Codex agent that hangs is not stopped automatically"
 
 INSTALL_REMEDIATION = (
     "install PowerShell Core 7+ (pwsh) from https://aka.ms/powershell, then run "
