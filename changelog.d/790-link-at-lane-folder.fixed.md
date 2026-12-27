@@ -5,7 +5,8 @@
     where the link points, remove the link itself, and run the cleanup again.
   - When the folder is replaced while agenttalk is checking it, nothing is removed either, and the message says to run
     the cleanup again.
-  - Folders in a cloud-synced place (for example OneDrive) are ordinary folders and are removed as before.
+  - A lane's folder in a cloud-synced place (for example OneDrive) counts as an ordinary folder, not as a link. It is
+    removed as before, unless agenttalk cannot safely check a folder inside it (#972).
   - After such a refusal, a failed `lane assign` and `lane gc --delete` show only that message. They no longer add
     advice to remove the folder with Git, which would have gone around the check. `lane deliver` now says why when its
     cleanup is stopped.
@@ -17,9 +18,6 @@
   - The same holds when `.git` in the folder is not the ordinary small file that such a checkout has, for example a
     folder (it may be a complete copy of a project, with data inside) or a link: agenttalk then does not remove the
     checkout itself either, and gives no removal command.
-  - A limit: `agenttalk janitor` (the general cleanup command) is not covered. It deletes a leftover lane folder that
-    Git no longer lists, together with a store inside it, without a warning. A link in such a folder is removed as a
-    link; what it points at stays.
   - A limit: after a refused `lane assign`, "run the cleanup again" names no command, and when the warning about a link
     or a store is shown, no command for the leftover branch is given either.
   - A limit: a link that leads out of the folder counts on Windows only, as in the removal check itself. On Linux and

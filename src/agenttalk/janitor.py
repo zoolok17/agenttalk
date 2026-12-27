@@ -91,6 +91,26 @@ _NEVER_AUTO_COMMIT_BRANCHES_SENTINELS = {None, "HEAD"}
 IGNORED_CACHE_DIR_PATTERNS = ("__pycache__", ".pytest_cache", ".ruff_cache", "*.egg-info")
 
 
+def _check_root(key: str, value: str) -> None:
+    label = f"In .agenttalk/config.json under scratch, scratch.{key} ({store_mod.escape_controls(value)})"
+    if value.replace("/", "\\").startswith(("\\\\?\\", "\\\\.\\")):
+        raise ValueError(f"{label} has a device prefix. Use the ordinary path instead. Nothing was removed.")
+    path = Path(value).absolute()
+    store_mod.check_folder_fence(path)
+    try:
+        present = _exists(path)
+        parts = path.parts + path.resolve(strict=present).parts
+        if any(part.casefold() in {".git", ".agenttalk", ".worktrees"} for part in parts):
+            reason = "the path includes .git, .agenttalk or .worktrees"
+        elif present and any(name.casefold() in {".git", ".agenttalk"} for name in os.listdir(path)):
+            reason = "this is a project folder containing .git or .agenttalk"
+        else:
+            return
+    except (OSError, ValueError, RuntimeError) as exc:
+        reason = f"could not check the folder ({store_mod.escape_controls(_exception_text(exc))})"
+    raise ValueError(f"{label} - {reason}. Use a separate folder for temporary work. Nothing was removed.")
+
+
 @dataclasses.dataclass
 class JanitorConfig:
     repo: Path
@@ -105,10 +125,13 @@ class JanitorConfig:
     default_branches: list[str]
 
     @classmethod
-    def load(cls, repo: Path) -> "JanitorConfig":
+    def load(cls, repo: Path, *, check_roots: bool = False) -> "JanitorConfig":
         # Keep links visible to the scan's checks; resolve() would hide them.
         repo = Path(repo).absolute()
         cfg = _read_scratch_config(repo)
+        for key in ("root", "tmp_root"):
+            if check_roots and isinstance(cfg.get(key), str) and cfg[key]:
+                _check_root(key, cfg[key])
         scratch_root = cfg.get("root")
         tmp_root = cfg.get("tmp_root")
         tmp_keep_days = cfg.get("tmp_keep_days")
@@ -136,6 +159,7 @@ class Candidate:
     mtime: float
     reason: str  # "repo-dir", "repo-file", "worktrees-dir", "tmp", "scratch-stale"
     link: bool = False  # a symlink/junction when found: removed as the link itself
+    git_keep: str = ""  # Keep this project item even if no checkout is using it.
 
 
 @dataclasses.dataclass
@@ -497,7 +521,7 @@ def _strict_listing(repo: Path) -> tuple[list[Path] | None, str]:
 
 
 def find_candidates(
-    cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | None = None, *, walk_tasks: bool = True
+    cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | None = None, *, walk_tasks=True, keep=lambda _: None
 ) -> tuple[list[Candidate], list[tuple[Path, str]]]:
     _, ancestor_errors = _ancestor_ids(cfg)
     if ancestor_errors:
@@ -680,6 +704,9 @@ def find_candidates(
             task_entries, terr = _safe_iterdir(agent_dir)
             if terr is not None:
                 access_errors.append(terr)
+            if any(p.name.casefold() in {".git", ".agenttalk"} for p in (agent_dir, *task_entries)):
+                keep(agent_dir)
+                continue
             for task_dir in task_entries:
                 if is_link_like(task_dir):
                     try:
@@ -776,7 +803,8 @@ def build_report(cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | No
         return JanitorReport([], None, [], [], ancestor_errors, registered_unknown=NOT_CHECKED)
     if listing is None:
         listing = _strict_listing(cfg.repo)  # the same reading as the comparison at the delete, and as discovery's
-    candidates, access_errors = find_candidates(cfg, listing)
+    foreign = find_foreign_kept(cfg)
+    candidates, access_errors = find_candidates(cfg, listing, keep=foreign.append)
     # The one list for the whole report, or unknown. No fallback to another reader: with no list, nothing is counted,
     # probed or concluded from it (dirty checkouts, what lies inside a candidate, what uses it), and `apply` removes
     # nothing. Under a store fence the list was fenced at its source, so every path probed below is a checked one.
@@ -786,7 +814,6 @@ def build_report(cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | No
         w for w in (registered or [])
         if not _same_worktree(w, cfg.repo) and w.exists() and is_dirty_worktree(w)
     ]
-    foreign = find_foreign_kept(cfg)
     in_use, checked, failed_candidates, fence_stops = {}, {}, {}, {}
     for c in candidates if known else []:
         targets = [] if c.link else _checkouts_under(c, registered, cfg)
@@ -799,6 +826,20 @@ def build_report(cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | No
             failed_candidates[c.path] = failed  # a failure wins over an ordinary keep in the same candidate
         elif reasons := [checked[w][1] for w in targets if checked[w]]:
             in_use[c.path] = reasons[0]
+        if why := _leftover_keep_reason(c, cfg):
+            in_use.setdefault(c.path, why)
+    if known and (project_items := [c for c in candidates if c.reason != "worktrees-dir"
+                                    and any(ancestor_ids.get(p) == ancestor_ids[cfg.repo] for p in c.path.parents)]):
+        try:
+            files = (index_safety._path(p) for p in index_safety._records(cfg.repo, option=None))
+            tracked = {parent for file in files for parent in (file, *file.parents)}
+            for c in project_items:
+                if c.path.parent.resolve().relative_to(cfg.repo.resolve()) / c.path.name in tracked:
+                    in_use[c.path] = c.git_keep = "Git tracks this path or files inside it. Review your changes in Git."
+        except (OSError, ValueError, subprocess.SubprocessError):
+            for c in project_items:
+                checked[c.path] = ("failed", "Git could not list tracked files. Item not checked. Fix Git and retry.")
+                failed_candidates[c.path] = [c.path]
     return JanitorReport(
         candidates=candidates, registered_worktrees=registered,
         dirty_worktrees=dirty, foreign_kept=foreign, access_errors=access_errors,
@@ -893,7 +934,7 @@ def format_report(report: JanitorReport, cfg: JanitorConfig, *, apply: bool) -> 
 
     def kept(c: Candidate) -> list[str]:  # a failed checkout gets one line, under the first candidate that holds it
         if c.path not in report.failed_candidates:
-            return [f"  KEPT {c.path}: {report.in_use[c.path]}"]
+            return [f"  {'REFUSED (kept)' if c.git_keep else 'KEPT'} {c.path}: {report.in_use[c.path]}"]
         new = [w for w in report.failed_candidates[c.path] if w not in shown]
         shown.update(new)
         return [f"  KEPT {w}: {report.check_failures[w]}" for w in new]
@@ -1004,6 +1045,20 @@ def wip_commit_dirty_worktree(path: Path, *, default_branches: list[str]) -> Wip
     if keep:
         return _visibility_refusal(path, branch, keep)
     return WipCommitResult(message=f"  WIP committed on {branch}: {path}", refused=False)
+
+
+def _leftover_keep_reason(c: Candidate, cfg: JanitorConfig) -> str | None:
+    """Why `c`, whatever rule named it, is kept: it touches `.worktrees` and holds or is store or `.env` (#1366)."""
+    top = cfg.repo / ".worktrees"
+    gone = False  # only a confirmed "not there" counts: a failed look goes on to the check, which then keeps it
+    with contextlib.suppress(OSError):
+        gone = not _exists(c.path)
+    if c.link or gone or not (_contains_worktree(c.path, top) or _contains_worktree(top, c.path)):
+        return None
+    names = os.path.relpath(c.path.resolve(), top.resolve()).split(os.sep)  # the folder's own name counts too
+    own = [f"protected worktree content: {name}" for name in names if name.casefold() in {".agenttalk", ".env"}]
+    found = own[0] if own else _protected_worktree_content(c.path)
+    return found and f"{found}; this is part of, or holds, .worktrees; look inside it before you remove anything"
 
 
 def _visibility_guidance(path, reason):
@@ -1264,7 +1319,7 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                     if not c.link:
                         worktrees = [w for w in report.registered_worktrees
                                      if w.exists() and _contains_worktree(c.path, w)]
-                    keep = None
+                    keep = c.git_keep or _leftover_keep_reason(c, cfg)
                     for w in report.registered_worktrees:
                         if (not c.link and w.exists() and not _same_worktree(w, cfg.repo)
                                 and not _same_worktree(w, c.path) and _contains_worktree(w, c.path)):
@@ -1367,7 +1422,8 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                         # The last look, made at the removal: every record again under the lane writers' lock, and
                         # the set of checkouts that this removal takes with it.
                         with guard.final_window() if guard else contextlib.nullcontext():
-                            keep = _checkouts_changed(c, worktrees, cfg)
+                            keep = (_checkouts_changed(c, worktrees, cfg)
+                                    or _leftover_keep_reason(c, cfg))
                             if keep is None and guard:
                                 guard.reread()  # the very last look, after the comparison above
                             if keep is None:
@@ -1396,7 +1452,10 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
             summary[result] = summary.get(result, 0) + 1
             if result == "FAILED":
                 report.apply_failed = True
-                (not_checked if unchecked else failed).append((c.path, reason or "unknown"))
+                if not unchecked and (why := _leftover_keep_reason(c, cfg)):
+                    lines.append(f"  FAILED (partly deleted, do not remove it by hand) {c.path}: {reason}. {why}")
+                else:
+                    (not_checked if unchecked else failed).append((c.path, reason or "unknown"))
             if fence_stop is not None:
                 for later in report.candidates[index + 1:]:
                     summary["FAILED"] = summary.get("FAILED", 0) + 1
@@ -1463,7 +1522,7 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
         # Never "remove it yourself": a folder whose checkout status could not be established may hold a live
         # checkout, and removing it by hand skips the very check that could not be made.
         lines.append(f"FAILED ({len(not_checked)}) - kept, not removed, and not checked: janitor could not establish "
-                     "whether these folders hold a checkout or are in use, so do not remove them by hand. Fix the "
+                     "that these items were safe to delete, so do not remove them by hand. Fix the "
                      "cause named for each (for Git: fix Git for this repository), then run the sweep again:")
         for path, reason in not_checked:
             lines.append(f"  {_scanned_root_relative(path, cfg)}: {reason}")

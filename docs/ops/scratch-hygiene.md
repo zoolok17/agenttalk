@@ -347,6 +347,9 @@ In order:
    the scanned root it was found in (`[repo]`, `[tmp]` or `[scratch]`,
    the roots on the report's first line). The janitor only ever uses the
    ordinary delete:
+   - For `scratch.root` and `scratch.tmp_root`, use ordinary paths without `\\?\` or `\\.\` — preview and `--apply`
+     stop before listing anything (exit 2) if a setting uses either prefix, points to a folder containing
+     `.git` or `.agenttalk`, names or leads into `.git`, `.agenttalk` or `.worktrees`, or cannot be checked.
    - **Before scanning,** it checks the repo, scratch and temp roots themselves
      and every parent, starting at the drive or filesystem root. Each existing
      root and parent must be a plain folder with a readable file identity.
@@ -417,11 +420,20 @@ In order:
 
    A refused scan or any `FAILED` item returns a non-zero exit code, including
    a failure reported during apply. Expected keeps (such as ignored work) are
-   reported as `REFUSED (kept)` and are not removal failures.
-   Look at each `FAILED` path, then remove it yourself. The command is
-   idempotent: re-running after fixing permissions removes what's left.
+   reported as `REFUSED (kept)` and are not removal failures. A folder below
+   `.worktrees/` that Git does not list is kept the same way when it holds an
+   `.agenttalk` or `.env` entry anywhere inside, or a part that cannot be read.
+   The janitor protects what it sees when it looks, so
+   stop programs that write there before you run `--apply` (#1366).
+   Look at each `FAILED` path and do what the report says next to it: where it
+   says not to remove something by hand, do not. The command is idempotent:
+   re-running after fixing permissions removes what's left.
 
-The janitor never touches: the main checkout's `.agenttalk/` (the bus), its tracked files, a
+Throughout the main project except under `.worktrees/`, `agenttalk janitor` keeps items Git tracks and folders containing
+tracked files (even ones just added with `git add`), and if Git cannot list them, it keeps every cleanup candidate
+there and reports it as not checked.
+
+The janitor never touches: the main checkout's `.agenttalk/` (the bus), a
 configured `"foreign"` folder under the temp root (`scratch.foreign` in
 config - reported and kept, never removed), or the target behind a
 symlink/junction candidate. Outside `.worktrees/` (where every directory

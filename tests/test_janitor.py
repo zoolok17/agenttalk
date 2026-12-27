@@ -2401,7 +2401,7 @@ def test_410_cli_failure_returns_nonzero(tmp_path, monkeypatch, capsys, failure)
 
     t = _stale_scratch_task(tmp_path)
     monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
-    monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root: t["cfg"]))
+    monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root, **kwargs: t["cfg"]))
     if failure == "scan":
         monkeypatch.setattr(janitor, "_ancestor_ids", lambda cfg: ({}, [(cfg.repo, "scan refused")]))
     else:
@@ -2485,7 +2485,7 @@ def test_410_r2_report_failure_returns_nonzero(tmp_path, monkeypatch, capsys):
 
     t = _stale_scratch_task(tmp_path)
     monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
-    monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root: t["cfg"]))
+    monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root, **kwargs: t["cfg"]))
     monkeypatch.setattr(janitor, "_ancestor_ids", lambda cfg: ({}, [(cfg.repo, "scan refused")]))
     assert main(["--root", str(t["cfg"].repo), "janitor"]) != 0
     assert "FAILED" in capsys.readouterr().out
