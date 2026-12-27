@@ -245,6 +245,10 @@ short map of how the project is organised, has a second reader check it, and ask
 project it asks how you want the code arranged and, once you confirm, writes a small Java starter (it needs a JDK 17 or
 newer and Maven).
 
+Choose one route. If your assistant sets up the team from the brief, with the wizard or with its manual route, do
+not also follow Quick setup's steps for that team. Every route uses the installation above: tell your assistant
+that agenttalk is already installed, so it uses that installation instead of installing it again.
+
 To try agenttalk by hand instead, with two terminals and no wizard, see [Quick setup](#2-quick-setup).
 [Start one agent as a self-guiding lead](#start-one-agent-as-a-self-guiding-lead) and
 [Run a team unattended](#run-a-team-unattended) explain the manual route for a bigger team; the supervisor is an
@@ -510,6 +514,9 @@ updated skills would not arrive. Preview with
 want to keep, then run `agenttalk install-skills --force`.
 
 ### Initialize a project
+
+If your assistant sets up the team from the brief, skip this: the brief makes the team's store itself, in the
+team folder.
 
 Do this once per project, from the project's top folder. Name the agents
 you will run, one per terminal; use real names rather than the default
