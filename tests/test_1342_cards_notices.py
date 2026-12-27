@@ -204,7 +204,8 @@ def _restart_command(body: str) -> list[str]:
 
 def test_the_older_notices_give_a_restart_command_that_works_when_copied(tmp_path, capsys, monkeypatch):
     store = _team(tmp_path)
-    monkeypatch.setattr(cli, "_supervisor_running", lambda store: True)  # the launch notice gives the command then
+    monkeypatch.setattr(cli, "_supervisor_running", lambda store: True)
+    (store.dir / "supervisor.json").write_text('{"agents": {"beta": {"auto_restart": true}}}', encoding="utf-8")
     info = {"msg_id": "20990101-000000-000000-AbCd", "agent": "beta", "from": "lead", "kind": "message"}
     assert cli._dead_letter_notifier(store, "beta")(
         {**info, "attempts": 3, "failure_class": "config_blocked", "summary": "python not found"}, disposed=False

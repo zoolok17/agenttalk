@@ -16616,9 +16616,8 @@ def _dead_letter_notifier(store, agent: str):
                     f"from {info.get('from')} (kind={info.get('kind')}, "
                     f"attempts={info.get('attempts')}). Cursor is unchanged; the message "
                     "was NOT committed or disposed. "
-                    f"Command/error/remediation: {pc.line(summary)}. After repairing the child "
-                    "bus invocation/config, run: "
-                    + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=ag, f=target)
+                    f"Command/error/remediation: {pc.line(summary)}. "
+                    + _restart_advice(store, agent, target, parked=True)
                 )
                 store.send(sender=agent, recipient=target, kind="question",
                            subject="wrapper config-blocked", body=body, _single_wait=True,
@@ -16754,6 +16753,38 @@ def _supervisor_running(store) -> bool:
     return rec is not None and not _owner_identity_gone(rec.get("pid"), rec.get("pid_start"))
 
 
+def _restart_advice(store, agent: str, target: str, *, parked: bool) -> str:
+    """#1359: show the command only if the reader may ask and the supervisor manages restarts for this agent."""
+    from agenttalk import supervisor as sup
+
+    what = "cause of the block" if parked else "launch config"
+    stop, naming = "stop the parked copy (stop a running supervisor first, or it can start the copy again), ", ""
+    again = f"start {agent} again by hand, the way it was started (for example the same agenttalk wrap command)"
+    with contextlib.suppress(Exception):    # unsure who may act: words, and the notice still goes
+        manual = (f"repair the {what} as the remediation says, then {'stop the parked copy and ' if parked else ''}"
+                  f"start {agent} again the way it was started (for example the same agenttalk wrap command)")
+        if not _supervisor_running(store):
+            return "No supervisor is running, so agenttalk request-restart would do nothing: " + manual
+        entry = _load_supervisor_config(store).get("agents", {}).get(agent, {})
+        if not entry.get("auto_restart"):
+            return f"This supervisor does not restart {agent}. Please " + manual
+        if sup.resolve_restart_request_authority(store, target)["authority_result"] == "authorized":
+            if agent not in store.protected_agents():
+                return (f"After repairing the {what}, run: "
+                        + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=agent, f=target))
+            waits = (f"The request waits while the supervisor sees a recent report from {agent} (its heartbeat), and a "
+                     "blocked copy goes on reporting while it runs. Without a recent report, the supervisor may stop a "
+                     f"copy that still runs and start {agent} again. To skip that wait, also add "
+                     "--acknowledge-live-protected-kill.")
+            return (f"{agent} is protected, so restarting it is your decision. After repairing the {what}, see "
+                    "agenttalk request-restart --help. To ask for a restart, name yourself with --from and add "
+                    f"--force-protected. {waits}")
+        if not store.operator_facing():
+            naming = " Or the person names an operator-facing agent with the roster command, and that agent asks."
+    return (f"You may not be able to request this restart. Ask the person to repair the {what}, "
+            f"{stop if parked else ''}then {again}.{naming}")
+
+
 def _launch_config_blocked_notifier(store, agent: str):
     """Operator escalation for a pre-loop wrapper launch preflight failure."""
     def emit(summary: str) -> bool:
@@ -16761,23 +16792,12 @@ def _launch_config_blocked_notifier(store, agent: str):
             target = store.stopped_agent_notice_recipient(agent)
             if not target or target == agent:
                 return False
-            # #508 item 2: request-restart only asks a supervisor to relaunch
-            # the agent, so without one it would do nothing.
-            if _supervisor_running(store):
-                next_step = ("After repairing the launch config, run: "
-                             + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=agent, f=target))
-            else:
-                next_step = (
-                    "No supervisor is running, so agenttalk request-restart would "
-                    "do nothing: repair the launch config as the remediation says, "
-                    f"then start {agent} again the way it was started (for example "
-                    "the same agenttalk wrap command)"
-                )
             body = (
                 f"[wrapper-launch-config-blocked] agent {agent} did not enter the "
                 "wrapper loop because launch/runtime preflight failed before any "
                 "message was consumed. Cursor, attempts, and dead-letter state are "
-                f"unchanged. Command/error/remediation: {summary}. {next_step}"
+                f"unchanged. Command/error/remediation: {summary}. "
+                + _restart_advice(store, agent, target, parked=False)
             )
             store.send(
                 sender=agent,
