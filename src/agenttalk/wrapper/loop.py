@@ -30,7 +30,7 @@ from agenttalk import printed_commands as pc
 from agenttalk import reply_transport
 from agenttalk.store import LockContention, fresh_request_id
 
-from . import draft_proof, recv_api, usage_park
+from . import draft_proof, missing_answer, recv_api, usage_park
 
 # Failure taxonomy (dead-letter, design q-bfdb1bbc3638). A FAILED drive is
 # classified so the loop can tell a POISON message (auto dead-letter at K_poison) from
@@ -2710,6 +2710,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         store.record_attempt_start(agent, record, attempt_id=attempt_id,
                                    at=now_iso(),
                                    **({} if usage_probe is None else {"usage_probe": usage_probe}))
+        turn_started = time.time_ns()
         outcome = _as_outcome(drive(record))
         if (outcome.ok or outcome.failure_class != CLASS_INFRA) and _outage_state():
             _outage_state("clear")
@@ -2832,6 +2833,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 sleep(fail_sleep)
                 fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                 continue
+            missing_answer.notify(store, agent, record, gate=legacy_gate_resolution,
+                                  told=draft_reason_code is not None, sleep=sleep, started=turn_started)
             _disposed(record, site="plain_commit", counted_turn=True)
             if on_health_idle is not None and (draft_reason_code is not None or stray_draft_warnings):
                 health_kwargs = {}
@@ -3531,6 +3534,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         # _with_reply_draft, so its ledger-less preservation gate (see there) can see
         # THIS attempt's "previously interrupted" fact on the record itself.
         record = _with_reply_draft(store, agent, _with_interruption_context(record))
+        turn_started = time.time_ns()
         outcome = _as_outcome(drive(record))
         _note_interruption(outcome)
         # connector P2 (final head): one-shot is LEDGER-LESS, so the FIX 5
@@ -3613,6 +3617,8 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                     continue
             else:
                 recv_api.commit(store, agent, record)   # SCOPED: thread-seen only
+            missing_answer.notify(store, agent, record, gate=legacy_gate_resolution,
+                                  told=draft_reason_code is not None, sleep=sleep, started=turn_started)
             _runtime_idle()
             last_hb = clock()
             fail_sleep = idle_interval
