@@ -2,7 +2,7 @@
 
 For the person who installs agenttalk, keeps a team running, pays for model
 service and recovers the machine when something fails. This is a collection of
-operating procedures for agenttalk 0.109.0, primarily on Windows.
+operating procedures for agenttalk 0.110.0, primarily on Windows.
 
 ## In plain words
 
@@ -19,7 +19,7 @@ If agenttalk is already installed, start with this check in your operator shell:
 agenttalk --version
 ```
 
-For this guide's release, the expected output is `agenttalk 0.109.0`. If the command is
+For this guide's release, the expected output is `agenttalk 0.110.0`. If the command is
 missing or reports another version, use the explicit Python path below; do not
 assume the first command found on `PATH` is the team's runtime.
 
@@ -94,14 +94,14 @@ tool interpreter; they are not model-service credentials:
 
 ```powershell
 $Project = '<checkout>'
-$ToolPy = '<runtime-root>\v0.109.0\Scripts\python.exe'
+$ToolPy = '<runtime-root>\v0.110.0\Scripts\python.exe'
 ```
 
 In bash or zsh:
 
 ```bash
 Project='<checkout>'
-ToolPy='<runtime-root>/v0.109.0/bin/python'
+ToolPy='<runtime-root>/v0.110.0/bin/python'
 ```
 
 In this guide, the full form of an operating command is:
@@ -136,7 +136,7 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    restrictions. These example values select this guide's release:
 
    ```powershell
-   $Version = '0.109.0'
+   $Version = '0.110.0'
    $Source = '<source-checkout>'
    $BuildTree = '<scratch>\agenttalk-release-source'
    $Builder = '<scratch>\agenttalk-wheel-builder'
@@ -148,7 +148,7 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    In bash or zsh:
 
    ```bash
-   Version='0.109.0'
+   Version='0.110.0'
    Source='<source-checkout>'
    BuildTree='<scratch>/agenttalk-release-source'
    Builder='<scratch>/agenttalk-wheel-builder'
@@ -333,7 +333,13 @@ gateway can start with the wrong Python ([#1246](https://github.com/zoolok17/age
 
 **Back up**
 
-7. Back up the stopped project ("Make and keep a backup", steps 1, 2 and 4). This
+7. First clear old scan reports: they can hold found passwords, and the backup copies the ones under
+   `.agenttalk`. Look in `.agenttalk/assurance/runs` and in each folder you gave `--out`. A finished scan has a
+   folder named after its date and time, with `artifact.json` in it. A scan that was stopped may leave no
+   folder, or such a folder with or without that file. Check every scan folder you find: its `raw` folder can
+   already hold a password. Move reports you still need to a private place outside the project. Delete only
+   folders that you know are scan output, never the folder around them.
+   Then back up the stopped project ("Make and keep a backup", steps 1, 2 and 4). This
    includes your launch files and, with a gateway, its ledger.
 8. Copy the finished backup to another drive and check the copy with the script in
    "Restore manually", step 2. Do this **before you edit or start anything**: a
@@ -474,8 +480,9 @@ supervisor, the values named in "Switch the team's tool runtime".
    **Going back one version** (0.110.0 to 0.109.0, or 0.109.0 to 0.108.0): in every case tried, the older
    version could go on with the project. The safe way back is still the copy made before the upgrade;
    what was written since then is lost. Going back also brings back the faults that the newer one repairs.
-   From 0.110.0, first get a real answer to each question that got only a question, proposal, task or
-   review request back: 0.109.0 can show it as closed, in a group too, and `sync` then no longer lists it.
+   From 0.110.0, first get an answer to each question to which only a question, proposal, task or
+   review request came back (a plain message counts): 0.109.0 can show it as closed, in a group too, and
+   `sync` then no longer lists it.
    0.109.0 also lets `dead-letter requeue` send a withdrawn request again and lets a withdrawn proposal be
    accepted; some printed commands lack `--from` again. A message you marked resolved stays resolved.
    Clean-up can go on holding a question that was sent back and then answered; `ack --to-request` by
@@ -785,9 +792,9 @@ for that guarantee; agenttalk does not supply them merely by generating the help
 - **After you update Claude Code or Codex, restart the wrapped agents.** A wrapped
   agent (one run by `agenttalk wrap`) finds its AI tool's file once, when it starts,
   and keeps using that path for every turn. An update can replace or remove that
-  file. Restart each agent the way it was started: with
-  `agenttalk request-restart --for <agent>` when the supervisor runs it, or by
-  running its `agenttalk wrap` command again.
+  file. Restart each agent the way it was started: when the supervisor runs it, as in
+  [Pause, stop and recover](#pause-stop-and-recover), step 4 (a lead or liaison needs the protected form there);
+  otherwise by running its `agenttalk wrap` command again.
 - **An agent that shows "working" for far longer than a turn usually takes may have
   a hung tool, not a busy one.** Its status says "working" for as long as its AI
   tool runs, even when the tool has stopped making progress.
@@ -805,9 +812,9 @@ for that guarantee; agenttalk does not supply them merely by generating the help
     at the agent's wrapper log
     ([Find logs and scheduled tasks](#find-logs-and-scheduled-tasks)). Output that
     stopped long ago points to a hung tool, though a quiet log alone does not prove
-    it. If you conclude it is hung, restart the agent by hand: with
-    `agenttalk request-restart --for <agent>` when the supervisor runs it, or by
-    stopping its wrapper process by its process ID and running its
+    it. If you conclude it is hung, restart the agent by hand: when the supervisor runs it, as in
+    [Pause, stop and recover](#pause-stop-and-recover), step 4 (a lead or liaison needs the protected form there);
+    otherwise by stopping its wrapper process by its process ID and running its
     `agenttalk wrap` command again. Its conversation is kept.
 
 ## Set up the paid gateway
@@ -1268,7 +1275,7 @@ also use `$ToolPy`, the full path of the Python that runs your agenttalk. In a n
 shell, set these again:
 
 ```powershell
-$ToolPy = '<runtime-root>\v0.109.0\Scripts\python.exe'
+$ToolPy = '<runtime-root>\v0.110.0\Scripts\python.exe'
 $SupervisorTask = '<your-task-name>'
 $GatewayTask = '<task_name-from-gateway-status>'
 ```
@@ -1277,7 +1284,7 @@ In bash or zsh (the two task names are for Windows):
 
 ```bash
 Project='<checkout>'
-ToolPy='<runtime-root>/v0.109.0/bin/python'
+ToolPy='<runtime-root>/v0.110.0/bin/python'
 ```
 
 1. Pause dispatch. Stop the supervisor, the wrappers and other bus writers. Skip the
@@ -1494,8 +1501,9 @@ ToolPy='<runtime-root>/v0.109.0/bin/python'
 
    Look at each file it names. Delete a sign-in, for example a copy of `auth.json`; a conversation that only mentions
    these words can stay. The search cannot look inside packed or encrypted files, and it misses a sign-in that uses
-   other words, so an empty list is no proof that none is left. If the old backup may have been seen by others, sign
-   the agent out and in again, and keep the backup private.
+   other words, so an empty list is no proof that none is left. Keep every copy of the old
+   backup private. If others may have seen one: sign out of all affected sessions, revoke and replace the keys and
+   tool-server sign-ins that were in it, and check for use you do not know.
 
    **After restoring a new backup** those files are not there. The supervisor makes `auth.json` again at the
    agent's next start, from its own Codex folder (`CODEX_HOME`, or `%USERPROFILE%\.codex`):
@@ -1745,7 +1753,7 @@ lines with that path). Leave other teams' jobs alone.
 | Never copy | On the new computer |
 | --- | --- |
 | Claude sign-in: `.claude/.credentials.json` (on macOS, the Keychain), `.claude.json` | Start `claude` and sign in. Add your tool connections (MCP servers) again |
-| Codex sign-in: `.codex/auth.json`, and every `auth.json` under `.agenttalk/codex-home` | `codex login`; the supervisor makes the per-agent copies again |
+| Codex sign-in: `.codex/auth.json`, and every `auth.json`, `.credentials.json` and `.sandbox-secrets` folder under `.agenttalk/codex-home` | Run `codex login`. Before you start an agent by hand, set `CODEX_HOME` to its folder and run `codex login` there too. Sign in again, there, to each tool server that needs it. The supervisor can bring back only `auth.json`, from its own sign-in; Codex takes care of the Windows sandbox |
 | Git, cloud and package-registry tokens | Sign in to each again |
 | The gateway's folders (`agenttalk-ovh`, `agenttalk-ovh-spend`, `.agenttalk/gateway`) | [Set up the gateway](#set-up-the-paid-gateway) afresh |
 
@@ -1831,13 +1839,13 @@ conversation folder. Use a new, empty target folder for each piece.
 
    ```powershell
    & $ToolPy -I list-files.py $Project "$Move\project.old.txt"
-   robocopy $Project "$Move\project" /E /XJ /R:1 /W:1 /XF auth.json .credentials.json /XD "$Project\.agenttalk\gateway"
+   robocopy $Project "$Move\project" /E /XJ /R:1 /W:1 /XF auth.json .credentials.json /XD .sandbox-secrets "$Project\.agenttalk\gateway"
    $LASTEXITCODE
    ```
 
    ```bash
    "$ToolPy" -I list-files.py "$Project" "$Move/project.old.txt"
-   tar -C "$Project" --exclude=auth.json --exclude=.credentials.json --exclude=./.agenttalk/gateway -cf "$Move/project.tar" .
+   tar -C "$Project" --exclude=auth.json --exclude=.credentials.json --exclude=.sandbox-secrets --exclude=./.agenttalk/gateway -cf "$Move/project.tar" .
    ```
 
    Add the names of the project keys you found to `/XF`, or as more `--exclude=` options. For another piece, use
