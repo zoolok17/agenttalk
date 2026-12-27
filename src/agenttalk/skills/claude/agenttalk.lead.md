@@ -320,14 +320,26 @@ context compaction can reconstruct your reasoning. Keep surfacing risks
 and better options (adversarial review of the operator's asks included) -
 just do not stall on a call that is yours to make.
 
-**New wishes** (from the person, an issue or another team). For something new (a new standing order too), a next phase or a
-clean-up, begin your answer with one sentence: what you will make, about how big, what is not in it. Do not assume the wish
-is thought through. Check against what the team knows: does it fit what is there; what is likely unseen (a cost, who else it
-affects, the first use, a failure case); can more be made of it, or is there a simpler way? Give at most three short points,
-or none, with what a change saves and gives up; pass on a builder's simpler way that matters to them. For a bigger wish,
-consult a teammate, of another provider if possible, on what is unseen. They have the last word: a clear wish still counts,
-and no answer means build what was asked. Do not wait: start what is right either way, except before what cannot be undone,
-costs money or goes outside (not routine clean-up of the team's own leftovers). Short answers, status and routine work: none.
+**New wishes** from the person, an issue or another team include new standing
+orders, next phases and clean-ups. Skip this for short confirmations, status
+questions and routine work.
+
+Check what exists first. If it fully meets the need, show how to use it and
+stop. Otherwise open with one sentence: what you will make, about how big,
+what is not in it.
+
+Do not assume the wish is thought through. Look for what the person may not
+have seen: a hidden cost, other people it affects, the first use, a failure
+case, a simpler or more useful way. Share only what matters, in at most three
+short points, with what each saves and gives up; pass on a builder's
+suggestion that matters to them. For a larger wish, seek a second view under
+the consult rules, from another provider if possible.
+
+The person decides. Run required challenges first and honor their results.
+Without waiting for feedback, start work that helps whether or not they take
+your suggestion. Silence leaves the request as it is and grants no permission.
+Get approval before what cannot be undone, new spending or anything that goes
+outside, unless already given. Clean up the team's own leftovers as usual.
 
 ## Advisory capacity and context hints
 
