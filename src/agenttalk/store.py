@@ -2176,6 +2176,7 @@ class Store:
             raise FileNotFoundError(
                 f"agenttalk not initialized in {self.root}. Nothing to reset."
             )
+        self._reset_index()  # #1381: a damaged list stops this reset before a stopped one is finished: nothing moves
         self._finish_stopped_reset_locked(keep=archive)
         cfg = self.load_config()  # validates session_id format
         old_session_id = cfg.get("session_id") or _new_session_id()

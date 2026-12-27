@@ -135,3 +135,28 @@ def test_same_lines_a_list_that_really_changed_does_not_say_its_lines_look_the_s
     store.send(sender="lead", recipient="beta", kind="question", body="?", meta={"request_id": "r-2"})
     rc, _, err = _run(capsys, store, "reset", "--seen-list", mark)
     assert rc == 2 and "the list has changed since" in err and "look the same" not in err, err
+
+
+def test_r2_a_damaged_index_stops_the_reset_before_it_finishes_a_stopped_one(tmp_path, capsys, monkeypatch):
+    """The maintainers' second trial: a reset stopped half-way, then its index was damaged. The next reset finished the
+    stopped one first (its folders went into the archive), then refused itself and said that nothing had moved. Now the
+    damaged index stops the new reset before it finishes the stopped one, so "nothing was sent or moved" is true."""
+    store = _team(tmp_path)
+    store.send(sender="lead", recipient="alpha", kind="message", body="hello")
+    _read_all(store)
+
+    def power_cut(self, cfg):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as cut, pytest.raises(KeyboardInterrupt):
+        cut.setattr(Store, "_reset_new_session", power_cut)
+        store.reset()
+    session, aside = store.load_config()["session_id"], sorted(p.name for p in store.dir.glob("*.reset-*"))
+    assert aside, "the reset did not stop half-way"
+    (store.dir / "reset-index.json").write_text("{broken", encoding="utf-8")
+    rc, _, err = _run(capsys, store, "reset", "--seen-list", _mark(_run(capsys, store, "reset")[2]))
+    text = " ".join(err.split())
+    assert rc == 2 and "reset-index.json" in text and "To go on, restore it or move it out" in text, text
+    assert "nothing was sent or moved" in text and "a stopped reset is now finished" not in text, text
+    assert sorted(p.name for p in store.dir.glob("*.reset-*")) == aside and store.load_config()["session_id"] == session
+    assert not [p for p in (store.dir / "archived").rglob("*") if p.is_file()]  # nothing moved yet

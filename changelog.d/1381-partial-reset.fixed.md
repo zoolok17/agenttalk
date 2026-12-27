@@ -8,5 +8,6 @@
   an agent finishes the move. The help of `agenttalk reset` now begins with "Stop the agents first". When the list of
   open work has changed but its lines look the same, for example after a second question under a listed number, the
   reset now says that what changed lies behind the lines. The mark in the command it prints to go on is now 12
-  characters long. The manual explains the extra, nearly empty archive folder that a reset leaves when it goes on
-  after a stopped reset.
+  characters long. If the list of archived requests is damaged, the reset now stops before it finishes a stopped
+  reset, so its message that nothing moved is true; before, it finished the stopped reset first and then said so. The
+  manual explains the extra, nearly empty archive folder that a reset leaves when it goes on after a stopped reset.
