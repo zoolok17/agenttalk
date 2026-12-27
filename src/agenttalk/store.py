@@ -41,6 +41,7 @@ from datetime import datetime, timedelta, timezone
 from functools import partial, wraps
 from pathlib import Path
 
+from agenttalk import barrier_advice
 from agenttalk import health as _health
 from agenttalk import printed_commands as pc
 from agenttalk import gates as _gates
@@ -1900,10 +1901,9 @@ def _damaged_advice(names, idless, *, warning=False, broadcast=False):
     invalid = ""
     if set(names) - idless:  # prune moves EVERY damaged file, so another request's withdrawal would be lost too (#1354)
         invalid = (" Each damaged file may be a withdrawal (rescind), of this request or of another one: "
-                   "agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders.")
-        if not warning:
-            invalid += " If one is a withdrawal, leave the files and send work that is still wanted as a new request."
-        invalid += " Only when none is, set them aside with agenttalk prune --invalid."
+                   "look into each, or ask the senders. ")
+        follow_up = "leave new requests to the lead" if warning else "use a new request id for work still wanted"
+        invalid += barrier_advice.damaged_barrier_steps(follow_up).replace("\n", " ")
     valid = ""
     if idless.intersection(names):
         valid = " A valid rescind (cancellation) has no request id; "
@@ -1911,7 +1911,8 @@ def _damaged_advice(names, idless, *, warning=False, broadcast=False):
                   "check whether you meant to cancel the request.")
         if not warning:
             valid += " If not, use a new request id and omit supersedes."
-    return f"{prefix}inspect message files {files}.{invalid}{valid}" + (" Then send it again." if not warning else "")
+    retry = "" if warning or invalid else " Then send it again."
+    return f"{prefix}inspect message files {files}.{invalid}{valid}{retry}"
 
 
 class CompactMoveError(OSError):
