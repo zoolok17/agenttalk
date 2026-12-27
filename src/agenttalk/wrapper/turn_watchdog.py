@@ -27,6 +27,7 @@ SEMANTICS (leaves-first, start-time guarded) are mirrored here in pure Python.
 """
 from __future__ import annotations
 
+import math
 import os
 import subprocess  # nosec B404
 import sys
@@ -41,7 +42,7 @@ from agenttalk import supervisor_lifecycle
 
 # A snapshot maps pid -> {"ppid": int, "name": str, "create_epoch": float | None}.
 # ``create_epoch`` is POSIX seconds (the adapter normalizes OS-specific time); None when
-# the OS did not report it (then age falls back to first-seen, best-effort).
+# the OS did not report it (then we cannot confirm the parent).
 Snapshot = dict
 
 
@@ -126,6 +127,11 @@ def descendants_of(snapshot: Snapshot, root_pid: int) -> list[int]:
     children: dict[int, list[int]] = {}
     for pid, info in snapshot.items():
         ppid = (info or {}).get("ppid")
+        parent = (snapshot.get(ppid) or {}).get("create_epoch")
+        child = (info or {}).get("create_epoch")
+        # Whole seconds can tie. Windows rounds both down and ps uses one clock reading for the list.
+        if not all(type(t) in (int, float) and math.isfinite(t) for t in (parent, child)) or child < parent:
+            continue
         children.setdefault(ppid, []).append(pid)
     out: list[int] = []
     seen: set[int] = set()
@@ -138,18 +144,6 @@ def descendants_of(snapshot: Snapshot, root_pid: int) -> list[int]:
         out.append(pid)
         stack.extend(children.get(pid, []))
     return out
-
-
-def _descendant_age(info: dict, now: float, first_seen: float | None) -> float | None:
-    """Age in seconds of a descendant. PREFER OS create-time (always current truth, so a
-    reused pid reads as young); fall back to first-seen only when create-time is missing.
-    None when neither is known (then it cannot satisfy the age gate)."""
-    ce = (info or {}).get("create_epoch")
-    if isinstance(ce, (int, float)) and not isinstance(ce, bool):
-        return max(0.0, now - float(ce))
-    if first_seen is not None:
-        return max(0.0, now - first_seen)
-    return None
 
 
 @dataclass(frozen=True)
@@ -166,7 +160,6 @@ def evaluate(snapshot: Snapshot | None, *, root_pid: int, root_start: object,
     """PURE two-factor decision. FAIL-OPEN: returns ``fire=False`` whenever the snapshot is
     missing, the root is gone, the root start-time does not match (pid reuse), or no aged
     tool descendant is present."""
-    first_seen = first_seen or {}
     if elapsed < cfg.turn_elapsed_seconds:
         return WatchdogDecision(False, "turn within elapsed bound")
     if not snapshot:
@@ -182,8 +175,8 @@ def evaluate(snapshot: Snapshot | None, *, root_pid: int, root_start: object,
         info = snapshot[pid]
         if not is_tool_like_descendant(info.get("name")):
             continue
-        age = _descendant_age(info, now, first_seen.get(pid))
-        if age is not None and age >= cfg.tool_descendant_alive_seconds:
+        age = max(0.0, now - info["create_epoch"])
+        if age >= cfg.tool_descendant_alive_seconds:
             trigger = {"pid": pid, "name": info.get("name"), "age": age}
             break
     if trigger is None:
@@ -402,7 +395,6 @@ class TurnWatchdog:
         self._wall = wall_clock
         self._on_fire = on_fire
         self._stop = threading.Event()
-        self._first_seen: dict[int, float] = {}
         self.result: dict | None = None
         self._thread = threading.Thread(target=self._run, name="turn-watchdog", daemon=True)
 
@@ -427,12 +419,8 @@ class TurnWatchdog:
             elapsed = self._clock() - start
             snap = self._snapshot_fn()
             now = self._wall()
-            if snap:
-                for pid in snap:
-                    self._first_seen.setdefault(pid, now)
             decision = evaluate(snap, root_pid=self._root_pid, root_start=self._root_start,
-                                elapsed=elapsed, now=now, cfg=self._cfg,
-                                first_seen=self._first_seen)
+                                elapsed=elapsed, now=now, cfg=self._cfg)
             if decision.fire and not self._stop.is_set():
                 self._fire(decision, elapsed)
                 return

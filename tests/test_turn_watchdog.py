@@ -198,9 +198,9 @@ def test_non_codex_descendant_above_age_fires_and_kills_leaves_first() -> None:
 
 
 def test_only_deep_descendant_aged_fires_on_it() -> None:
-    # pwsh is YOUNG (recent create), only the node REPL is aged -> node is the trigger
+    # The older runner is excluded, but its tool can still trigger the watchdog.
     snap = _snap((ROOT, 1, "codex.exe", 0.0),
-                 (2001, ROOT, "pwsh.exe", 9950.0),
+                 (2001, ROOT, "codex-command-runner.exe", 8950.0),
                  (2002, 2001, "node.exe", 9000.0))
     d = evaluate(snap, root_pid=ROOT, root_start=0.0, elapsed=9999.0, now=10_000.0, cfg=CFG)
     assert d.fire and d.trigger["name"] == "node.exe"
@@ -241,12 +241,42 @@ def test_unknown_named_descendant_is_a_candidate() -> None:
                     now=10_000.0, cfg=CFG).fire
 
 
-def test_first_seen_fallback_ages_when_create_time_missing() -> None:
+def test_first_seen_cannot_prove_parentage_when_create_time_missing() -> None:
     snap = _snap((ROOT, 1, "codex.exe", 0.0), (2001, ROOT, "node.exe", None))
-    # no create_epoch -> use first_seen (700s ago >= 600) to age it
     d = evaluate(snap, root_pid=ROOT, root_start=0.0, elapsed=9999.0, now=10_000.0,
                  cfg=CFG, first_seen={2001: 9300.0})
-    assert d.fire
+    assert not d.fire
+
+
+@pytest.mark.parametrize("start", [50_000, 94_999, None, float("nan")])
+def test_unverified_branch_cannot_trigger_stop(start) -> None:
+    snap = _snap((10, 1, "codex", 95_000), (90, 10, "tool", start), (91, 90, "worker", 96_000))
+    d = evaluate(snap, root_pid=10, root_start=95_000, elapsed=5000, now=100_000, cfg=CFG)
+    assert not d.fire and not d.kill_order
+
+
+@pytest.mark.parametrize("start", [95_499, None])
+def test_valid_tool_triggers_stop_without_unverified_middle_branch(start) -> None:
+    snap = _snap((10, 1, "codex", 95_000), (11, 10, "tool", 95_000),
+                 (12, 10, "codex", 95_500), (90, 12, "other", start), (91, 90, "worker", 96_000))
+    d = evaluate(snap, root_pid=10, root_start=95_000, elapsed=5000, now=100_000, cfg=CFG)
+    stopped = []
+    twd.kill_targets(d.kill_order, start_fn=lambda pid: snap[pid]["create_epoch"],
+                     killer=lambda pid: stopped.append(pid) or True)
+    assert sorted(stopped[:-1]) == [11, 12] and stopped[-1] == 10
+    assert d.trigger["pid"] == 11
+
+
+def test_unknown_parent_start_cannot_establish_a_link() -> None:
+    snap = _snap((10, 1, "codex", None), (90, 10, "tool", 95_000))
+    assert twd.descendants_of(snap, 10) == []
+
+
+def test_ps_keeps_equal_whole_seconds_and_skips_unreadable_times(monkeypatch) -> None:
+    rows = "10 1 5000 codex\n11 10 5000 tool\n12 10 - other\n13 12 4000 worker\n14 10 5001 older"
+    monkeypatch.setattr(twd, "_run", lambda argv, timeout: rows)
+    monkeypatch.setattr(twd.time, "time", lambda: 100_000.75)
+    assert twd.descendants_of(twd._snapshot_posix(5), 10) == [11]
 
 
 # ----------------------------------------------------------- config resolution
@@ -666,7 +696,7 @@ def test_proc_stream_watchdog_stays_armed_after_stdout_eof_until_root_exit() -> 
         root = int(spawned["pid"])
         return _snap(
             (root, 1, "codex.exe", 1000.0),
-            (root + 1_000_000, root, "node.exe", 0.0),
+            (root + 1_000_000, root, "node.exe", 1000.0),
         )
 
     def kill(targets):
@@ -1079,7 +1109,7 @@ def test_proc_stream_does_not_wake_until_reported_root_kill_is_confirmed() -> No
         root = spawned["pid"]
         return _snap(
             (root, 1, "codex.exe", 1000.0),
-            (root + 1_000_000, root, "node.exe", 0.0),
+            (root + 1_000_000, root, "node.exe", 1000.0),
         )
 
     # Model the real signal-vs-exit race: kill_targets reports every requested PID
@@ -1153,7 +1183,7 @@ def test_proc_stream_watchdog_reaps_stdout_when_inherited_writer_survives() -> N
         return _snap(
             (root, 1, "codex.exe", 1000.0),
             (writer, root, "conhost.exe", 1000.0),
-            (root + 1_000_000, root, "node.exe", 0.0),
+            (root + 1_000_000, root, "node.exe", 1000.0),
         )
 
     def kill(targets):
@@ -1390,7 +1420,7 @@ def _run_held_pipe_wrapper(
             now = time.time()
             return _snap(
                 (ROOT, 1, "codex.exe", now),
-                (2001, ROOT, "node.exe", 0.0),
+                (2001, ROOT, "node.exe", now),
             )
 
         def kill(targets):
