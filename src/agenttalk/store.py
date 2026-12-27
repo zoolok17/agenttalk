@@ -59,6 +59,16 @@ _id_boundary = threading.local()
 logger = logging.getLogger(__name__)
 
 
+def write_observation(name, write, *args) -> bool:
+    """A missing status update must not interrupt a turn or its answer."""
+    try:
+        write(*args)
+        return True
+    except OSError as exc:
+        print(f"agenttalk: could not save {name}. {exc}", file=sys.stderr)
+        return False
+
+
 def _write_waiting_warning(text):
     stream = sys.stderr
     if stream is None:
@@ -7380,7 +7390,7 @@ class Store:
         _atomic.write_text.)
         """
         p = self.state_dir / f"{agent}.heartbeat"
-        _atomic_write_text(p, _now_iso())
+        write_observation(p.name, _atomic_write_text, p, _now_iso())
 
     def read_heartbeat(self, agent: str) -> datetime | None:
         """Return the parsed heartbeat timestamp, or None if absent/unreadable."""
