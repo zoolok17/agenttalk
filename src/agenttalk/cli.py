@@ -6295,6 +6295,11 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
                     continue  # the checkout's own Git metadata only (a file in a linked checkout), see the docstring
                 info = entry.stat(follow_symlinks=False)
                 attributes = getattr(info, "st_file_attributes", 0)
+                # A cloud folder can hide a store. Even listing it can ask for more names or return too few.
+                # Windows can hide the reparse bit (0x400) but still report recall on data access (0x400000).
+                if (attributes & (0x400 | 0x400000) and stat.S_ISDIR(info.st_mode)
+                        and not _entry_names_another_place(info)):
+                    raise OSError(f"{entry.path} could not be looked into because its contents may be incomplete")
                 is_link = stat.S_ISLNK(info.st_mode) or bool(attributes & 0x400)  # 0x400: a reparse point
                 if is_link:
                     if _is_store_folder_name(entry.name):
