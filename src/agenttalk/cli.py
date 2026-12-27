@@ -1236,7 +1236,8 @@ def _gather_status(store: Store) -> dict:
     }
     if os.name == "nt" and (
         (store.dir / psh.SELECTION_FILENAME).exists()
-        or (store.dir / "supervisor.ps1").exists()
+        or any((store.dir / name).exists() for name in ("supervisor.json", *_sup.ARTIFACT_RELATIVE_PATHS))
+        or dr._wrapper_loop_evidence(store)[0]
     ):
         try:
             host = supervisor_lifecycle.read_selected_host(store)
@@ -1249,7 +1250,7 @@ def _gather_status(store: Store) -> dict:
         except (OSError, supervisor_lifecycle.SupervisorLifecycleError) as exc:
             payload["powershell_host"] = {
                 "status": "error",
-                "warning": str(exc),
+                "warning": str(exc) if isinstance(exc, TimeoutError) else f"{psh.HANG_EFFECT}. {exc}",
             }
     if coordination_items:
         payload["coordination_stalls"] = coordination_items

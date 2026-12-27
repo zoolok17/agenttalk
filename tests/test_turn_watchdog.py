@@ -68,8 +68,7 @@ def test_watchdog_cache_uses_new_selection_or_unavailable_never_cached_a(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("AGENTTALK_ROOT", str(tmp_path))
-    monkeypatch.setattr(twd, "Store", _WatchdogSelectionStore)
+    store = _WatchdogSelectionStore(tmp_path)
     twd._PWSH_CACHE = None
     spawned: list[str] = []
     monkeypatch.setattr(
@@ -86,8 +85,8 @@ def test_watchdog_cache_uses_new_selection_or_unavailable_never_cached_a(
         lambda store: next(reads),
     )
 
-    assert twd._run_selected_pwsh("one", 1.0) == "ok"
-    assert twd._run_selected_pwsh("two", 1.0) == "ok"
+    assert twd._run_selected_pwsh("one", 1.0, store) == "ok"
+    assert twd._run_selected_pwsh("two", 1.0, store) == "ok"
     assert spawned == [a["path"], b["path"]]
     assert twd._PWSH_CACHE["key"][1:] == (2, "b" * 64)
 
@@ -96,8 +95,7 @@ def test_watchdog_selection_change_during_final_recheck_fails_open(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("AGENTTALK_ROOT", str(tmp_path))
-    monkeypatch.setattr(twd, "Store", _WatchdogSelectionStore)
+    store = _WatchdogSelectionStore(tmp_path)
     twd._PWSH_CACHE = None
     spawned: list[str] = []
     monkeypatch.setattr(
@@ -114,7 +112,7 @@ def test_watchdog_selection_change_during_final_recheck_fails_open(
         lambda store: next(reads),
     )
 
-    assert twd._run_selected_pwsh("probe", 1.0) is None
+    assert twd._run_selected_pwsh("probe", 1.0, store) is None
     assert spawned == []
     assert twd._PWSH_CACHE is None
 
@@ -125,8 +123,7 @@ def test_watchdog_selection_validation_error_fails_open(
     monkeypatch: pytest.MonkeyPatch,
     reason: str,
 ) -> None:
-    monkeypatch.setenv("AGENTTALK_ROOT", str(tmp_path))
-    monkeypatch.setattr(twd, "Store", _WatchdogSelectionStore)
+    store = _WatchdogSelectionStore(tmp_path)
     twd._PWSH_CACHE = {"key": ("old", 1, "a" * 64), "path": "A"}
     monkeypatch.setattr(
         twd.supervisor_lifecycle,
@@ -140,7 +137,7 @@ def test_watchdog_selection_validation_error_fails_open(
         "_run",
         lambda *args, **kwargs: pytest.fail("an invalid selection must never execute"),
     )
-    assert twd._run_selected_pwsh("probe", 1.0) is None
+    assert twd._run_selected_pwsh("probe", 1.0, store) is None
     assert twd._PWSH_CACHE is None
 
 
@@ -148,7 +145,7 @@ def test_windows_proc_start_selection_failure_is_no_kill_authority(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(twd.sys, "platform", "win32")
-    monkeypatch.setattr(twd, "_run_selected_pwsh", lambda command, timeout: None)
+    monkeypatch.setattr(twd, "_run_selected_pwsh", lambda command, timeout, store: None)
     assert twd.proc_start(1234) is None
 
 
@@ -514,6 +511,47 @@ _COMPLETED = [
 ]
 _WD_RESULT = {"fired": True, "summary": "turn watchdog killed hung tool descendant: "
               "name=node.exe pid=2002 age=900s elapsed=1800s", "trigger": {"name": "node.exe"}}
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+def test_watchdogs_keep_their_own_project_through_final_checks(tmp_path, monkeypatch, inherited):
+    watches, probes, stopped = [], [], []
+    monkeypatch.setattr(twd, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(twd, "_PWSH_CACHE", None)
+    monkeypatch.setattr(twd, "_kill_one", lambda pid: stopped.append(pid) or True)
+    monkeypatch.setattr(twd.TurnWatchdog, "start", lambda self: watches.append(self))
+    monkeypatch.setattr(run.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(pid=10, stdin=None))
+    monkeypatch.setattr(run._ProcStream, "__iter__", lambda self: iter(_COMPLETED))
+    monkeypatch.setattr(twd.supervisor_lifecycle, "read_selected_host_locked",
+                        lambda store: _watchdog_selection(store.root.name, 1, "a" * 64))
+
+    def probe(argv, timeout, env):
+        probes.append(argv[0])
+        return "95000" if "-Filter" in argv[-1] else "10|1|codex|95000\n11|10|tool|95000"
+
+    monkeypatch.setattr(twd, "_run", probe)
+    if inherited:
+        monkeypatch.setenv("AGENTTALK_ROOT", str(_store(tmp_path / "other").root))
+    else:
+        monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
+
+    def wrap(name):
+        store = _store(tmp_path / name)
+        state = wsession.load_session(store, "beta", "codex")
+        drive = run.make_drive(store, "beta", "codex", state, ["codex"], turn_watchdog=CFG,
+                               agenttalk_preflight=lambda: None, render=False)
+        drive({"id": "m1", "body": "hi"})
+        return watches[-1]
+
+    first = wrap("first")
+    snap = first._snapshot_fn()
+    second = wrap("second")
+    second._snapshot_fn()
+    decision = evaluate(snap, root_pid=10, root_start=95_000, elapsed=5000, now=100_000, cfg=CFG)
+    first._kill_fn(decision.kill_order)
+    first._snapshot_fn()
+    assert probes == ["first", "second", "first", "first", "first"]
+    assert stopped == [11, 10]
 
 
 def test_make_drive_watchdog_classifies_ambiguous_and_wins_over_noise(tmp_path: Path) -> None:

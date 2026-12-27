@@ -1182,6 +1182,8 @@ def _check_powershell_host(store: Store) -> Check:
             record = supervisor_lifecycle.read_selected_host_locked(store)
     except NoHardLinks:
         return Check(name="powershell_host", status="warn", details="not checked: see the hard_links finding")
+    except TimeoutError as exc:
+        return _host_unknown_check(str(exc), "Run agenttalk doctor again when the lock is free.")
     except (OSError, supervisor_lifecycle.SupervisorLifecycleError) as exc:
         message = str(exc)
         fix = psh.INSTALL_REMEDIATION
@@ -1207,7 +1209,7 @@ def _check_powershell_host(store: Store) -> Check:
         return Check(
             name="powershell_host",
             status="error",
-            details=f"PowerShell Core host unavailable: {message}{loops}; task status UNKNOWN",
+            details=f"PowerShell Core host unavailable: {message}{loops}. {psh.HANG_EFFECT}; task status UNKNOWN",
             fix=fix,
             data={"status": "error", "task_status": "unknown"},
         )

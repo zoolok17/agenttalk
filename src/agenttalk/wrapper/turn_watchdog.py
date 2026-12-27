@@ -34,7 +34,6 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Callable
 
 from agenttalk.store import Store
@@ -194,13 +193,13 @@ def evaluate(snapshot: Snapshot | None, *, root_pid: int, root_start: object,
 
 # --------------------------------------------------------------- OS adapter (fail-open)
 
-def snapshot_processes(timeout: float = 5.0) -> Snapshot | None:
+def snapshot_processes(timeout: float = 5.0, *, store: Store | None = None) -> Snapshot | None:
     """Best-effort {pid: {ppid, name, create_epoch}} for the whole machine. Returns None on
     ANY error or timeout (the caller fails open and never kills). Windows uses a single
     ``Get-CimInstance Win32_Process`` query; POSIX uses ``ps`` with elapsed seconds."""
     try:
         if sys.platform.startswith("win"):
-            return _snapshot_windows(timeout)
+            return _snapshot_windows(timeout, store)
         return _snapshot_posix(timeout)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -220,18 +219,16 @@ _PWSH_CACHE_LOCK = threading.Lock()
 _PWSH_CACHE: dict[str, object] | None = None
 
 
-def _run_selected_pwsh(command: str, timeout: float) -> str | None:
+def _run_selected_pwsh(command: str, timeout: float, store: Store | None) -> str | None:
     """Run one watchdog probe under the current selected-host read lock.
 
     Every call rereads revision/fingerprint/TTL/native identity. Any ambiguity
     returns unavailable, preserving the watchdog's fail-open no-kill contract.
     """
     global _PWSH_CACHE
-    root_text = os.environ.get("AGENTTALK_ROOT")
-    if not root_text:
+    if store is None:
         return None
     try:
-        store = Store(Path(root_text).resolve())
         with _PWSH_CACHE_LOCK:
             with store._powershell_selection_lock():
                 first = supervisor_lifecycle.read_selected_host_locked(store)
@@ -265,7 +262,7 @@ def _run_selected_pwsh(command: str, timeout: float) -> str | None:
         return None
 
 
-def _snapshot_windows(timeout: float) -> Snapshot | None:
+def _snapshot_windows(timeout: float, store: Store | None) -> Snapshot | None:
     # One CIM query; CreationDate -> Unix seconds via [datetimeoffset]. Pipe-delimited so
     # the parse never depends on locale/whitespace in process names.
     ps = (
@@ -273,7 +270,7 @@ def _snapshot_windows(timeout: float) -> Snapshot | None:
         "\"$($_.ProcessId)|$($_.ParentProcessId)|$($_.Name)|"
         "$(if ($_.CreationDate) { ([datetimeoffset]$_.CreationDate).ToUnixTimeSeconds() })\" }"
     )
-    out = _run_selected_pwsh(ps, timeout)
+    out = _run_selected_pwsh(ps, timeout, store)
     if out is None:
         return None
     snap: Snapshot = {}
@@ -316,7 +313,7 @@ def _snapshot_posix(timeout: float) -> Snapshot | None:
     return snap
 
 
-def proc_start(pid: int) -> float | None:
+def proc_start(pid: int, *, store: Store | None = None) -> float | None:
     """LIVE create_epoch (POSIX seconds) for a SINGLE pid, or None if it is gone / unknown /
     the query errors. Used to re-verify a kill target the instant before killing it, so a pid
     that exited and was REUSED between the firing snapshot and the kill is not killed. Fails
@@ -325,7 +322,7 @@ def proc_start(pid: int) -> float | None:
         if sys.platform.startswith("win"):
             ps = (f"Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}' | "
                   "ForEach-Object { ([datetimeoffset]$_.CreationDate).ToUnixTimeSeconds() }")
-            out = _run_selected_pwsh(ps, 5.0)
+            out = _run_selected_pwsh(ps, 5.0, store)
             if not out or not out.strip():
                 return None
             return float(out.strip().splitlines()[0])

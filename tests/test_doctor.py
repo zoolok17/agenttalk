@@ -118,7 +118,8 @@ def test_doctor_powershell_check_keeps_result_and_locks_only_set_up_project(
         status="error",
         details=(
             "PowerShell Core host unavailable: no PowerShell host is selected; "
-            f"{doctor.psh.INSTALL_REMEDIATION}; task status UNKNOWN"
+            f"{doctor.psh.INSTALL_REMEDIATION}. Without a usable PowerShell selection, "
+            "a Codex agent that hangs is not stopped automatically; task status UNKNOWN"
         ),
         fix=doctor.psh.INSTALL_REMEDIATION,
         data={"status": "error", "task_status": "unknown"},

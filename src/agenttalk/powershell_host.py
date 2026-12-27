@@ -35,6 +35,7 @@ MAX_FUTURE_SKEW_SECONDS = 5 * 60
 PROBE_TIMEOUT_SECONDS = 5.0
 PROBE_SENTINEL = "AGENTTALK_PWSH_PROBE_V1:"
 SELECTION_FILENAME = "powershell-host.json"
+HANG_EFFECT = "Without a usable PowerShell selection, a Codex agent that hangs is not stopped automatically"
 
 INSTALL_REMEDIATION = (
     "install PowerShell Core 7+ (pwsh) from https://aka.ms/powershell, then run "
@@ -1040,7 +1041,7 @@ def validate_selection_record(
         raise PowerShellHostError("selection schema mismatch")
     if value.get("schema") != SELECTION_SCHEMA or value.get("project_id") != project_id:
         raise PowerShellHostError("selection belongs to a different schema or project")
-    if value.get("source") not in {"program_files", "current_host", "explicit"}:
+    if value.get("source") not in ("program_files", "current_host", "explicit"):
         raise PowerShellHostError("selection source is invalid")
     if not isinstance(value.get("path"), str):
         raise PowerShellHostError("selection path must be a string")
