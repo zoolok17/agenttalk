@@ -207,6 +207,9 @@ def _question(tmp_path: Path, monkeypatch) -> tuple[Store, DetectionCommitGate, 
     return store, gate, inbound
 
 
+DRAFT = "the signalled turn's draft"
+
+
 def _replies(store: Store) -> list:
     return [m for m in store.messages_for("alpha") if m.sender == "beta"]
 
@@ -259,7 +262,7 @@ def test_a_failed_turns_draft_is_never_published(tmp_path, monkeypatch, code, st
     def spawn(_argv, _stdin):
         runs.append(1)
         if len(runs) == 1:  # the signalled turn writes a draft; the clean re-run writes none
-            draft.write_text("the signalled turn's draft\n", encoding="utf-8")
+            draft.write_text(f"{DRAFT}\n", encoding="utf-8")
             return _Stream(_lines(stream), code)
         return _Stream(_lines("completed"), 0)
 
@@ -275,7 +278,18 @@ def test_a_failed_turns_draft_is_never_published(tmp_path, monkeypatch, code, st
         assert int(attempt.get("poison_eligible_failures") or 0) == 0
         assert int(attempt.get("interrupted_watchdog_consecutive") or 0) == 0
     _run(store, gate, drive, scoped)  # the next attempt re-drives; the old draft must not become its answer
-    assert len(runs) == 2 and _replies(store) == []
+    _run(store, gate, drive, scoped)  # and a later poll neither drives nor tells again
+    assert len(runs) == 2
+    # The clean re-run ended without an answer, so beta sends alpha one notice that says so. It is not an answer.
+    [notice] = _replies(store)
+    assert (notice.kind, notice.subject) == ("note", "missing answer")
+    assert notice.meta == {"missing_answer_request_id": "q-677", "missing_answer_message_id": inbound.id,
+                           "missing_answer_kind": "question", "missing_answer_agent": "beta",
+                           "missing_answer_checked": "yes"}
+    assert f"beta ended its turn on question {inbound.id} (request q-677) from alpha." in notice.body
+    assert "no answer was stored" in notice.body and "The request is still open." in notice.body
+    # The failed turn's text is in no stored message: not as a reply, not inside the notice, not in a pending file.
+    assert not [p.name for p in store.messages_dir.iterdir() if DRAFT.encode() in p.read_bytes()]
 
 
 # ------------------------------------------------------------------ T4: a stop the wrapper made itself
