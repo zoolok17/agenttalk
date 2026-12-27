@@ -551,7 +551,7 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
         def settled():
             if not reply_transport.landed_reply_exists(store, agent=agent, record=record):
                 return False
-            if record.get("kind") == "task" and not any(m.meta.get("operation_nonce") == nonce  # delivered by this draft
+            if record.get("kind") == "task" and not any(m.meta.get("operation_nonce") == nonce  # sent by this draft
                     for m in store.messages_for(record.get("from"), since_id=record.get("id"))):
                 # #wrapper-reply-channels increment A: a task-response draft
                 # racing an already-landed CLI reply on the same thread must
