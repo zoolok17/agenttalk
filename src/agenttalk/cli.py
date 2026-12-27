@@ -19597,8 +19597,11 @@ def cmd_supervise(args: argparse.Namespace) -> int:
         unread = ("skipped (unreadable", "skipped (malformed settings root")
         damaged = [path for path, events in res.items() if any(s.startswith(unread) for s in events.values())]
         for path in damaged:
+            # --settings-file names a Claude file, so it is no way round a damaged Codex file
+            other = ("," if path == str(store.root / ".codex" / "hooks.json")
+                     else ", or name another file with --settings-file;")
             sys.stderr.write(f"agenttalk supervise --install-activity-hook: repair {path}, which cannot be read as "
-                             "settings, then run the command again (exit 1).\n")
+                             f"settings{other} then run the command again (exit 1).\n")
         return 1 if damaged else 0
     if args.seed_codex_config:
         # Overlay the unattended-auto-mode keys onto a (already-COPIED) config.toml

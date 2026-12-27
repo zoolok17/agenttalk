@@ -4085,7 +4085,9 @@ def test_install_activity_hook_fails_and_names_a_settings_file_it_cannot_read(
 
     assert _run(["supervise", "--install-activity-hook", *flag], tmp_path) == 1
 
-    assert f"repair {settings}, which cannot be read" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert f"repair {settings}, which cannot be read" in err
+    assert ("or name another file with --settings-file" in err) == (not flag)
     assert settings.read_text(encoding="utf-8") == content
 
 
