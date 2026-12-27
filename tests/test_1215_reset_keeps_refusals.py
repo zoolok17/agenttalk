@@ -1,0 +1,304 @@
+"""#1215, step 2: what agenttalk refuses directly before `reset --archive`, it still refuses directly after it.
+
+Before this, the checks for "already completed" and "withdrawn" read only the live message folder. After a reset with
+`--archive` that folder is empty, so a completed or withdrawn request was accepted again under its old number. Now the
+reset first writes a small index (request number -> the names of its archived messages). A send under a number in the
+index adds exactly those archived messages to the history the existing checks read, and the existing checks decide:
+no more and no less than before the reset (the maintainers' rule). A file named in the index that is missing or cannot
+be read refuses the send under that one number (D4). Older archives have no index and are not covered.
+
+Each case runs the same send twice: on a copy of the store taken just before the reset, and on the store after it.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from agenttalk import cli
+from agenttalk import store as store_mod
+from agenttalk.store import Store
+
+TAGS = {"work_item": "w-1215", "stage": "design"}
+RID = "r-1215"
+ARCHIVE_UNREADABLE = "PreparedMessageRefused: Cannot read the archived files of request r-1215 (see reset-index.json)"
+
+
+def _healthy(store: Store) -> None:
+    for seat in ("alpha", "beta"):
+        store.write_health(seat, {"state": "running", "agenttalk_version": "0.88.0"})
+
+
+def _team(root: Path) -> Store:
+    root.mkdir(parents=True, exist_ok=True)
+    store = Store(root)
+    store.init(["lead", "alpha", "beta"])
+    store.set_role("lead", "lead")
+    _healthy(store)
+    return store
+
+
+def _cli(store: Store, *argv: str) -> tuple[int, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            rc = cli.main(["--root", str(store.root), *argv])
+        except SystemExit as exc:
+            rc = 0 if exc.code is None else exc.code
+    return int(rc or 0), err.getvalue()
+
+
+def _outcome(store: Store, attempt) -> str:
+    try:
+        result = attempt(store)
+    except Exception as exc:  # noqa: BLE001 - the outcome is compared, whatever it is
+        return f"{type(exc).__name__}: {exc}"
+    if isinstance(result, tuple):  # a command: its exit code and what it printed, without the store's own folder
+        return f"exit {result[0]}: {result[1]}".replace(str(store.root), "<root>")
+    return "accepted"
+
+
+def _copy(store: Store, where: Path) -> Store:
+    shutil.copytree(store.dir, where / ".agenttalk")
+    return Store(where)
+
+
+def _before_and_after(store: Store, tmp_path: Path, attempt, reset=None) -> tuple[str, str]:
+    before = _outcome(_copy(store, tmp_path / "copy"), attempt)
+    (reset or (lambda s: s.reset(archive=True)))(store)
+    _healthy(store)
+    return before, _outcome(store, attempt)
+
+
+def _task(rid: str = RID, to: str = "alpha", **meta):
+    return lambda s: s.send(sender="lead", recipient=to, kind="task", body="again", meta={"request_id": rid, **meta})
+
+
+def _completed(store: Store) -> None:
+    store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": RID, **TAGS})
+    rc, err = _cli(
+        store,
+        "reply",
+        "--from",
+        "alpha",
+        "--to-request",
+        RID,
+        "--kind",
+        "task-response",
+        "--meta",
+        "status=done",
+        "--meta",
+        "verdict=done",
+        "-m",
+        "done",
+    )
+    assert rc == 0, err
+
+
+def _withdrawn(store: Store, rid: str = RID) -> None:
+    store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": rid})
+    rc, err = _cli(store, "rescind", "--from", "lead", "--to-request", rid, "-m", "stop")
+    assert rc == 0, err
+
+
+def _index(store: Store) -> dict:
+    return json.loads((store.dir / "reset-index.json").read_text(encoding="utf-8"))
+
+
+def test_t5_a_completed_tagged_task_is_still_refused(tmp_path):
+    store = _team(tmp_path / "s")
+    _completed(store)
+    before, after = _before_and_after(store, tmp_path, _task(**TAGS))
+    assert before.startswith("TaggedReaskRefused: request r-1215 was completed"), before
+    assert after == before
+
+
+def test_t6_a_withdrawn_task_is_still_refused(tmp_path):
+    store = _team(tmp_path / "s")
+    _withdrawn(store)
+    before, after = _before_and_after(store, tmp_path, _task())
+    assert before.startswith("RescindedTaskRefused: request r-1215 was rescinded by lead"), before
+    assert after == before
+
+
+@pytest.mark.parametrize("to, refused", [("alpha", True), ("beta", False)])
+def test_t7_a_number_used_again_after_its_withdrawal_gets_the_same_answer(tmp_path, to, refused):
+    """Before the reset the number went to beta after alpha's task was withdrawn: alpha is still refused, while
+    another task to beta is accepted (green on the base for beta, by design: nothing more is refused)."""
+    store = _team(tmp_path / "s")
+    _withdrawn(store)
+    _task(to="beta")(store)
+    before, after = _before_and_after(store, tmp_path, _task(to=to))
+    assert before.startswith("RescindedTaskRefused") is refused, before
+    assert before == "accepted" or refused, before
+    assert after == before
+
+
+def test_an_answer_to_a_withdrawn_request_is_still_refused(tmp_path):
+    store = _team(tmp_path / "s")
+    _withdrawn(store)
+
+    def answer(s):
+        return s.send(
+            sender="alpha",
+            recipient="lead",
+            kind="task-response",
+            body="done",
+            meta={"request_id": RID, "status": "done", "verdict": "done"},
+        )
+
+    before, after = _before_and_after(store, tmp_path, answer)
+    assert before.startswith("RescindedResponseRefused"), before
+    assert after == before
+
+
+def test_a_failed_delivery_of_a_withdrawn_request_put_back_after_the_reset_is_still_refused(tmp_path):
+    from agenttalk.wrapper import recv_api
+
+    store = _team(tmp_path / "s")
+    task = store.send(sender="lead", recipient="beta", kind="task", body="work", meta={"request_id": RID})
+    rc, err = _cli(store, "rescind", "--from", "lead", "--to-request", RID, "-m", "stop")
+    assert rc == 0, err
+    record = next(r for r in recv_api.records(store, "beta") if r["id"] == task.id)
+    store.dead_letter("beta", record, reason="failed", failure_class="poison", at="2026-12-27T00:00:00Z")
+
+    def requeue(s):
+        return _cli(s, "dead-letter", "requeue", "--agent", "beta", "--id", task.id)
+
+    before, after = _before_and_after(store, tmp_path, requeue)
+    assert before.startswith("exit 3: ") and "was rescinded by lead" in before, before
+    assert after == before
+
+
+def test_a_group_message_withdrawn_is_still_refused(tmp_path):
+    store = _team(tmp_path / "s")
+    rc, err = _cli(
+        store, "broadcast", "--from", "lead", "--all", "--kind", "question", "--meta", f"request_id={RID}", "-m", "q"
+    )
+    assert rc == 0, err
+    rc, err = _cli(store, "rescind", "--from", "lead", "--to-request", RID, "-m", "stop")
+    assert rc == 0, err
+
+    def again(s):
+        return _cli(
+            s,
+            "broadcast",
+            "--from",
+            "lead",
+            "--all",
+            "--kind",
+            "question",
+            "--meta",
+            f"request_id={RID}",
+            "-m",
+            "again",
+        )
+
+    before, after = _before_and_after(store, tmp_path, again)
+    assert before.startswith("exit 3: agenttalk broadcast: this batch was cancelled"), before
+    assert after == before
+
+
+def test_two_resets_one_after_the_other_keep_both_refusals(tmp_path):
+    store = _team(tmp_path / "s")
+    _completed(store)
+    store.reset(archive=True)
+    _healthy(store)
+    _withdrawn(store, "r-second")
+    first, second = _task(**TAGS), _task("r-second")
+    copy = _copy(store, tmp_path / "copy")
+    before = (_outcome(copy, first), _outcome(copy, second))
+    store.reset(archive=True)
+    _healthy(store)
+    assert before[0].startswith("TaggedReaskRefused") and before[1].startswith("RescindedTaskRefused"), before
+    assert (_outcome(store, first), _outcome(store, second)) == before
+    assert len(_index(store)) == 2
+
+
+def test_a_reset_cut_short_and_finished_at_the_next_start_keeps_the_refusal(tmp_path, monkeypatch):
+    store = _team(tmp_path / "s")
+    _withdrawn(store)
+    dispose = Store._reset_dispose
+    monkeypatch.setattr(Store, "_reset_dispose", lambda self, **kw: [])  # the reset stops after the new session
+    before, cut_short = _before_and_after(store, tmp_path, _task())
+    assert before.startswith("RescindedTaskRefused"), before
+    assert cut_short.startswith(ARCHIVE_UNREADABLE), cut_short
+    monkeypatch.setattr(Store, "_reset_dispose", dispose)
+    store.finish_stopped_reset()  # what a wrapper does when it starts
+    assert _outcome(store, _task()) == before
+
+
+def test_control_a_fresh_order_for_the_same_work_under_a_new_number_is_accepted(tmp_path):
+    """Green on the base by design: a new number is never refused because of the archive."""
+    store = _team(tmp_path / "s")
+    _completed(store)
+    before, after = _before_and_after(store, tmp_path, _task("r-new", **TAGS))
+    assert before == after == "accepted"
+
+
+@pytest.mark.parametrize("damage", ["missing", "unreadable"])
+def test_t9_an_archived_file_that_is_missing_or_damaged_refuses_that_number_only(tmp_path, damage):
+    store = _team(tmp_path / "s")
+    _withdrawn(store)
+    session = store.load_config()["session_id"]
+    store.reset(archive=True)
+    _healthy(store)
+    name = _index(store)[session][RID][0]
+    path = store.dir / name
+    assert path.parent == store.dir / "archived" / session / "messages"
+    path.unlink() if damage == "missing" else path.write_text("{not json", encoding="utf-8")
+    refused = _outcome(store, _task())
+    assert refused.startswith(ARCHIVE_UNREADABLE), refused
+    assert "nothing was published" in refused, refused
+    assert _outcome(store, _task("r-other")) == "accepted"
+
+
+def test_t10_a_send_under_a_new_number_opens_no_archived_file(tmp_path, monkeypatch):
+    store = _team(tmp_path / "s")
+    _withdrawn(store)
+    store.reset(archive=True)
+    _healthy(store)
+    opened = []
+    scan = Store._scan_messages_with_paths
+
+    def spy(self, **kw):
+        opened.extend(str(p) for p in kw.get("paths") or () if "archived" in Path(p).parts)
+        return scan(self, **kw)
+
+    monkeypatch.setattr(Store, "_scan_messages_with_paths", spy)
+    assert _outcome(store, _task("r-other")) == "accepted"
+    assert opened == []
+    assert _outcome(store, _task()).startswith("RescindedTaskRefused")
+    assert len(opened) == 2  # the task and its withdrawal, nothing else
+
+
+def test_the_index_is_written_before_anything_moves(tmp_path, monkeypatch):
+    store = _team(tmp_path / "s")
+    _withdrawn(store)
+    seen = []
+    aside = Store._reset_set_aside
+
+    def check(self, session_id, *, keep):
+        seen.append(((store.dir / "reset-index.json").exists(), len(list(store.messages_dir.glob("*.json")))))
+        return aside(self, session_id, keep=keep)
+
+    monkeypatch.setattr(Store, "_reset_set_aside", check)
+    store.reset(archive=True)
+    assert seen == [(True, 2)]  # the index is there while both messages are still live
+
+
+def test_a_damaged_index_refuses_every_numbered_request_and_a_reset(tmp_path):
+    store = _team(tmp_path / "s")
+    _withdrawn(store)
+    store.reset(archive=True)
+    _healthy(store)
+    (store.dir / "reset-index.json").write_text("[1, 2", encoding="utf-8")
+    refused = _outcome(store, _task("r-other"))
+    assert refused.startswith("PreparedMessageRefused: Cannot read"), refused
+    with pytest.raises(store_mod.PreparedMessageRefused):
+        store.reset(archive=True)

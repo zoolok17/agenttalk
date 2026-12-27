@@ -2139,6 +2139,8 @@ class Store:
         cfg = self.load_config()  # validates session_id format
         old_session_id = cfg.get("session_id") or _new_session_id()
         validate_session_id(old_session_id)  # it becomes part of folder names: fail closed against traversal
+        if archive:
+            self._write_reset_index(old_session_id)     # #1215: before anything moves
         self._reset_set_aside(old_session_id, keep=archive)    # all of them or none
         cfg = self._reset_new_session({**cfg, "session_id": old_session_id})    # from here on it is over
         archive_path = None
@@ -2147,6 +2149,41 @@ class Store:
             archive_path.mkdir(parents=True, exist_ok=True)
         self._reset_dispose()
         return cfg, archive_path
+
+    def _reset_index(self) -> dict:
+        """#1215: {archived session: {request id: [its files, under .agenttalk/]}}, written by `reset --archive`."""
+        with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError):  # not a dict: no .items()
+            index = json.loads(p.read_text(encoding="utf-8")) if (p := self.dir / "reset-index.json").exists() else {}
+            if all(_SESSION_ID_RE.match(s) and isinstance(rids, dict) for s, rids in index.items()):
+                return index
+        raise PreparedMessageRefused(f"Cannot read {pc.line(str(p))}; nothing was published or moved.")
+
+    def _write_reset_index(self, session_id: str) -> None:
+        """#1215: before a reset moves messages/, note the files of each request and of the replies linked to it."""
+        from agenttalk.tagged_reask import grouped_history
+
+        index, msgs, names = self._reset_index(), sorted(self.valid_messages(), key=lambda m: m.id), {}
+        owner = {m.id: rid for rid, group in grouped_history(msgs).items() for m in group}
+        for m in msgs:  # a note linked only by in_reply_to belongs to the request of what it answers
+            if owner.setdefault(m.id, owner.get(str(m.meta.get("in_reply_to")))):
+                names.setdefault(owner[m.id], []).append(f"archived/{session_id}/messages/{m.id}.json")
+        _atomic_write_text(self.dir / "reset-index.json", json.dumps({**index, session_id: names}))
+
+    def _with_archived(self, history, rid, cfg: dict, before: frozenset[str] | set[str] = frozenset()):
+        """#1215: what a reset archived under ``rid`` joins the history the checks read, so they decide as they did
+        before the reset. Returns it and ``before`` with the archived names (they existed before any send); a file
+        that is missing or cannot be read refuses this request id only."""
+        index = self._reset_index() if isinstance(rid, str) and rid else {}
+        paths = [self.dir / n for s, rids in index.items() if s != cfg.get("session_id") for n in rids.get(rid, ())]
+        if not paths:
+            return history, before
+        found, problems, *_ = self._validated_message_snapshot(paths=paths, collect_problems=True)
+        if problems or len(found) != len(paths):
+            raise PreparedMessageRefused(f"Cannot read the archived files of request {pc.meta_text(rid)} (see "
+                                         "reset-index.json); nothing was published. Restore them or use a new id.")
+        known = _copy.copy(history)  # keeps what the scan could not read
+        known[:] = sorted({m.id: m for m in [*found, *history]}.values(), key=lambda m: m.id)
+        return known, before | {f"{m.id}.json" for m in found}
 
     def _reset_asides(self) -> list[tuple[Path, str, str, str]]:
         """Folders a reset renamed and has not dealt with yet: (path, folder, keep|drop, session)."""
@@ -4569,6 +4606,7 @@ class Store:
                                  "copy not sent.")
             if self.signing_enforced():
                 history[:] = self._hook_snapshot(history, {}, None, raw_scan=history.raw_scan, strict=True)[0]
+            history = self._with_archived(history, rid, self.load_config())[0]
             group = [m for m in history if m.meta.get("request_id") == rid]
             first = min((m for m in group if m.kind == kind and m.sender == sender
                          and m.meta.get("broadcast_id") == bid), key=lambda m: m.id, default=None)
@@ -4913,7 +4951,7 @@ class Store:
             if _requeue_source is not None and kind in OPENER_KINDS:  # ...and the checks of its history (#706, #1354)
                 from agenttalk import tagged_reask
 
-                history = self.valid_messages()
+                history = self._with_archived(self.valid_messages(), msg.meta.get("request_id"), cfg)[0]
                 if kind == "task":
                     tagged_reask.refuse(self, cfg, sender, {recipient}, meta, history=history)
                 self._refuse_withdrawn(_with_dead_letter(history, msg, _requeue_source), msg,
@@ -5056,12 +5094,14 @@ class Store:
                         refreshed[0] if refreshed is not None and (kind != "task" or self._known_roster(cfg))
                         else self._live_history(prelock, prelock_names, cfg)
                     )
+                    checked, before = self._with_archived(opener_history, msg.meta.get("request_id"), cfg, before)
                 if kind in ("task-response", "review-result", "proposal-response"):
                     from agenttalk import threads as _threads
 
                     history = self.valid_messages()
                     anchor = next((m for m in history if m.id == meta.get("in_reply_to")), None)
                     response_rid = work_tags.answer_request(meta, anchor)
+                    history = self._with_archived(history, response_rid, cfg)[0]
                     if kind == "task-response":
                         from agenttalk import tagged_reask
 
@@ -5145,7 +5185,7 @@ class Store:
                         "The prepared message is missing or has changed while waiting to be published; "
                         f"nothing was published. {cause}; send it again."
                     )
-                known = _with_dead_letter(opener_history, msg, _requeue_source) if kind in OPENER_KINDS else None
+                known = _with_dead_letter(checked, msg, _requeue_source) if kind in OPENER_KINDS else None
                 if kind in work_tags.OPENERS:
                     from agenttalk import tagged_reask
 
@@ -5156,9 +5196,9 @@ class Store:
                     audience = {recipient, *(_reask_audience or ())}
                     try:
                         if kind == "task":
-                            tagged_reask.refuse(self, cfg, sender, audience, meta, history=opener_history)
+                            tagged_reask.refuse(self, cfg, sender, audience, meta, history=checked)
                         # #1102: a broadcast's first copy answers for its whole audience
-                        work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
+                        work_tags.refuse_ambiguous(checked, [replace(msg, recipient=r) for r in audience])
                         self._refuse_rescinded_task(known, msg, before, _broadcast_copy)
                     except (
                         tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused, RescindedResponseRefused,
