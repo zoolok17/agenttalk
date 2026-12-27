@@ -92,7 +92,7 @@ IGNORED_CACHE_DIR_PATTERNS = ("__pycache__", ".pytest_cache", ".ruff_cache", "*.
 
 
 def _check_root(key: str, value: str) -> None:
-    label = f"scratch.{key} ({store_mod.escape_controls(value)})"
+    label = f"In .agenttalk/config.json under scratch, scratch.{key} ({store_mod.escape_controls(value)})"
     if value.replace("/", "\\").startswith(("\\\\?\\", "\\\\.\\")):
         raise ValueError(f"{label} has a device prefix. Use the ordinary path instead. Nothing was removed.")
     path = Path(value).absolute()
@@ -106,8 +106,8 @@ def _check_root(key: str, value: str) -> None:
             reason = "this is a project folder containing .git or .agenttalk"
         else:
             return
-    except (OSError, ValueError, RuntimeError):
-        reason = "could not check the folder"
+    except (OSError, ValueError, RuntimeError) as exc:
+        reason = f"could not check the folder ({store_mod.escape_controls(_exception_text(exc))})"
     raise ValueError(f"{label} - {reason}. Use a separate folder for temporary work. Nothing was removed.")
 
 
@@ -519,7 +519,7 @@ def _strict_listing(repo: Path) -> tuple[list[Path] | None, str]:
 
 
 def find_candidates(
-    cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | None = None, *, walk_tasks: bool = True
+    cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | None = None, *, walk_tasks=True, keep=lambda _: None
 ) -> tuple[list[Candidate], list[tuple[Path, str]]]:
     _, ancestor_errors = _ancestor_ids(cfg)
     if ancestor_errors:
@@ -702,6 +702,9 @@ def find_candidates(
             task_entries, terr = _safe_iterdir(agent_dir)
             if terr is not None:
                 access_errors.append(terr)
+            if any(p.name.casefold() in {".git", ".agenttalk"} for p in (agent_dir, *task_entries)):
+                keep(agent_dir)
+                continue
             for task_dir in task_entries:
                 if is_link_like(task_dir):
                     try:
@@ -798,7 +801,8 @@ def build_report(cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | No
         return JanitorReport([], None, [], [], ancestor_errors, registered_unknown=NOT_CHECKED)
     if listing is None:
         listing = _strict_listing(cfg.repo)  # the same reading as the comparison at the delete, and as discovery's
-    candidates, access_errors = find_candidates(cfg, listing)
+    foreign = find_foreign_kept(cfg)
+    candidates, access_errors = find_candidates(cfg, listing, keep=foreign.append)
     # The one list for the whole report, or unknown. No fallback to another reader: with no list, nothing is counted,
     # probed or concluded from it (dirty checkouts, what lies inside a candidate, what uses it), and `apply` removes
     # nothing. Under a store fence the list was fenced at its source, so every path probed below is a checked one.
@@ -808,7 +812,6 @@ def build_report(cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | No
         w for w in (registered or [])
         if not _same_worktree(w, cfg.repo) and w.exists() and is_dirty_worktree(w)
     ]
-    foreign = find_foreign_kept(cfg)
     in_use, checked, failed_candidates, fence_stops = {}, {}, {}, {}
     for c in candidates if known else []:
         targets = [] if c.link else _checkouts_under(c, registered, cfg)
@@ -823,11 +826,13 @@ def build_report(cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | No
             in_use[c.path] = reasons[0]
         if why := _leftover_keep_reason(c, cfg):
             in_use.setdefault(c.path, why)
-    if known and (project_items := [c for c in candidates if c.reason in {"repo-dir", "repo-file"}]):
+    if known and (project_items := [c for c in candidates if c.reason != "worktrees-dir"
+                                    and any(ancestor_ids.get(p) == ancestor_ids[cfg.repo] for p in c.path.parents)]):
         try:
-            tracked = {cfg.repo / index_safety._path(p).parts[0] for p in index_safety._records(cfg.repo, option=None)}
+            files = (index_safety._path(p) for p in index_safety._records(cfg.repo, option=None))
+            tracked = {parent for file in files for parent in (file, *file.parents)}
             for c in project_items:
-                if c.path in tracked:
+                if c.path.parent.resolve().relative_to(cfg.repo.resolve()) / c.path.name in tracked:
                     in_use[c.path] = c.git_keep = "Git tracks this path or files inside it. Review your changes in Git."
         except (OSError, ValueError, subprocess.SubprocessError):
             for c in project_items:

@@ -423,7 +423,7 @@ In order:
    says not to remove something by hand, do not. The command is idempotent:
    re-running after fixing permissions removes what's left.
 
-At the top of the main project, `agenttalk janitor` keeps files and folders Git tracks and whole folders containing
+Throughout the main project except under `.worktrees/`, `agenttalk janitor` keeps items Git tracks and folders containing
 tracked files (even ones just added with `git add`), and if Git cannot list them, it keeps every cleanup candidate
 there and reports it as not checked.
 

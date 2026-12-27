@@ -91,7 +91,9 @@ def test_failed_inspection_stops_before_listing(repo, capsys, monkeypatch):
     monkeypatch.setattr(os, "listdir", denied)
     monkeypatch.setattr(janitor, "_strict_listing", lambda *_: pytest.fail("already listing checkouts"))
     results = _run(repo, capsys, tmp_root=str(closed))
-    _refused(repo, results, "tmp_root", str(closed), "could not check")
+    _refused(repo, results, "tmp_root", str(closed), "could not check the folder")
+    for _, _, error in results:
+        assert "denied" in error and ".agenttalk/config.json" in error and "under scratch" in error
 
 
 def test_project_as_scratch_keeps_git_and_draft(repo, capsys):
