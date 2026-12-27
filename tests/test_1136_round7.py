@@ -74,7 +74,7 @@ def test_advice_limits_names_and_says_answer_was_sent(tmp_path, capsys):
     # After a reset, repeating the old request could revive work that was called off.
     assert 'use a new request id' in str(refusal.value)
     # #1287: the only invitation to send again is the one that depends on the repair.
-    assert str(refusal.value).count('send it again') == 1
+    assert str(refusal.value).lower().count('send it again') == 1
     assert 'If the repair was enough, send it again.' in str(refusal.value)
     assert 'and 2 older' in str(refusal.value)
 

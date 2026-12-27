@@ -1359,6 +1359,7 @@ def report_line(value: object) -> str:
 
 class PreparedMessageRefused(ValueError):
     """The prepared payload no longer belongs to this send."""
+    same_send_can_work = True
 
 
 _fresh_request_ids: set[str] = set()
@@ -4699,7 +4700,9 @@ class Store:
             opener_id=original_request.id if original_request else None,
             kind=msg.kind, broadcast_id=meta.get("broadcast_id"))
         if damaged:
-            raise PreparedMessageRefused(_damaged_advice(damaged, idless))
+            refusal = PreparedMessageRefused(_damaged_advice(damaged, idless))
+            refusal.same_send_can_work = not idless.intersection(damaged)  # a valid rescind stays
+            raise refusal
 
     def send(
         self,
