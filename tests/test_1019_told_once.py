@@ -44,10 +44,7 @@ def test_notice_depends_on_commit_and_warning(tmp_path, monkeypatch, lost, asker
                   clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300), interruption_redrive_seconds=0)
 
     # who the first warning is for: the liaison, else the lead; never the worker itself
-    if lost == "unsent":
-        warned = liaison if liaison not in (None, "worker") else "lead"
-    else:
-        warned = (liaison or "lead") if liaison != "worker" else None
+    warned = liaison if liaison not in (None, "worker") else "lead"
     delivered = warned if warning == "sent" else None
     got = {name: ["missing" if "missing_answer_request_id" in (m.meta or {}) else "warning"
                   for m in store.messages_for(name)] for name in ("lead", "peer", "third")}

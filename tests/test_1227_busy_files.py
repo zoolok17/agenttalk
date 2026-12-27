@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from agenttalk import _atomic, cli, doctor, reply_refusals, reply_transport, wrapper_runtime
-from agenttalk.store import Store
+from agenttalk.store import LockContention, Store
 from agenttalk.wrapper import draft_proof, loop, run, session
 from agenttalk.wrapper_logs import WrapperLifecycleLog
 
@@ -238,7 +238,7 @@ def test_doctor_can_find_answer_when_notice_also_fails(task, monkeypatch, fault)
     assert warning and warning.status == "warn"
     item, = warning.data["messages"]
     saved, = draft.parent.glob("*.md")
-    assert records_at_notice == [reply_refusals.read_reply_refusal(store, "worker", msg.id)]
+    assert records_at_notice[0] == reply_refusals.read_reply_refusal(store, "worker", msg.id)  # doctor asks too
     assert item["original_message_id"] == msg.id and item["intended_kind"] == "task-response"
     assert item["correlation"] == {"request_id": "trial"} and Path(fault).name in item["reason"]
     assert Path(item["draft_path"]) == saved and saved.read_bytes() == b"finished"
@@ -289,7 +289,7 @@ def test_one_shot_reports_finished_answer_not_sent(task, monkeypatch, capsys):
     saved = Path(reply_refusals.read_reply_refusal(store, "worker", msg.id)["draft_path"])
     assert not store.thread_seen("worker", "trial") and saved.read_bytes() == b"finished"
     notice, = store.messages_for("lead")
-    assert notice.kind == "note" and str(saved) in notice.body
+    assert notice.kind == "question" and str(saved) in notice.body
 
     def retry(record):
         draft.write_bytes(b"new answer")
@@ -389,3 +389,83 @@ def test_bad_answer_is_refused(task, monkeypatch, bad):
     assert draft.with_suffix(".refused.md").read_bytes() == bad and store.cursor("worker") == msg.id
     notice, = store.messages_for("lead")
     assert notice.meta["reply_refusal"] == "true"
+
+
+@pytest.mark.parametrize("once", [False, True])
+@pytest.mark.parametrize("error", [TimeoutError(), PermissionError("example.json is busy"), ValueError("not valid")],
+                         ids=["timeout", "denied", "refused"])
+@pytest.mark.parametrize("liaison", [None, "worker"])
+def test_unsent_and_refused_answers_leave_the_same_traces(task, monkeypatch, once, error, liaison):
+    """What the lead gets for a refused answer, an answer that could not be sent gets too."""
+    store, msg, draft = task
+    store.set_operator_facing(liaison)  # the worker cannot be told about itself: the lead is
+    elapsed, name = [], type(error).__name__
+
+    def fail(**kwargs):
+        raise error
+
+    monkeypatch.setattr(store, "send_operation", fail)
+    serve(store, finish, once=once, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300))
+    notice, = store.messages_for("lead")
+    meta = notice.meta
+    assert notice.kind == "question" and meta["needs_operator"] == meta["reply_refusal"] == "true"
+    assert meta["rr_original_message_id"] == msg.id and meta["rr_correlation_request_id"] == "trial"
+    assert Path(meta["rr_record_path"]).is_file() and Path(meta["rr_draft_path"]).read_bytes() == b"finished"
+    record = reply_refusals.read_reply_refusal(store, "worker", msg.id)
+    assert record["intended_kind"] == "task-response" and record["draft_path"] == meta["rr_draft_path"]
+    assert record["reason"].startswith(name) and name in notice.body
+    assert name in reply_transport.refused_reason_path(draft).read_text(encoding="utf-8")
+    assert doctor._check_reply_refused(store).status == "warn"
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_the_reason_stays_when_the_record_and_the_notice_both_fail(task, monkeypatch, once):
+    store, msg, draft = task
+    elapsed = []
+
+    def fail(**kwargs):
+        raise TimeoutError()
+
+    def broken(*args, **kwargs):
+        raise PermissionError("cannot write")
+
+    monkeypatch.setattr(store, "send_operation", fail)
+    monkeypatch.setattr(store, "send", broken)
+    monkeypatch.setattr(reply_refusals, "_atomic_write_text", broken)
+    serve(store, finish, once=once, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300))
+    assert "TimeoutError" in reply_transport.refused_reason_path(draft).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("once", [False, True])
+@pytest.mark.parametrize("error", [TimeoutError(), ValueError("not valid")], ids=["unsent", "refused"])
+def test_the_record_names_the_file_that_holds_the_answer(task, monkeypatch, once, error):
+    store, msg, draft = task
+    elapsed = []
+
+    def fail(**kwargs):
+        raise error
+
+    monkeypatch.setattr(store, "send_operation", fail)
+    monkeypatch.setattr(reply_transport, "keep_earlier_draft", lambda path: None)  # the file cannot be renamed
+    monkeypatch.setattr(reply_transport, "preserve_refused_draft", lambda path: None)
+    serve(store, finish, once=once, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300))
+    assert Path(reply_refusals.read_reply_refusal(store, "worker", msg.id)["draft_path"]) == draft
+    assert draft.read_bytes() == b"finished"
+
+
+@pytest.mark.parametrize("once", [False, True])
+def test_a_lock_error_after_delivery_writes_no_superseded_note(task, monkeypatch, once):
+    store, msg, draft = task
+    real, sends = store.send_operation, []
+
+    def stored_then_busy(**kwargs):
+        sends.append(1)
+        result = real(**kwargs)
+        if len(sends) == 1:
+            raise LockContention("busy", what="wrapper operation publication")
+        return result
+
+    monkeypatch.setattr(store, "send_operation", stored_then_busy)
+    assert serve(store, finish, once=once) == 1
+    delivered(task)
+    assert not draft.exists() and not list(draft.parent.glob("*.superseded*"))

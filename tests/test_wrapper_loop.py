@@ -573,7 +573,8 @@ def test_deliver_reply_draft_returns_the_reason_code_directly(
     assert reason_code == "reply_refused"
 
 
-def test_refused_reply_draft_notifies_the_lead(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize("error", [ValueError, OSError], ids=["refused", "unsent"])
+def test_refused_reply_draft_notifies_the_lead(tmp_path, monkeypatch, error) -> None:
     # #162: the notification is sent AS THE AFFECTED SEAT, addressed to the
     # LEAD always (never the original intended recipient, who has no context
     # to act on it), carrying the reason, the draft path and the original
@@ -584,15 +585,17 @@ def test_refused_reply_draft_notifies_the_lead(tmp_path, monkeypatch) -> None:
                meta={"request_id": "q-162"})
 
     def boom(**kwargs):
-        raise ValueError("answer did not pass validation")
+        raise error("answer did not pass validation")
 
     monkeypatch.setattr(s, "send_operation", boom)
+
+    waited: list = []
 
     def drive(rec):
         Path(rec["reply_draft"]["path"]).write_text("good answer", encoding="utf-8")
         return True
 
-    loop.run_loop(s, "beta", drive, clock=lambda: 0.0, sleep=lambda d: None,
+    loop.run_loop(s, "beta", drive, clock=lambda: sum(waited), sleep=waited.append,
                   max_turns=1)
     notices = [msg for msg in s.messages_for("alpha") if msg.sender == "beta"]
     assert len(notices) == 1
