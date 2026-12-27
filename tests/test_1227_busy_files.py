@@ -197,10 +197,10 @@ def test_timeout_keeps_answer_and_tells_lead_once(task, monkeypatch, capsys, onc
     assert "example.json" in capsys.readouterr().err
     if once:
         assert not turns and not store.thread_seen("worker", "trial")
-        saved = draft
     else:
         assert turns == 1 and store.cursor("worker") == msg.id
-        saved, = draft.parent.glob("*.md")
+    saved, = draft.parent.glob("*.md")
+    assert not draft.exists()
     assert saved.read_bytes() == b"finished"
     notice, = store.messages_for("lead")
     assert "finished" in notice.body and "example.json" in notice.body and "refused" not in notice.body
@@ -274,18 +274,32 @@ def test_one_shot_reports_finished_answer_not_sent(task, monkeypatch, capsys):
     def timed(*args, **kwargs):
         return run_loop(*args, **kwargs, clock=lambda: sum(elapsed), sleep=lambda _: elapsed.append(300))
 
-    monkeypatch.setattr(store, "send_operation", busy)
-    monkeypatch.setattr(run, "make_drive", lambda *a, **kw: finish)
-    monkeypatch.setattr(loop, "run_loop", timed)
-    assert cli._wrap_loop_mode(store, "worker", cli="codex", base_argv=["codex"], sender="worker",
-                               min_interval=0, render=False, one_shot_request_id="trial",
-                               lifecycle_log=WrapperLifecycleLog("worker", stream=events)) == 1
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "send_operation", busy)
+        patch.setattr(run, "make_drive", lambda *a, **kw: finish)
+        patch.setattr(loop, "run_loop", timed)
+        assert cli._wrap_loop_mode(store, "worker", cli="codex", base_argv=["codex"], sender="worker",
+                                   min_interval=0, render=False, one_shot_request_id="trial",
+                                   lifecycle_log=WrapperLifecycleLog("worker", stream=events)) == 1
     error = capsys.readouterr().err.lower()
     assert "no turn driven" not in error and "no message on request" not in error
     assert "finished answer" in error and "could not" in error
     assert json.loads(events.getvalue().splitlines()[-1])["reason"] == "reply_unsent"
-    assert reply_refusals.read_reply_refusal(store, "worker", msg.id)["draft_path"] == str(draft)
-    assert not store.thread_seen("worker", "trial") and draft.read_bytes() == b"finished"
+    saved = Path(reply_refusals.read_reply_refusal(store, "worker", msg.id)["draft_path"])
+    assert not store.thread_seen("worker", "trial") and saved.read_bytes() == b"finished"
+    notice, = store.messages_for("lead")
+    assert notice.kind == "note" and str(saved) in notice.body
+
+    def retry(record):
+        draft.write_bytes(b"new answer")
+        return True
+
+    assert serve(store, retry, once=True) == 1
+    original, answer = store.messages_for("lead")
+    assert original.id == notice.id and answer.kind == "task-response" and answer.body == "new answer"
+    assert answer.meta["status"] == "done" and answer.meta["in_reply_to"] == msg.id
+    assert reply_refusals.read_reply_refusal(store, "worker", msg.id)["draft_path"] == str(saved)
+    assert saved.read_bytes() == b"finished"
 
 
 @pytest.mark.parametrize("once", [False, True])

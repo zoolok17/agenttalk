@@ -605,7 +605,7 @@ def _deliver_reply_draft(store, agent: str, record: dict, *,
             if not isinstance(published, OSError) or ((expired := clock() >= deadline) and settled()):
                 break
             if expired:
-                saved = (reply_transport.keep_earlier_draft(draft) or draft) if retry else draft
+                saved = reply_transport.keep_earlier_draft(draft) or draft
                 body = pc.line(f"{agent} could not send the finished answer in five minutes. {published}. See {saved}")
                 print(body, file=sys.stderr)
                 try:
