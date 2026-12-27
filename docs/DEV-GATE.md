@@ -539,21 +539,30 @@ command behaves as before. Changing which checks authorize release is a separate
 decision after repeated runs of the same code establish both equivalence and a
 material reduction in total waiting time.
 
-The trial applies only to Windows, Python 3.10 through 3.13, and only on
-master: once a day (the scheduled run at 02:23 UTC) and on a manual run. It does
-not run on every push to master, and neither its eight mode jobs nor its
-aggregate runs on PRs. Its eight jobs run about 2.5 hours each, so on every push
-they held eight of the repository's 20 concurrent runners and PR checks queued
-behind them; a daily run leaves those runners to PRs and merges. The weekly
-scheduled run (Monday 09:17 UTC) does not run the trial: the jobs tell the two
-schedules apart by the schedule text. Each scheduled or manual run on master also
-carries its own full dev-gate legs, and the aggregate compares the trial with the
-legs of that same run. The daily and manual runs wait in a queue of their own,
-apart from the pushes to master: GitHub keeps only the newest waiting run in a queue,
-and a push has no trial, so in one queue a push would replace a waiting daily run and
-lose the day's measurement. A master run that is already running is not cancelled by a later run;
-a waiting run can still be replaced by a newer waiting run of its own queue. The existing full
-`dev-gate aggregate` remains the release decision on master. The trial still
+The trial applies only to Windows, Python 3.10 through 3.13. It no longer runs
+by itself: no push, pull request or scheduled run starts it. A person with the
+right to start workflows in the repository starts it by hand, on `master`, and
+ticks `windows_mode_trial` (off by default). On the Actions page, choose the
+`tests` workflow, then **Run workflow**, or use the GitHub command line:
+
+```
+gh workflow run tests.yml --ref master -f windows_mode_trial=true
+```
+
+A run started by hand without the tick, for example as a release test, or on
+another branch, does not run the trial. Until this change the trial ran once a
+day. It was stopped because its eight long jobs held eight of the repository's 20
+concurrent runners for hours, and a count of its failures since it became a daily
+run showed no fault that only the trial had caught (two could not be explained).
+
+A run with the trial also carries its own full dev-gate legs, and the aggregate
+compares the trial with the legs of that same run. The daily run of the full legs
+(02:23 UTC) and manual runs on `master` wait in a queue of their own, apart from
+the pushes to `master`: GitHub keeps only the newest waiting run in a queue, so in
+one queue a push would replace a waiting daily or manual run. A master run that
+is already running is not cancelled by a later run; a waiting run can still be
+replaced by a newer waiting run of its own queue. The existing full
+`dev-gate aggregate` remains the release decision on `master`. A trial run still
 consumes extra runner slots there. Queueing may erase the saving predicted
 from running the suites in parallel, so a shorter suite alone is not success.
 

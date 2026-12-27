@@ -830,29 +830,25 @@ def test_workflow_scope_preserves_full_events_and_reports_docs_result():
     assert "Documentation checks passed; full release gate not run." in aggregate
 
 
-TRIAL_CRON = "23 2 * * *"
+DAILY_CRON = "23 2 * * *"
 TRIAL_CONDITION = (
-    "github.ref == 'refs/heads/master' && ((github.event_name == 'schedule' && "
-    f"github.event.schedule == '{TRIAL_CRON}') || github.event_name == 'workflow_dispatch')"
+    "github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.windows_mode_trial"
 )
 
 
-def test_windows_trial_runs_daily_and_on_manual_runs_not_on_pushes():
-    """The 8-leg Windows trial held 8 of the 20 runners on every master push and
-    queued PR legs for hours. It now runs once a day on master (the daily cron
-    below, told apart from the weekly dependency cron by github.event.schedule)
-    and on a manual run on master. Its aggregate compares it with the dev-gate
-    legs of the SAME run, which every scheduled and manual run on master has
-    (the scope job only lets pull requests take the docs path)."""
+def test_windows_trial_is_off_unless_a_person_ticks_it():
+    """The 8-leg Windows trial held 8 of the 20 runners for hours. It no longer runs by itself: only a manual
+    run on master with the windows_mode_trial box ticked starts it. A manual run is also used as a release
+    test, so the box is off by default."""
     workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
     triggers = workflow.split("jobs:")[0]
     assert "    - cron: '17 9 * * 1'\n" in triggers  # the weekly checks stay
-    assert f"    - cron: '{TRIAL_CRON}'\n" in triggers
-    assert "  workflow_dispatch:\n" in triggers
+    assert f"    - cron: '{DAILY_CRON}'\n" in triggers  # so does the daily run of the dev-gate legs
+    option = triggers.split("  workflow_dispatch:\n    inputs:\n      windows_mode_trial:\n")[1].split("\n\n")[0]
+    assert "        type: boolean\n" in option and "        default: false" in option
     for job, prefix in (("windows-mode-trial", ""), ("windows-trial-aggregate", "always() && ")):
         body = workflow.split(f"  {job}:")[1].split("    steps:")[0]
         assert f"    if: {prefix}{TRIAL_CONDITION}\n" in body
-        assert "github.event_name == 'push'" not in body and "pull_request" not in body
     aggregate = workflow.split("  windows-trial-aggregate:")[1].split("    steps:")[0]
     assert "needs: [windows-mode-trial, dev-gate-leg]" in aggregate
     legs = workflow.split("  dev-gate-leg:")[1].split("    runs-on:")[0]
@@ -934,17 +930,17 @@ def _run(event_name, ref="refs/heads/master", schedule=""):
             "github.event.schedule": schedule}
 
 
-def test_the_daily_and_manual_trial_runs_cannot_be_replaced_by_an_ordinary_push():
+def test_the_daily_and_manual_runs_cannot_be_replaced_by_an_ordinary_push():
     """Reader P2 on #590: a run that waits behind a running master run is replaced by the next run in the
     same concurrency group. With push A running, the daily run waiting and push B arriving, push B replaced the
-    daily run, and B has no trial jobs, so the day's measurement was lost. The daily and manual master runs now
-    have a group of their own, and a master run that is already running is never cancelled."""
+    daily run. The daily and manual master runs have a group of their own, and a master run that is already
+    running is never cancelled."""
     workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
     block = workflow.split("\nconcurrency:\n")[1].split("\n\npermissions:")[0]
     group = block.split("  group: ", 1)[1].split("\n", 1)[0]
     cancel = block.split("  cancel-in-progress: ", 1)[1].split("\n", 1)[0]
     push_a, push_b = _run("push"), _run("push")
-    daily = _run("schedule", schedule=TRIAL_CRON)
+    daily = _run("schedule", schedule=DAILY_CRON)
     weekly = _run("schedule", schedule="17 9 * * 1")
     manual = _run("workflow_dispatch")
     # the sequence: push A running, the daily run waiting, push B arriving
@@ -952,7 +948,7 @@ def test_the_daily_and_manual_trial_runs_cannot_be_replaced_by_an_ordinary_push(
     assert group_a == group_b, "pushes still replace each other, as before"
     assert group_daily != group_b, "push B must not replace the waiting daily run"
     assert _gh_template(group, manual) == group_daily, "a manual master run is kept the same way"
-    assert _gh_template(group, weekly) == group_a, "the weekly run has no trial, so it keeps the push group"
+    assert _gh_template(group, weekly) == group_a, "the weekly run keeps the push group"
     # a master run that is already running is not cancelled by a later run, whatever starts it
     for run in (push_a, daily, weekly, manual):
         assert _gh_template(cancel, run) == "false"
@@ -973,21 +969,39 @@ def test_the_daily_and_manual_trial_runs_cannot_be_replaced_by_an_ordinary_push(
     assert group_daily.startswith("tests-trial-refs/")
 
 
-def test_the_windows_trial_jobs_run_for_exactly_the_daily_and_manual_master_runs():
+@pytest.mark.parametrize("event,ref,schedule,ticked,trial_runs,legs", [
+    pytest.param("push", "refs/heads/master", "", None, False, 70, id="push"),
+    pytest.param("pull_request", "refs/pull/1/merge", "", None, False, 7, id="pull-request"),
+    pytest.param("schedule", "refs/heads/master", DAILY_CRON, None, False, 70, id="daily"),
+    pytest.param("schedule", "refs/heads/master", "17 9 * * 1", None, False, 70, id="weekly"),
+    pytest.param("workflow_dispatch", "refs/heads/master", "", False, False, 70, id="by-hand"),
+    pytest.param("workflow_dispatch", "refs/heads/master", "", True, True, 70, id="by-hand-ticked"),
+    pytest.param("workflow_dispatch", "refs/heads/topic", "", True, False, 70, id="by-hand-other-branch"),
+])
+def test_what_each_kind_of_start_runs(tmp_path, event, ref, schedule, ticked, trial_runs, legs):
     workflow = Path(".github/workflows/tests.yml").read_text(encoding="utf-8")
-    expected = {
-        "push": False, "pull_request": False, "weekly": False, "daily": True, "manual": True, "manual-branch": False,
-    }
-    runs = {
-        "push": _run("push"), "pull_request": _run("pull_request", ref="refs/pull/1/merge"),
-        "weekly": _run("schedule", schedule="17 9 * * 1"), "daily": _run("schedule", schedule=TRIAL_CRON),
-        "manual": _run("workflow_dispatch"), "manual-branch": _run("workflow_dispatch", ref="refs/heads/topic"),
-    }
+    github = _run(event, ref=ref, schedule=schedule)
+    if ticked is not None:
+        github["inputs.windows_mode_trial"] = ticked  # GitHub has no inputs outside a manual run
     for job in ("windows-mode-trial", "windows-trial-aggregate"):
         body = workflow.split(f"  {job}:")[1].split("    steps:")[0]
         condition = [line for line in body.splitlines() if line.startswith("    if: ")][0].removeprefix("    if: ")
-        for name, run in runs.items():
-            assert bool(_gh_eval(condition, run)) is expected[name], (job, name)
+        assert bool(_gh_eval(condition, github)) is trial_runs, job
+    # The dev-gate legs: the job's own condition, then as many jobs as the workflow's plan step declares.
+    leg_job = workflow.split("  dev-gate-leg:")[1].split("    runs-on:")[0]
+    assert "    if: needs.scope.outputs.docs_only == 'false'\n" in leg_job
+    step = workflow.split("      - name: Declare the test matrix")[1].split("      - name: Classify")[0]
+    (tmp_path / "dev-gate.json").write_bytes(Path("dev-gate.json").read_bytes())
+    for args in (["init", "-q"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                                                 "commit", "-qm", "base"]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, timeout=30)
+    env = {**os.environ, "GITHUB_EVENT_NAME": event, "BASE_SHA": "HEAD", "RUNNER_TEMP": tmp_path.as_posix(),
+           "GITHUB_OUTPUT": (tmp_path / "output").as_posix()}
+    subprocess.run([_bash(), "--noprofile", "--norc", "-e", "-c", textwrap.dedent(step.split("        run: |\n")[1])],
+                   cwd=tmp_path, env=env, check=True, timeout=30)
+    values = dict(line.split("=", 1) for line in (tmp_path / "output").read_text().splitlines())
+    matrix = json.loads(values["matrix"])
+    assert len(matrix["os"]) * len(matrix["python-version"]) == legs
 
 
 def test_aggregate_executes_all_192_outcome_combinations(tmp_path):
