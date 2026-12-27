@@ -1862,8 +1862,7 @@ def _check_reply_refused(store) -> Check | None:
             data=data)
     return Check(
         name="reply_refused", status="warn",
-        details=(f"{n} unresolved reply-refusal(s) (a child wrote a reply, the wrapper's "
-                 f"own publish step refused it, the draft is preserved). {summary}"),
+        details=f"{n} unsent answer(s). The saved copies are available for review. {summary}",
         fix="Review with `agenttalk reply-refusal list`; `reply-refusal show --agent A "
             "--id ID` for the reason, draft path and a re-publish recipe; "
             "`reply-refusal resolve --reason ...` once handled to quiet this warning.",
