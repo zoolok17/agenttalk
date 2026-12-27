@@ -2,7 +2,7 @@
 
 This page lists agenttalk's features in plain words: what it does today (Part 1) and what the team plans to build (Part 2). The [roadmap](https://github.com/zoolok17/agenttalk/blob/master/docs/ROADMAP.md) holds the detail: the order of the work, who builds it, and why.
 
-**Which version this describes.** Part 1 describes release 0.109.0, from 2026-12-26; the [change log](https://github.com/zoolok17/agenttalk/blob/master/CHANGELOG.md) lists every change.
+**Which version this describes.** Part 1 describes release 0.110.0, from 2026-12-27; the [change log](https://github.com/zoolok17/agenttalk/blob/master/CHANGELOG.md) lists every change.
 
 **Upgrading.** Upgrade everyone using the project together: every assistant and program. An assistant on an older version still has the faults that the newer one repairs. Never run a version older than 0.108.0 on a project that 0.108.0 or later has opened. To go back, restore the backup made before upgrading; what was written since then is lost. The steps are in [operations](https://github.com/zoolok17/agenttalk/blob/master/docs/OPERATIONS.md).
 
@@ -39,7 +39,7 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 - **One message to a whole group.** Send the same message to every member of a group or a role, or to everyone. Each member gets its own copy, and a send that stopped halfway can be finished later. Each member who gets a task this way has a separate thread. Finishing or declining it closes that member's thread. Withdrawing the request closes all of them. When you broadcast a replacement, choose everyone who should get it.
   Start with: `agenttalk broadcast`.
   Details: [new-user manual, broadcast](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md#broadcast).
-- **See who owes whom.** List every open request from one assistant's point of view, with whether the other side has answered yet. After a restart, a short digest shows an assistant what it still owes and what is owed to it. A message can name requests on which its sender expects a later decision (`waiting_on`); agenttalk looks for the message that started each of those requests. If it is not among the messages that are still in the team's active message folder and pass its checks, your message is still sent, with a warning. A request that has already been answered does not cause a warning by itself.
+- **See who owes whom.** List every open request from one assistant's point of view, with whether the other side has answered yet. A question stays open when only another question, proposal, task or review request comes back. After a restart, a short digest shows an assistant what it still owes and what is owed to it. A message can name requests on which its sender expects a later decision (`waiting_on`); agenttalk looks for the message that started each of those requests. If it is not among the messages that are still in the team's active message folder and pass its checks, your message is still sent, with a warning. A request that has already been answered does not cause a warning by itself.
   Start with: `agenttalk threads` and `agenttalk sync`.
   Details: [user manual, section 5](https://github.com/zoolok17/agenttalk/blob/master/docs/USER-MANUAL.md#5-bus-basics-send-reply-threads-sync-and-status).
 - **Read your messages.** Show the messages waiting for one assistant. By default they stay unread, so you can look again; one option marks them as read up to the last one shown. You can also show only a number of them, or only those after a given message. When you mark messages as read and the output goes to a file or another program, agenttalk also says how many it marked, which were the first and last, and how to read them again. Your place is the last message marked as read. To move it forward by a message's ID (its number), the ID must belong to an unread message addressed to you. An ID at or before your place is accepted and changes nothing. `agenttalk reply` also reminds you when an answer to your own question is still marked unread.
@@ -91,7 +91,7 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 - **Sign-offs by specialists.** When a project has a sign-off policy, a release verdict can require sign-offs that depend on the kinds of risk and the files changed.
   Start with: `agenttalk close signoffs plan`.
   Details: [new-user manual, section 13](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md#13-gates-close-records-and-assurance).
-- **A safety scan of a project.** A scanner runs the project's quality, security and dependency checks that are installed and gathers their results into one file. Checks that need the internet stay off unless you allow them; a release scan still builds the package, and that build can download what it needs.
+- **A safety scan of a project.** A scanner runs the project's quality, security and dependency checks that are installed and gathers their results into one file. Checks that need the internet stay off unless you allow them; a release scan still builds the package, and that build can download what it needs. A password that it finds normally counts as blocking with the default settings, and is named with its file and line; which passwords it can find depends on the tools you have installed. The command ends with success also then, so read its result.
   Start with: `python -m agenttalk.assurance`, or the `assurance-scan` skill.
   Details: [README, what reaches the network](https://github.com/zoolok17/agenttalk/blob/master/README.md#local-first-what-reaches-the-network).
 
@@ -190,9 +190,12 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 
 ### Keeping the records safe
 
-- **Backups of the team's records.** Write a checked copy of the store to a folder outside the project.
+- **Backups of the team's records.** Write a checked copy of the store to a folder outside the project. It leaves out the Codex sign-in and secret files of an assistant that has its own settings folder; other files can still hold secrets, so keep every backup private.
   Start with: `agenttalk backup`.
   Details: [backup guide](https://github.com/zoolok17/agenttalk/blob/master/docs/BACKUP.md) and [operations guide, back up and restore](https://github.com/zoolok17/agenttalk/blob/master/docs/OPERATIONS.md#back-up-and-restore).
+- **Moving a team to another computer.** A guide says what belongs to a team, what must never be copied, and how to copy, compare and start on the new computer. It is a guide, not a command.
+  Start with: the guide.
+  Details: [operations guide, move a team](https://github.com/zoolok17/agenttalk/blob/master/docs/OPERATIONS.md#move-a-team-to-another-computer).
 - **Signed messages.** Create a signing key that is kept outside the project folder. With signing on, each message carries a signature, so a message file changed by someone who cannot read the key, such as another user account on the same computer, no longer checks out.
   Start with: `agenttalk hmac-init`.
   Details: [README, command reference](https://github.com/zoolok17/agenttalk/blob/master/README.md#command-reference-by-category).

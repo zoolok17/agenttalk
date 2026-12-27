@@ -1,1 +1,0 @@
-- **Waiting questions stay visible.** When an agent's safety stop is on, each new question gets a card with the way to end the stop. The commit-gate status count includes these waiting questions.
