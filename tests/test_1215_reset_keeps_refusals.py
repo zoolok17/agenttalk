@@ -414,3 +414,63 @@ def test_p1_a_damaged_entry_without_the_withdrawn_number_refuses_the_number_and_
     rc, err = _cli(store, "reset", "--archive")
     assert rc == 2 and "Cannot read" in err and "reset-index.json" in err, (rc, err)
     assert store.load_config()["session_id"] == session and sorted((store.dir / "archived").iterdir()) == archived
+
+
+# The maintainers' general rule 1: the index has exactly the shape `reset --archive` writes,
+# {session id: {request id: [message ids, each once]}}; anything else is damage. Every other kind of value, in every
+# place: the whole document, a session, a request's entry, an item in an entry.
+SHAPES = {
+    "document-nothing": lambda ix, s, r, i: None,
+    "document-number": lambda ix, s, r, i: 5,
+    "document-text": lambda ix, s, r, i: "x",
+    "document-list": lambda ix, s, r, i: [ix],
+    "session-name-not-a-session": lambda ix, s, r, i: {"not-a-session": ix[s]},
+    "session-nothing": lambda ix, s, r, i: {s: None},
+    "session-number": lambda ix, s, r, i: {s: 5},
+    "session-text": lambda ix, s, r, i: {s: "x"},
+    "session-list": lambda ix, s, r, i: {s: [ix[s]]},
+    "session-empty-list": lambda ix, s, r, i: {s: []},
+    "entry-nothing": lambda ix, s, r, i: {s: {r: None}},
+    "entry-number": lambda ix, s, r, i: {s: {r: 5}},
+    "entry-text": lambda ix, s, r, i: {s: {r: i}},
+    "entry-nested-object": lambda ix, s, r, i: {s: {r: {i: 1}}},
+    "entry-empty-list": lambda ix, s, r, i: {s: {r: []}},
+    "entry-empty-object": lambda ix, s, r, i: {s: {r: {}}},
+    "item-nothing": lambda ix, s, r, i: {s: {r: [None]}},
+    "item-number": lambda ix, s, r, i: {s: {r: [5]}},
+    "item-text": lambda ix, s, r, i: {s: {r: ["x"]}},
+    "item-empty-text": lambda ix, s, r, i: {s: {r: [""]}},
+    "item-list": lambda ix, s, r, i: {s: {r: [[i]]}},
+    "item-nested-object": lambda ix, s, r, i: {s: {r: [{i: 1}]}},
+    "item-empty-object": lambda ix, s, r, i: {s: {r: [{}]}},
+    "same-id-twice-in-one-entry": lambda ix, s, r, i: {s: {r: [i, i]}},
+    "same-id-in-two-entries": lambda ix, s, r, i: {s: {r: [i], "r-q": [i]}},
+}
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_the_index_has_exactly_the_shape_agenttalk_writes_and_anything_else_is_damage(tmp_path, shape):
+    store = _team(tmp_path / "s")
+    _withdrawn(store)
+    session = store.load_config()["session_id"]
+    store.reset(archive=True)
+    _healthy(store)
+    index = _index(store)
+    damaged = SHAPES[shape](index, session, RID, index[session][RID][0])
+    (store.dir / "reset-index.json").write_text(json.dumps(damaged), encoding="utf-8")
+    for rid in (RID, "r-new"):
+        refused = _outcome(store, _task(rid)).replace(str(store.root), "<root>")
+        assert refused.startswith(DAMAGED), (rid, refused)
+    with pytest.raises(store_mod.PreparedMessageRefused):
+        store.reset(archive=True)
+
+
+def test_the_index_as_agenttalk_writes_it_passes_the_shape_check(tmp_path):
+    """The control for the table above: two archive resets, a withdrawn number and a session without any number."""
+    store = _team(tmp_path / "s")
+    _withdrawn(store)
+    store.reset(archive=True)
+    store.reset(archive=True)
+    _healthy(store)
+    assert any(not rids for rids in _index(store).values()) and any(_index(store).values())
+    assert _outcome(store, _task(RID)) != "accepted" and _outcome(store, _task("r-new")) == "accepted"

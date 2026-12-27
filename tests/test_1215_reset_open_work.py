@@ -226,7 +226,7 @@ def _activate(store: Store, key: str, assignee: str = "alpha", instance: str = "
 
 
 def _lane(key: str, assignee: str = "alpha", instance: str = "1" * 32) -> str:
-    return f"lane {key} is active for {assignee} (assigned {WHEN}, instance {instance[:8]})"
+    return f"lane {key} is active for {assignee}"  # the mark covers the whole record, the instance too
 
 
 @pytest.mark.parametrize("archive", [["--archive"], []], ids=["archive", "plain"])
@@ -324,13 +324,14 @@ def test_one_number_with_two_different_texts_shows_both_open_messages(tmp_path):
     second = store.send(
         sender="lead", recipient="alpha", kind="question", body="other text", meta={"request_id": "r-2"}
     )
+    both = {f"{first.id}.json", f"{second.id}.json"}
     lines, ids, _ = cli._reset_open_work(store)
     assert lines.count("request r-2: alpha owes the answer") == 1 and "alpha has 2 unread message(s)" in lines, lines
-    assert {first.id, second.id} <= set(ids), ids
+    assert both <= {i.partition(":")[0] for i in ids}, ids
     _read_all(store)
     lines, ids, _ = cli._reset_open_work(store)
     assert sorted(lines) == ["request r-2: alpha owes the answer", "request r-2: lead is waiting for the answer"], lines
-    assert {first.id, second.id} <= set(ids), ids
+    assert both <= {i.partition(":")[0] for i in ids}, ids
 
 
 @pytest.mark.parametrize(
@@ -366,5 +367,92 @@ def test_a_lane_assigned_again_after_the_list_was_read_stops_the_reset(tmp_path,
     monkeypatch.setattr(cli, "_reset_open_work", then_assigned_again)
     rc, out, err = _run(capsys, store, *argv)
     assert rc == 2, (out, err)
-    assert calls == [[_lane("l1")], [_lane("l1", instance="2" * 32)]], calls
+    assert calls == [[_lane("l1")], [_lane("l1")]], calls  # the same line, but another record: read again
     assert lane_mod.load_lanes(store)["lanes"]["l1"]["instance_id"] == "2" * 32
+
+
+# The maintainers' general rule 2: the mark covers what would be lost with its content, not only its name: each file
+# behind the list by a checksum, each active lane by its whole stored record. Change one thing after the other: the
+# old mark is refused each time.
+ROW = {
+    "lane_id": "l1",
+    "status": lane_mod.STATUS_ACTIVE,
+    "assignee": "alpha",
+    "assigned_at": WHEN,
+    "instance_id": "1" * 32,
+    "generation": 1,
+    "domain_id": "core",
+    "path_subset": ["src/core"],
+    "notes": None,
+}
+CHANGES = [
+    ("assignee", "beta"),
+    ("assigned_at", "2026-12-28T10:00:00Z"),
+    ("instance_id", "2" * 32),
+    ("generation", 2),
+    ("domain_id", "docs"),
+    ("path_subset", ["src/other"]),
+    ("notes", "a note"),
+    ("a-field-added-later", "any value"),
+]
+
+
+@pytest.mark.parametrize("field, value", CHANGES, ids=[field for field, _ in CHANGES])
+def test_any_field_of_an_active_lane_changes_the_mark(tmp_path, capsys, field, value):
+    store = _team(tmp_path)
+    lane_mod.save_lanes(store, {"schema_version": lane_mod.SCHEMA_VERSION, "lanes": {"l1": dict(ROW)}})
+    _, _, err = _run(capsys, store, "reset")
+    argv, _ = _go_on(err)
+    lane_mod.save_lanes(store, {"schema_version": lane_mod.SCHEMA_VERSION, "lanes": {"l1": {**ROW, field: value}}})
+    rc, out, err = _run(capsys, store, *argv)
+    assert rc == 2 and "the list has changed since" in err, (out, err)
+    assert lane_mod.active_lane_items(lane_mod.load_lanes(store)) == [("l1", {**ROW, field: value})]
+
+
+def _open_question(store: Store) -> Path:
+    message = store.send(sender="lead", recipient="alpha", kind="question", body="?", meta={"request_id": "r-open"})
+    return store.messages_dir / f"{message.id}.json"
+
+
+def _with_draft(store: Store) -> Path:
+    draft = reply_transport.reply_draft_path(store, "beta", "20261227-000000-000000-abcd")
+    draft.parent.mkdir(parents=True, exist_ok=True)
+    draft.write_text("half an answer", encoding="utf-8")
+    return draft
+
+
+def _with_saved_state(store: Store) -> Path:
+    saved = checkpoint.checkpoint_path(store, "lead")
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text('{"agent": "lead"}', encoding="utf-8")
+    return saved
+
+
+def _one_more_byte(path: Path) -> None:
+    path.write_bytes(path.read_bytes() + b"\n")  # still the same message, draft or state, but no longer the same file
+
+
+def _other_text(path: Path) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**data, "body": "another text"}), encoding="utf-8")
+
+
+FILES = {
+    "message-one-more-byte": (_open_question, _one_more_byte),
+    "message-other-text": (_open_question, _other_text),
+    "unsent-reply-draft": (_with_draft, lambda p: p.write_text("another half", encoding="utf-8")),
+    "saved-conversation-state": (_with_saved_state, _one_more_byte),
+}
+
+
+@pytest.mark.parametrize("what", FILES)
+def test_a_change_inside_a_file_behind_the_list_changes_the_mark(tmp_path, capsys, what):
+    store = _team(tmp_path)
+    make, change = FILES[what]
+    path = make(store)
+    _, _, err = _run(capsys, store, "reset")
+    argv, _ = _go_on(err)
+    change(path)
+    rc, out, err = _run(capsys, store, *argv)
+    assert rc == 2 and "the list has changed since" in err, (out, err)
+    assert path.exists()

@@ -3,20 +3,21 @@
   requests and unread messages silently dropped out of every list, and after `reset --archive` a request that was
   already completed or withdrawn was accepted again under its old number. Now the reset first lists the open work:
   open requests per agent, unread messages, unsent reply drafts, saved conversation states and active lanes, each with
-  who has it, since when and its instance, so a lane assigned again under the same name counts as new (lanes used to
-  get only a warning, and were gone after the reset). When there is any, it moves nothing and prints the whole command
-  to go on, with a short mark of the list just shown. The mark covers the open messages themselves, so a second
-  question under the same number counts as a change even though it shows the same line; if the list has changed by
-  then, that command stops again and shows the new list. The reset reads everything before it takes the publication
-  lock; under the lock it only looks at the file names again, and if anything is new since then, nothing moves and the
-  list is read again. With 24,000 messages the lock is held for less than a second. The help of `agenttalk reset` now
-  says what moves, what stays, and warns. After a reset that stopped half-way, the next reset says that a reset was
-  interrupted, names the folders that lie aside, and stops; starting an agent or going on finishes it. `reset
-  --archive` also writes a small index of which archived messages belong to which request number, before it moves
-  anything, so whatever agenttalk refused just before the reset it still refuses just after it, and nothing more. If
-  an archived file named there is missing or damaged, sending under that one number is refused. If the index itself is
-  damaged (for example a number with an empty list, an entry that is not a list, or an id of the wrong length or
-  shape), every send that carries a request number is refused, whatever its kind, and so is the next `reset
+  who has it (lanes used to get only a warning, and were gone after the reset). When there is any, it moves nothing
+  and prints the whole command to go on, with a short mark of the list just shown. The mark covers the content of
+  everything listed, not only its name: each file by a checksum and each lane by its whole stored record. So a second
+  question under the same number, a changed draft, or a lane assigned again under the same name counts as a change
+  even though it shows the same line; if the list has changed by then, that command stops again and shows the new
+  list. The reset reads everything before it takes the publication lock; under the lock it only looks at the file
+  names again, and if anything is new since then, nothing moves and the list is read again. With 24,000 messages the
+  lock is held for less than a second. The help of `agenttalk reset` now says what moves, what stays, and warns. After
+  a reset that stopped half-way, the next reset says that a reset was interrupted, names the folders that lie aside,
+  and stops; starting an agent or going on finishes it. `reset --archive` also writes a small index of which archived
+  messages belong to which request number, before it moves anything, so whatever agenttalk refused just before the
+  reset it still refuses just after it, and nothing more. If an archived file named there is missing or damaged,
+  sending under that one number is refused. If the index itself does not have exactly the shape agenttalk writes (for
+  example a number with an empty list, an entry that is not a list, an id of the wrong length or shape, or the same id
+  twice), every send that carries a request number is refused, whatever its kind, and so is the next `reset
   --archive`, because nobody can know which numbers are missing. The message names the file and says how to go on:
   restore it, or move it out, and then agenttalk no longer knows the numbers of the archived requests. A message
   without a request number still goes out. The protection starts with the first `reset --archive` made by this

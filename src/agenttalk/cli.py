@@ -15682,41 +15682,53 @@ def cmd_tail(args: argparse.Namespace) -> int:
 
 
 def _reset_open_work(store: Store) -> tuple[list[str], list[str], list | None]:
-    """#1215: the work a reset takes out of every list, read before any lock; the ids of the open messages and drafts
-    (the mark covers them: two questions under one number make one line); and the messages read, for the index. What
-    cannot be read is listed too."""
+    """#1215: the work a reset takes out of every list, read before any lock; the complete records behind it, for the
+    mark: each file (open messages, unread messages, drafts, saved states, what cannot be read) by its name and a
+    checksum, each active lane by its whole stored record; and the messages read, for the index."""
     words = {"owed-inbound": "owes the answer", "reply-waiting": "has a reply it has not read",
              "open-outbound": "is waiting for the answer"}
     try:
-        msgs, _, _, _, failures = store._validated_message_snapshot(collect_problems=True)
+        msgs, _, _, found, failures = store._validated_message_snapshot(collect_problems=True)
     except (OSError, ValueError) as exc:
         return [f"the message history cannot be read ({pc.line(str(exc))})"], [], None
     lines, ids = [f"{len(failures)} message file(s) cannot be read or are not valid"] if failures else [], []
+    files = {m.id: p for m, p in found}
     agents, retired = store.load_config().get("agents") or [], set(store.retired_agents())
     for agent in agents:
         ts = [t for t in th.derive_threads(msgs, agent=agent, cursor=store.cursor(agent),
               closed_rids=_closed_rids(store, agent), retired=retired) if t.state in words]
         lines += [f"request {pc.meta_text(t.request_id)}: {pc.meta_text(agent)} {words[t.state]}" for t in ts]
         unread, drafts = store.unread_for(agent), reply_transport.stray_reply_drafts(store, agent)
-        ids += [m.id for rids in [{t.request_id for t in ts}] for m in msgs if m.meta.get("request_id") in rids]
-        ids += [m.id for m in unread] + [p.name for p in drafts]
+        own = [m for rids in [{t.request_id for t in ts}] for m in msgs if m.meta.get("request_id") in rids]
+        ids += [_reset_sum(files.get(m.id, store.messages_dir / f"{m.id}.json")) for m in own + unread]
+        ids += [_reset_sum(p) for p in drafts]
         lines += [f"{pc.meta_text(agent)} has {len(unread)} unread message(s)"] if unread else []
         lines += [f"{pc.meta_text(agent)} has {len(drafts)} unsent reply draft(s)"] if drafts else []
-        if checkpoint_mod.checkpoint_path(store, agent).exists():
+        if (saved := checkpoint_mod.checkpoint_path(store, agent)).exists():
             lines.append(f"{pc.meta_text(agent)} has a saved conversation state")
+            ids.append(_reset_sum(saved))
     if aside := ", ".join(pc.line(p.name) for p, *_ in store._reset_asides()):  # cut short: power, window, held file
         lines.append(f"a reset was interrupted ({aside} lie aside): starting an agent finishes it; so does this reset")
     with contextlib.suppress(lane_mod.LaneError):  # a damaged lanes.json is refused later, under the lane lock
-        lines += _reset_lanes(lane_mod.load_lanes(store))
-    return sorted(set(lines), key=lines.index), sorted(set(ids) | {f[0].name for f in failures}), msgs
+        lane_lines, lane_records = _reset_lanes(lane_mod.load_lanes(store))
+        lines, ids = lines + lane_lines, ids + lane_records
+    return sorted(set(lines), key=lines.index), sorted(set(ids) | {_reset_sum(f[0]) for f in failures}), msgs
 
 
-def _reset_lanes(lane_data: dict) -> list[str]:
-    """#1215: active lanes are open work too; a reset ends them. Who has a lane, since when and its instance tell a lane
-    assigned again under the same name (also by `lane assign --force`) apart: that is new work, for the mark too."""
-    return [f"lane {pc.meta_text(key)} is active for {pc.meta_text(str(ln.get('assignee')))} (assigned "
-            f"{pc.line(str(ln.get('assigned_at')))}, instance {pc.line(str(ln.get('instance_id')))[:8]})"
-            for key, ln in lane_mod.active_lane_items(lane_data)]
+def _reset_sum(path: Path) -> str:
+    """#1215: a file behind the list, for the mark: its name and a checksum of its content (the name alone when it
+    cannot be read)."""
+    with contextlib.suppress(OSError):
+        return f"{path.name}:{hashlib.sha256(path.read_bytes()).hexdigest()}"
+    return path.name
+
+
+def _reset_lanes(lane_data: dict) -> tuple[list[str], list[str]]:
+    """#1215: active lanes are open work too; a reset ends them. The line says who has the lane; the mark covers its
+    whole stored record, so a lane assigned again under the same name, or a field changed or added later, is new."""
+    items = lane_mod.active_lane_items(lane_data)
+    return ([f"lane {pc.meta_text(key)} is active for {pc.meta_text(str(ln.get('assignee')))}" for key, ln in items],
+            [f"lane {key} {json.dumps(ln, sort_keys=True)}" for key, ln in items])
 
 
 def cmd_reset(args: argparse.Namespace) -> int:
@@ -15757,7 +15769,7 @@ def cmd_reset(args: argparse.Namespace) -> int:
                 "for each lane first.\n"
             )
             return 2
-        new_lane = not set(_reset_lanes(lane_data)) <= set(open_work)  # #1215: active since the list was read
+        new_lane = not set(_reset_lanes(lane_data)[1]) <= set(ids)  # #1215: a lane record new since the list
         try:
             cfg, archive_path = ({}, None) if new_lane else store.reset(archive=args.archive, seen=seen, msgs=msgs)
         except store_mod.ResetRefused as exc:

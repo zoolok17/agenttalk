@@ -1318,6 +1318,21 @@ _AGENT_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 # a random suffix) so old configs from 0.3.x still validate.
 _SESSION_ID_RE = re.compile(r"\A[0-9]{8}T[0-9]{6}(-[A-Za-z0-9]{4})?Z\Z")
 
+
+def _reset_index_shape(index: object) -> bool:
+    """#1215: exactly the shape `reset --archive` writes: {session id: {request id: [message ids]}}, each list not
+    empty and each id once in its session. This says what is allowed; anything else is damage (12 ms for 24,000 ids)."""
+    if not isinstance(index, dict):
+        return False
+    for session, rids in index.items():
+        if not (_SESSION_ID_RE.match(session) and isinstance(rids, dict)
+                and all(isinstance(v, list) and v for v in rids.values())):
+            return False
+        ids = [i for v in rids.values() for i in v]
+        if not (set(map(type, ids)) <= {str} and all(map(_ID_RE.match, ids)) and len(set(ids)) == len(ids)):
+            return False
+    return True
+
 # Sidecars that share the dead-letter sink alongside the <stem>.json payloads. They also
 # end in .json, so every payload scan (list_dead_letters / dead_lettered_count) MUST exclude
 # them or a sidecar leaks in as a phantom dead-letter with a bogus stem message_id. The
@@ -2163,12 +2178,9 @@ class Store:
         shape, also an empty list, is damage: then every send that carries a request number is refused, whatever its
         kind, and so is the next archive reset; nobody can know which numbers are missing. A send without a number
         still goes out."""
-        with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError, TypeError):  # e.g. no .items()
+        with contextlib.suppress(OSError, ValueError, RecursionError):  # cannot be read: damaged, as a wrong shape
             index = json.loads(p.read_text(encoding="utf-8")) if (p := self.dir / "reset-index.json").exists() else {}
-            # each entry is a list and each id on its own has the shape of a message id; "" stands for anything else,
-            # also an empty list or an object, whose keys would pass for ids (12 ms for 24,000 ids)
-            ids = [i for r in index.values() for v in r.values() for i in (v if isinstance(v, list) and v else [""])]
-            if all(map(_SESSION_ID_RE.match, index)) and all(map(_ID_RE.match, ids)):
+            if _reset_index_shape(index):  # the whole shape, before anything is read from it
                 return index
         raise PreparedMessageRefused(f"Cannot read {pc.line(str(p))}; nothing was sent or moved. To go on, restore it "
                                      "or move it out: then agenttalk no longer knows the archived request numbers.")
