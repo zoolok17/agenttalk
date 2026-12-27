@@ -64,6 +64,10 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
         sender="lead", recipient="alpha", kind="question" if case == "question_answer" else "review-request",
         body="review", meta={"request_id": "old-review"}
     )
+    # The wrapped turn ended without answering the task, so alpha told lead: one notice, one more stored message.
+    notices = [(m.sender, m.recipient, m.meta["missing_answer_message_id"])
+               for m in store.valid_messages() if m.subject == "missing answer"]
+    assert notices == ([("alpha", "lead", task.id)] if wrapped else [])
     for index in range(8):
         store.send(sender="lead", recipient="alpha", body=f"good {index}")
     if case != "replacement_older":
@@ -71,7 +75,7 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
             damaged = store.send(sender="lead", recipient="alpha", body=f"damaged {index}")
             (store.messages_dir / f"{damaged.id}.json").write_text("{broken", encoding="utf-8")
     names = {path.name for path in store.messages_dir.glob("*.json")}
-    assert len(names) == 15 and len(store.valid_messages()) == 10
+    assert len(names) == 15 + wrapped and len(store.valid_messages()) == 10 + wrapped
     if case == "repair_order":
         store._message_publication_order_path.unlink()
         store._message_publication_order_anchor_path.unlink()
@@ -176,7 +180,7 @@ def test_message_file_reads_during_publication(tmp_path, monkeypatch, case, expe
                 assert path.name in str(refusal.value)
         return
     store.send(sender=sender, recipient=recipient, kind=kind, body="new", meta=meta, **extra)
-    assert len(reads) == expected, (case, reads)
+    assert len(reads) == (expected + wrapped if expected else 0), (case, reads)  # a full read covers the notice too
     if expected:
         assert set(reads) == names
 
