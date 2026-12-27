@@ -2743,7 +2743,6 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         store.record_attempt_start(agent, record, attempt_id=attempt_id,
                                    at=now_iso(),
                                    **({} if usage_probe is None else {"usage_probe": usage_probe}))
-        turn_started = time.time_ns()
         outcome = _as_outcome(drive(record))
         if (outcome.ok or outcome.failure_class != CLASS_INFRA) and _outage_state():
             _outage_state("clear")
@@ -2867,7 +2866,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                 continue
             missing_answer.notify(store, agent, record, gate=legacy_gate_resolution,
-                                  told=record.get("warned"), sleep=sleep, started=turn_started)
+                                  told=record.get("warned"), sleep=sleep)
             _disposed(record, site="plain_commit", counted_turn=True)
             if on_health_idle is not None and (draft_reason_code is not None or stray_draft_warnings):
                 health_kwargs = {}
@@ -3577,7 +3576,6 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         # _with_reply_draft, so its ledger-less preservation gate (see there) can see
         # THIS attempt's "previously interrupted" fact on the record itself.
         record = _with_reply_draft(store, agent, _with_interruption_context(record))
-        turn_started = time.time_ns()
         outcome = _as_outcome(drive(record))
         _note_interruption(outcome)
         # connector P2 (final head): one-shot is LEDGER-LESS, so the FIX 5
@@ -3604,8 +3602,6 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
             draft_reason_code = _deliver_reply_draft(store, agent, record, clock=clock, sleep=sleep, stamp=_stamp)
             if draft_reason_code == "reply_unsent":
                 on_reply_unsent(draft_reason_code)
-                missing_answer.notify(store, agent, record, gate=legacy_gate_resolution,  # the asker hears of it too
-                                      told=record.get("warned"), sleep=sleep, started=turn_started)
                 return turns
             # #wrapper-reply-channels increment C: same disk-based scan as
             # the continuous loop - one-shot invocations are exactly the
@@ -3666,7 +3662,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
             else:
                 recv_api.commit(store, agent, record)   # SCOPED: thread-seen only
             missing_answer.notify(store, agent, record, gate=legacy_gate_resolution,
-                                  told=record.get("warned"), sleep=sleep, started=turn_started)
+                                  told=record.get("warned"), sleep=sleep)
             _runtime_idle()
             last_hb = clock()
             fail_sleep = idle_interval

@@ -1,33 +1,12 @@
 """Tell the requester when a committed turn left its request unanswered."""
 
-import json
 import sys
+from datetime import datetime, timezone
 
-from agenttalk import printed_commands as pc, reply_transport, threads, work_tags
-from agenttalk.store import OPENER_KINDS, _ID_RE, Message
+from agenttalk import printed_commands as pc, threads, work_tags
+from agenttalk.store import OPENER_KINDS, _ID_RE
 
 SECOND_LOOK_SECONDS = 5
-
-
-def pending_answers(store, agent, record, started):
-    found = set()
-    try:
-        paths = list(store.messages_dir.glob(".*.pending"))
-    except OSError:  # This search failed. The plain notice is still tried; sending may fail too.
-        return found
-    for path in paths:
-        try:
-            data = json.loads(reply_transport._read_bounded_regular(path, reply_transport.MAX_DRAFT_BYTES) or b"{}")
-            info = path.lstat()  # never the file a link points at
-            # Only what would end the request if it were stored: the rule for stored answers.
-            if (info.st_mtime_ns > started and data["meta"]["request_id"] == record["meta"]["request_id"]
-                    and data["kind"] != "rescind"  # a withdrawal is no answer, as for stored messages
-                    and threads._classify_event(record["kind"], Message.from_raw(data), record["from"], agent, agent)
-                    == ("terminal", None)):
-                found.add((path.name, info.st_ino))
-        except (OSError, ValueError, TypeError, KeyError, RecursionError):
-            continue
-    return found
 
 
 def withdrawn(store, agent, record):
@@ -87,7 +66,7 @@ def still_owed(store, agent, record):
         return None
 
 
-def notify(store, agent, record, *, gate, told, sleep, started=0):
+def notify(store, agent, record, *, gate, told, sleep):
     """Send at most one uncorrelated notice, without affecting the turn."""
     try:
         meta = record.get("meta") or {}
@@ -96,22 +75,22 @@ def notify(store, agent, record, *, gate, told, sleep, started=0):
                 or not asker or asker == agent or asker == told  # told: who a warning about this answer reached
                 or (gate is not None and not gate.allows_legacy_commit)):
             return
+        checked_at = datetime.now(timezone.utc)
         owed = still_owed(store, agent, record)
-        pending = pending_answers(store, agent, record, started) if owed is True else set()
         if owed is True:
             sleep(SECOND_LOOK_SECONDS)
             owed = still_owed(store, agent, record)
-            pending &= pending_answers(store, agent, record, started)
         if owed is False:
             return
-        body = (f"[missing-answer] {pc.meta_text(agent)} ended its turn on {pc.meta_text(record['kind'])} "
-                f"{pc.meta_text(record['id'])} (request {pc.meta_text(rid)}) from {pc.meta_text(asker)}. ")
-        body += ("An answer was started, but it is not stored. It may still arrive; look before you ask again. "
-                 if owed and pending else
-                 "For this request, no answer was stored. Its answer may have been cut off, or it may still arrive; "
-                 "look before you ask again. The request is still open. " if owed else
-                 "We could not check whether an answer was stored; look before you ask again. ")
-        body += "Look: " + pc.cmd("agenttalk threads --for {a} --all", a=agent)
+        turn = (f"{pc.meta_text(agent)} ended its turn on {pc.meta_text(record['kind'])} "
+                f"{pc.meta_text(record['id'])} (request {pc.meta_text(rid)}) from {pc.meta_text(asker)}")
+        if owed:
+            body = (f"[missing-answer] At {checked_at:%H:%M:%S}Z, when {turn}, no answer to it was stored. "
+                    "It may have been cut off, or it may still arrive. Look before you ask again: ")
+        else:
+            body = (f"[missing-answer] {turn}. We could not check whether an answer was stored; "
+                    "look before you ask again. Look: ")
+        body += pc.cmd("agenttalk threads --for {a} --all", a=agent)
         store.send(sender=agent, recipient=asker, kind="note", subject="missing answer", body=body,
                    meta={"missing_answer_request_id": rid, "missing_answer_message_id": record["id"],
                          "missing_answer_kind": record["kind"], "missing_answer_agent": agent,
