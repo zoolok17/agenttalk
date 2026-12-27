@@ -15712,8 +15712,11 @@ def _reset_open_work(store: Store) -> tuple[list[str], list[str], list | None]:
 
 
 def _reset_lanes(lane_data: dict) -> list[str]:
-    """#1215: active lanes are open work too; a reset ends them."""
-    return [f"lane {pc.meta_text(key)} is active" for key, _ln in lane_mod.active_lane_items(lane_data)]
+    """#1215: active lanes are open work too; a reset ends them. Who has a lane, since when and its instance tell a lane
+    assigned again under the same name (also by `lane assign --force`) apart: that is new work, for the mark too."""
+    return [f"lane {pc.meta_text(key)} is active for {pc.meta_text(str(ln.get('assignee')))} (assigned "
+            f"{pc.line(str(ln.get('assigned_at')))}, instance {pc.line(str(ln.get('instance_id')))[:8]})"
+            for key, ln in lane_mod.active_lane_items(lane_data)]
 
 
 def cmd_reset(args: argparse.Namespace) -> int:

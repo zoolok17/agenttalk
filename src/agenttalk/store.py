@@ -2165,8 +2165,9 @@ class Store:
         still goes out."""
         with contextlib.suppress(OSError, ValueError, RecursionError, AttributeError, TypeError):  # e.g. no .items()
             index = json.loads(p.read_text(encoding="utf-8")) if (p := self.dir / "reset-index.json").exists() else {}
-            # each id on its own has the shape of a message id; "" stands for an empty list (12 ms for 24,000 ids)
-            ids = [i for r in index.values() for v in r.values() for i in v or [""]]
+            # each entry is a list and each id on its own has the shape of a message id; "" stands for anything else,
+            # also an empty list or an object, whose keys would pass for ids (12 ms for 24,000 ids)
+            ids = [i for r in index.values() for v in r.values() for i in (v if isinstance(v, list) and v else [""])]
             if all(map(_SESSION_ID_RE.match, index)) and all(map(_ID_RE.match, ids)):
                 return index
         raise PreparedMessageRefused(f"Cannot read {pc.line(str(p))}; nothing was sent or moved. To go on, restore it "

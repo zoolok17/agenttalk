@@ -319,8 +319,21 @@ DAMAGED = "PreparedMessageRefused: Cannot read <root>"
         {"x": 1},
         ["20261227-104414-010015-RqF", "20261227-104414-010015-RqFfx"],
         ["x" * 27],
+        {"20261227-104414-010015-RqFf": 1},
     ],
-    ids=["empty", "number", "word", "path", "null", "text", "count", "object", "lengths-26-and-28", "shape"],
+    ids=[
+        "empty",
+        "number",
+        "word",
+        "path",
+        "null",
+        "text",
+        "count",
+        "object",
+        "lengths-26-and-28",
+        "shape",
+        "object-with-an-id-key",
+    ],
 )
 def test_p1_an_empty_or_malformed_index_entry_refuses_and_erases_no_refusal(tmp_path, entry):
     """The reviewer's case: an empty list for a withdrawn request let the task through again. Now any damage in the
@@ -376,10 +389,12 @@ def test_what_a_person_sees_with_a_damaged_index(tmp_path):
         assert words in text, (words, text)
 
 
-def test_p1_ids_of_26_and_28_characters_without_the_withdrawn_number_refuse_the_number_and_the_next_reset(tmp_path):
+@pytest.mark.parametrize("damage", ["ids-of-26-and-28-characters", "an-object-with-the-message-id-as-key"])
+def test_p1_a_damaged_entry_without_the_withdrawn_number_refuses_the_number_and_the_next_reset(tmp_path, damage):
     """codex-rev on 9e11de58: the check added up the lengths, so two ids of 26 and 28 characters passed as two of 27.
-    With the withdrawn number's entry replaced by such an entry, a new task under the withdrawn number was accepted and
-    the next reset --archive went through. Each id is now checked on its own."""
+    codex-rev on 406d3d3c: an entry that is an object, not a list, gave its keys, and a real message id as key passed.
+    With the withdrawn number's entry replaced by either, a new task under the withdrawn number was accepted and the
+    next reset --archive went through, from the store and from the command. Now both are damage."""
     store = _team(tmp_path / "s")
     _withdrawn(store)
     session = store.load_config()["session_id"]
@@ -387,12 +402,15 @@ def test_p1_ids_of_26_and_28_characters_without_the_withdrawn_number_refuse_the_
     _healthy(store)
     index = _index(store)
     assert RID in index[session]
-    index[session] = {
-        "r-q": ["20261227-104414-010015-RqF", "20261227-104414-010015-RqFfx"]
-    }  # the withdrawn number is missing
+    lengths, real = ["20261227-104414-010015-RqF", "20261227-104414-010015-RqFfx"], {index[session][RID][0]: 1}
+    index[session] = {"r-q": lengths if damage.startswith("ids") else real}  # the withdrawn number is missing
     (store.dir / "reset-index.json").write_text(json.dumps(index), encoding="utf-8")
     for rid in (RID, "r-other"):
         refused = _outcome(store, _task(rid)).replace(str(store.root), "<root>")
         assert refused.startswith(DAMAGED), (rid, refused)
     with pytest.raises(store_mod.PreparedMessageRefused):
         store.reset(archive=True)
+    session, archived = store.load_config()["session_id"], sorted((store.dir / "archived").iterdir())
+    rc, err = _cli(store, "reset", "--archive")
+    assert rc == 2 and "Cannot read" in err and "reset-index.json" in err, (rc, err)
+    assert store.load_config()["session_id"] == session and sorted((store.dir / "archived").iterdir()) == archived

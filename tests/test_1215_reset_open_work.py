@@ -210,10 +210,23 @@ def test_help_names_what_moves_and_what_stays_and_warns(capsys):
         assert words in text, (words, text)
 
 
-def _activate(store: Store, key: str) -> None:
+WHEN = "2026-12-27T10:00:00Z"
+
+
+def _activate(store: Store, key: str, assignee: str = "alpha", instance: str = "1" * 32) -> None:
     data = lane_mod.load_lanes(store)
-    data["lanes"][key] = {"lane_id": key, "status": lane_mod.STATUS_ACTIVE}  # a hand-built ACTIVE row
+    data["lanes"][key] = {  # a hand-built ACTIVE row
+        "lane_id": key,
+        "status": lane_mod.STATUS_ACTIVE,
+        "assignee": assignee,
+        "assigned_at": WHEN,
+        "instance_id": instance,
+    }
     lane_mod.save_lanes(store, data)
+
+
+def _lane(key: str, assignee: str = "alpha", instance: str = "1" * 32) -> str:
+    return f"lane {key} is active for {assignee} (assigned {WHEN}, instance {instance[:8]})"
 
 
 @pytest.mark.parametrize("archive", [["--archive"], []], ids=["archive", "plain"])
@@ -223,12 +236,12 @@ def test_an_active_lane_is_open_work_named_in_the_stop_and_covered_by_the_mark(t
     _activate(store, "l1")
     rc, out, err = _run(capsys, store, "reset", *archive)
     assert rc == 2, (out, err)
-    assert "  - lane l1 is active\n" in err and "nothing was moved" in err, err
+    assert f"  - {_lane('l1')}\n" in err and "nothing was moved" in err, err
     assert [key for key, _ in lane_mod.active_lane_items(lane_mod.load_lanes(store))] == ["l1"]
     argv, mark = _go_on(err)
     _activate(store, "l2")  # the list has changed since: the old mark no longer fits
     rc, out, err = _run(capsys, store, *argv)
-    assert rc == 2 and "the list has changed since" in err and "lane l2 is active" in err, (out, err)
+    assert rc == 2 and "the list has changed since" in err and _lane("l2") in err, (out, err)
     argv, _ = _go_on(err)
     rc, out, err = _run(capsys, store, *argv)
     assert rc == 0, (out, err)
@@ -253,8 +266,8 @@ def test_a_lane_that_becomes_active_after_the_list_was_read_stops_the_reset(tmp_
     session = store.load_config()["session_id"]
     rc, out, err = _run(capsys, store, "reset", "--archive")
     assert rc == 2, (out, err)
-    assert calls == [[], ["lane late is active"]], calls  # read again, and the new list names the lane
-    assert "lane late is active" in err, err
+    assert calls == [[], [_lane("late")]], calls  # read again, and the new list names the lane
+    assert _lane("late") in err, err
     assert store.load_config()["session_id"] == session and not (store.dir / "archived").exists()
 
 
@@ -318,3 +331,40 @@ def test_one_number_with_two_different_texts_shows_both_open_messages(tmp_path):
     lines, ids, _ = cli._reset_open_work(store)
     assert sorted(lines) == ["request r-2: alpha owes the answer", "request r-2: lead is waiting for the answer"], lines
     assert {first.id, second.id} <= set(ids), ids
+
+
+@pytest.mark.parametrize(
+    "again", [{"assignee": "beta", "instance": "2" * 32}, {"instance": "2" * 32}], ids=["other-seat", "same-seat"]
+)
+def test_a_lane_assigned_again_under_the_same_name_is_new_work_for_the_mark(tmp_path, capsys, again):
+    """codex-rev on 406d3d3c: l1 active for one seat, the list confirmed, then l1 ended and assigned again. The old
+    confirmation was accepted and the new lane was gone. Who has it, since when and its instance are in the list now."""
+    store = _team(tmp_path)
+    _activate(store, "l1")
+    rc, out, err = _run(capsys, store, "reset")
+    argv, _ = _go_on(err)
+    _activate(store, "l1", **again)  # ended and assigned again under the same name
+    rc, out, err = _run(capsys, store, *argv)
+    assert rc == 2 and "the list has changed since" in err and _lane("l1", **again) in err, (out, err)
+    assert lane_mod.load_lanes(store)["lanes"]["l1"]["instance_id"] == "2" * 32
+
+
+def test_a_lane_assigned_again_after_the_list_was_read_stops_the_reset(tmp_path, capsys, monkeypatch):
+    store = _team(tmp_path)
+    _activate(store, "l1")
+    rc, out, err = _run(capsys, store, "reset")
+    argv, _ = _go_on(err)
+    read, calls = cli._reset_open_work, []
+
+    def then_assigned_again(s):
+        found = read(s)
+        if not calls:
+            _activate(store, "l1", instance="2" * 32)  # after the list was read, before the lane lock
+        calls.append(found[0])
+        return found
+
+    monkeypatch.setattr(cli, "_reset_open_work", then_assigned_again)
+    rc, out, err = _run(capsys, store, *argv)
+    assert rc == 2, (out, err)
+    assert calls == [[_lane("l1")], [_lane("l1", instance="2" * 32)]], calls
+    assert lane_mod.load_lanes(store)["lanes"]["l1"]["instance_id"] == "2" * 32

@@ -1001,6 +1001,34 @@ def test_cli_reset_lists_active_lanes_and_stops(tmp_path: Path, capsys: pytest.C
     assert lanes.active_lanes(lanes.load_lanes(Store(root))) == []
 
 
+def test_cli_reset_stops_again_after_lane_assign_force_under_the_same_id(
+        tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    """#1215: `lane assign --force` gives the same id a new lane: an older confirmation of the reset no longer fits."""
+    root, base = _repo(tmp_path)
+    br = _branch(root)
+    assign = ["lane", "assign", "--id", "l1", "--from", "lead", "--assignee", "dev",
+              "--domain", "core", "--base", base, "--target", br, "--path", "src/core"]
+
+    def read_all() -> None:  # only the lane differs between the two lists, not the messages
+        store = Store(root)
+        for agent in store.load_config()["agents"]:
+            if mine := store.messages_for(agent):
+                store.advance_cursor(agent, mine[-1].id)
+
+    assert _run(assign, root) == 0
+    read_all()
+    capsys.readouterr()
+    assert _run(["reset"], root) == 2
+    mark = re.search(r"--seen-list ([0-9a-f]{8})", capsys.readouterr().err)[1]
+    assert _run([*assign, "--force"], root) == 0
+    read_all()
+    capsys.readouterr()
+    assert _run(["reset", "--seen-list", mark], root) == 2
+    err = capsys.readouterr().err
+    assert "the list has changed since" in err and "lane l1 is active for dev" in err, err
+    assert [key for key, _ln in lanes.active_lane_items(lanes.load_lanes(Store(root)))] == ["l1"]
+
+
 def test_cli_malformed_lanes_does_not_brick_status(tmp_path: Path) -> None:
     root, _base = _repo(tmp_path)
     state = Store(root).dir / "state"
