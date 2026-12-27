@@ -275,7 +275,10 @@ def test_a_failed_turns_draft_is_never_published(tmp_path, monkeypatch, code, st
         assert int(attempt.get("poison_eligible_failures") or 0) == 0
         assert int(attempt.get("interrupted_watchdog_consecutive") or 0) == 0
     _run(store, gate, drive, scoped)  # the next attempt re-drives; the old draft must not become its answer
-    assert len(runs) == 2 and _replies(store) == []
+    assert len(runs) == 2
+    notice, = _replies(store)
+    assert notice.kind == "note" and notice.meta["missing_answer_message_id"] == inbound.id
+    assert "the signalled turn's draft" not in notice.body
 
 
 # ------------------------------------------------------------------ T4: a stop the wrapper made itself
