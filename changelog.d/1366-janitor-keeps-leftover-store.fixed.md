@@ -16,3 +16,6 @@
   - The check for `.agenttalk` and `.env` skips the contents of `.git` folders.
   - Anything named `.env` counts, also a folder (some Python projects call their environment folder that). Such a
     leftover is now kept where it was deleted before.
+  - A limit: leftover lanes are recognised only below the project's own `.worktrees/` folder. If you once had lanes in
+    another place and that place is now the scratch folder, `--apply` can still delete a folder there that Git no longer
+    knows, with its data. Read the preview first (#1380).
