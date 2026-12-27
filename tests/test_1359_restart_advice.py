@@ -156,7 +156,7 @@ def test_the_notice_is_still_sent_when_the_check_fails(tmp_path, monkeypatch, ki
     assert "--from" not in body and "Ask the person to repair" in body, body
 
 
-def test_a_parked_protected_copy_waits_on_its_report_and_not_on_one_that_cannot_be_read(tmp_path, monkeypatch):
+def test_a_parked_protected_copy_waits_on_its_report_and_after_one_look_that_fails(tmp_path, monkeypatch):
     """The advice for a parked copy, against the planner. The wrapper's own loop parks and keeps its report fresh."""
     store = _team(tmp_path, monkeypatch, liaison="desk", managed="lead")
     store.send(sender="desk", recipient="lead", kind="task", body="work")
@@ -193,5 +193,5 @@ def test_a_parked_protected_copy_waits_on_its_report_and_not_on_one_that_cannot_
     [notice] = [m for m in store.messages_for("desk") if m.sender == "lead"]
     assert "Without a recent report, the supervisor may stop a copy that still runs" in notice.body
     assert beats[-1] > beats[0] and plans and set(plans) == {"LIVE_PROTECTED_REFUSED"}
-    assert set(unread) == {"MANUAL_RESTART"}
+    assert set(unread) == {"HEARTBEAT_UNREADABLE"}    # one failed look is not a missing report (#1379)
     assert planned(later=3600) == "MANUAL_RESTART"    # the copy was stopped: no report since
