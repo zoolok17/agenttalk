@@ -19071,6 +19071,9 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
                 _requeue_again=reason if again else None,
             )
         except PreparedMessageRefused as e:
+            if not e.same_send_can_work:  # no retry is offered that would be refused again (#1287)
+                sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))} {_requeue_route(args, orig)}\n")
+                return 2
             note, command = _requeue_retry_command(store, args, reason, reopen_event)
             route = (
                 "If files were damaged, use this retry only if repair ruled out withdrawal and no reset was needed. "

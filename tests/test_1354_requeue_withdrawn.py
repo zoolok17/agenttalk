@@ -6,6 +6,7 @@ send new work. No refusal advises a requeue that would then be refused, and the 
 suggests `dead-letter resolve` instead of `requeue` for a withdrawn request.
 """
 
+import json
 import re
 
 import pytest
@@ -317,3 +318,20 @@ def test_the_notice_never_advises_a_requeue_that_is_refused(tmp_path, monkeypatc
         assert requeue not in body and resolve in body and "was rescinded by lead" in body, body
     else:
         assert requeue not in body and "could not be checked" in body and CANNOT_CHECK in body, body
+
+
+def test_no_retry_is_offered_while_a_valid_withdrawal_names_no_request(tmp_path, monkeypatch, capsys):
+    """Such a withdrawal is readable and stays, so the same retry would be refused again (#1287)."""
+    store = _requeue_store(tmp_path, monkeypatch, False)
+    task, rescind = _withdrawn_dead_letter(store)
+    path = store.messages_dir / f"{rescind.id}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["meta"]["request_id"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    before = _files(store)
+    capsys.readouterr()
+    assert _requeue(store, task) == 2
+    err = capsys.readouterr().err
+    assert _files(store) == before and f"{rescind.id}.json (valid rescind)" in err, err
+    assert "Retry the same dead letter" not in err and "dead-letter requeue --agent" not in err, err
+    assert "new request id" in err and "agenttalk task --from <lead-or-liaison> --to beta" in err, err

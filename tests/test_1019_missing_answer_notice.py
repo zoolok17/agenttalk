@@ -327,7 +327,7 @@ def test_active_question_gate_remains_the_only_voice(tmp_path, one_shot):
     assert not [m for m in store.messages_for("alpha") if (m.meta or {}).get("missing_answer_request_id")]
 
 
-def test_folder_that_cannot_be_listed_keeps_the_plain_notice(tmp_path, monkeypatch):
+def test_a_failed_search_for_unfinished_answers_keeps_the_plain_notice_when_sending_works(tmp_path, monkeypatch):
     store = Store(tmp_path)
     store.init(["alpha", "beta"])
     store.send(sender="alpha", recipient="beta", kind="question", body="q", meta={"request_id": "rq-list"})

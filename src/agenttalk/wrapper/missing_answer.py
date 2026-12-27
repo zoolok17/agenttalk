@@ -4,22 +4,25 @@ import json
 import sys
 
 from agenttalk import printed_commands as pc, reply_transport, threads, work_tags
-from agenttalk.store import OPENER_KINDS, _ID_RE
+from agenttalk.store import OPENER_KINDS, _ID_RE, Message
 
 SECOND_LOOK_SECONDS = 5
 
 
-def pending_answers(store, agent, rid, started):
+def pending_answers(store, agent, record, started):
     found = set()
     try:
         paths = list(store.messages_dir.glob(".*.pending"))
-    except OSError:  # The folder cannot be listed: the plain notice still goes out.
+    except OSError:  # This search failed. The plain notice is still tried; sending may fail too.
         return found
     for path in paths:
         try:
             data = json.loads(reply_transport._read_bounded_regular(path, reply_transport.MAX_DRAFT_BYTES) or b"{}")
             info = path.lstat()  # never the file a link points at
-            if info.st_mtime_ns > started and data["from"] == agent and data["meta"]["request_id"] == rid:
+            # Only what would end the request if it were stored: the rule for stored answers.
+            if (info.st_mtime_ns > started and data["meta"]["request_id"] == record["meta"]["request_id"]
+                    and threads._classify_event(record["kind"], Message.from_raw(data), record["from"], agent, agent)
+                    == ("terminal", None)):
                 found.add((path.name, info.st_ino))
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             continue
@@ -56,6 +59,8 @@ def still_owed(store, agent, record):
                   if isinstance(row, dict) and row.get("closed") is True}
         opener = next((m for m in messages if m.id == record["id"] and m.kind in OPENER_KINDS
                        and m.recipient == agent), None)
+        if opener is None and any(p.get("id") == record["id"] for p in problems):
+            return None  # the request itself cannot be read; the delivery still says who asked
         if opener is None or not (rid := (opener.meta or {}).get("request_id")):
             return False
         retired = set(store.retired_agents())
@@ -91,11 +96,11 @@ def notify(store, agent, record, *, gate, told, sleep, started=0):
                 or (gate is not None and not gate.allows_legacy_commit)):
             return
         owed = still_owed(store, agent, record)
-        pending = pending_answers(store, agent, rid, started) if owed is True else set()
+        pending = pending_answers(store, agent, record, started) if owed is True else set()
         if owed is True:
             sleep(SECOND_LOOK_SECONDS)
             owed = still_owed(store, agent, record)
-            pending &= pending_answers(store, agent, rid, started)
+            pending &= pending_answers(store, agent, record, started)
         if owed is False:
             return
         body = (f"[missing-answer] {pc.meta_text(agent)} ended its turn on {pc.meta_text(record['kind'])} "
