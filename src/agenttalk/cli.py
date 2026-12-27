@@ -2491,7 +2491,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"dead-letter: {payload['dead_lettered_count']} poison message(s) "
               "(see `agenttalk dead-letter list`; recoverable via requeue)")
     if payload.get("reply_refused_count"):
-        print(f"reply-refused: {payload['reply_refused_count']} unsent answer(s) "
+        print(f"reply-refused: {payload['reply_refused_count']} answer(s) not confirmed as sent "
               "(see `agenttalk reply-refusal list`; draft bytes preserved, resolvable)")
     for a in payload["agents"]:
         cursor = a["cursor"] or "(none)"

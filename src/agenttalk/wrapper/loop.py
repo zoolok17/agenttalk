@@ -365,7 +365,7 @@ def _record_unsent_reply(store, agent, record, saved, reason):
             store, agent=agent, original_message_id=record["id"], original_from=str(record.get("from") or ""),
             intended_kind=kind, reason=reason, draft_path=str(saved), correlation=correlation, at=_iso_now())
     except Exception as exc:  # noqa: BLE001 - the lead is still told
-        print(f"Could not record the unsent answer. {pc.line(str(exc))}", file=sys.stderr)
+        print(f"Could not record the answer. {pc.line(str(exc))}", file=sys.stderr)
     return path, correlation
 
 
@@ -389,7 +389,9 @@ def _notify_reply_refusal(store, *, agent: str, record: dict, draft: Path,
         original_from = record.get("from")
         refused_draft_path = saved or draft.with_suffix(".refused.md")
         recorded_path, correlation = _record_unsent_reply(store, agent, record, refused_draft_path, reason)
-        what, why = (("send its finished answer", " in five minutes") if unsent else
+        what, why = (("confirm delivery of its finished answer",
+                      " within five minutes. It may already be there: look at the request before you send it again")
+                     if unsent else
                      ("publish its reply", " - the draft was written but the wrapper's publish step refused it"))
         body = (
             f"[reply-refusal] agent {agent} could not {what} to message "
