@@ -2138,6 +2138,10 @@ def _interactive_hook_warning(
         f"{listen}; for an interactive Claude liaison, "
         f"`{install_command('n')}` is another "
         "option: it installs a project hook that records Claude's activity as the liaison's heartbeat"
+    ) if no_heartbeat_read else (  # a stale heartbeat keeps its fix as before: the hook command first
+        f"run `{install_command('n')}` "
+        f"in the interactive Claude project, or have {pc.meta_text(target)} start listening "
+        f"(`{pc.cmd('agenttalk wait --for {n}', n=target)}`)"
     )
 
     def listening_first(hook_step: str, otherwise: str) -> str:

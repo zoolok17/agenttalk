@@ -2909,6 +2909,7 @@ def _scratch_project(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 
 def test_check_scratch_hygiene_opens_a_task_folder_once_and_never_walks_it(tmp_path: Path, monkeypatch) -> None:
+    _unfenced_1005(monkeypatch, tmp_path)  # under a store fence doctor does not ask Git for the list (#1005)
     proj, _, task = _scratch_project(tmp_path)
     opened: list[Path] = []
     real = Path.iterdir
@@ -2923,7 +2924,8 @@ def test_check_scratch_hygiene_opens_a_task_folder_once_and_never_walks_it(tmp_p
     assert [p for p in opened if task in p.parents] == []
 
 
-def test_check_scratch_hygiene_still_counts_a_checkout_outside_the_scratch_root(tmp_path: Path) -> None:
+def test_check_scratch_hygiene_still_counts_a_checkout_outside_the_scratch_root(tmp_path: Path, monkeypatch) -> None:
+    _unfenced_1005(monkeypatch, tmp_path)  # under a store fence doctor does not ask Git for the list (#1005)
     proj, _, _ = _scratch_project(tmp_path)
     subprocess.run(["git", "-C", str(proj), "worktree", "add", "-q", "--detach", str(tmp_path / "outside-wt")],
                    check=True, capture_output=True)
