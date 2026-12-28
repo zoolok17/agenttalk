@@ -39,6 +39,8 @@ from . import draft_proof, missing_answer, recv_api, usage_park
 # misclassified-poison escape hatch) from CONFIG_BLOCKED (deterministic local exec/config
 # denial: escalate once, park the head, never commit/dead-letter/retry-storm).
 CLASS_POISON = "poison_eligible"
+# #857: Codex's own session file ended this turn with exactly cyber_policy: set aside at the first failure.
+SAFETY_REFUSAL = "the provider refused this request for safety reasons (cyber_policy)"
 CLASS_INFRA = "known_global_infra"
 CLASS_AMBIGUOUS = "ambiguous_or_unknown"
 CLASS_CONFIG_BLOCKED = "config_blocked"
@@ -3041,6 +3043,16 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             if isinstance(head_id, str):
                 config_blocked_ids.add(head_id)
             _park_config_blocked(record)
+            continue
+        if outcome.failure_class == CLASS_POISON and outcome.summary == SAFETY_REFUSAL:
+            _dispose(record, failure_class=CLASS_POISON, reason=SAFETY_REFUSAL,
+                     child_output_tail=outcome.child_output_tail, summary=(
+                         "The provider refused this request for safety reasons, so it was not tried again. "
+                         "Sent once more as it is, it is a new message with the ordinary number of tries, except "
+                         "that another refusal sets it aside at once. If the next requests are refused too, the "
+                         "conversation itself may be the reason: "
+                         "start a new one with "
+                         + pc.cmd("agenttalk session fresh --for {a} --reason TEXT", a=agent)))
             continue
         # #202 D3: the interruption budget. Counts ONLY kind=turn_watchdog results
         # (crash_mid_turn's cause is unobserved - its disposal ceiling stays
