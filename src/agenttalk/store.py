@@ -6288,6 +6288,8 @@ class Store:
             self._write_attempts(agent, data)
             return rec
         if is_cooldown:
+            if cooldown.get("detail") == "connection" and rec.get("kind") in ("task", "review-request"):
+                rec["connection_failures"] = _safe_int(rec.get("connection_failures")) + 1
             usage_park.apply_cooldown_result(
                 rec, at=at, generation=str(cooldown.get("generation") or ""), kind=cooldown_kind,
                 now_epoch=cooldown.get("now_epoch"), detail=cooldown.get("detail"))

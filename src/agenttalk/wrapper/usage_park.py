@@ -701,7 +701,8 @@ def apply_cooldown_result(rec: dict, *, at: str, generation: str, kind: str, now
     rec["probe_marker"] = False
     rec["parked_generation"] = generation
     if same_kind:
-        rec["cooldown_step"] = cooldown_step(rec) + 1
+        rec["cooldown_step"] = cooldown_step(rec) + (2 if rec.get("kind") in ("task", "review-request")
+                                                       and detail == "connection" else 1)
     else:
         for key in ("wake_epoch", "reset_epoch", "limit_window", "limit_provider"):
             rec.pop(key, None)

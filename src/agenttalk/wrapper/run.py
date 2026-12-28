@@ -3358,6 +3358,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
     active_message_id: str | None = None
     active_message_at: str | None = None
     active_checked = False
+    active_request = False
     if spawn is not None:
         spawner = spawn                     # tests inject their own (argv, stdin) spawner
     else:
@@ -3535,7 +3536,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 _session.observe_event(session_state, raw)   # capture codex thread_id
                 sig["conversation_fold"].note(raw)           # W1: this conversation's size
                 if isinstance(raw, dict) and cli == "claude" and raw.get("type") == "result":
-                    sig["connection_error"] = (active_checked and raw.get("is_error") is True and
+                    sig["connection_error"] = ((active_checked or active_request) and raw.get("is_error") is True and
                                                raw.get("api_error") == "connection_failed")
                 if trace is not None and cli == "claude":
                     usage = _result_usage(raw)
@@ -3762,10 +3763,10 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
 
         fact = _usage_limit_fact(sig, failure_class) if park_on else None
         if fact is None:
-            if (park_on and checked and failure_class == CLASS_INFRA and not sig.get("error")
-                    and not _usage_park.local_cause_present(sig) and
+            if (park_on and (checked or sig.get("connection_error")) and failure_class == CLASS_INFRA
+                    and not sig.get("error") and not _usage_park.local_cause_present(sig) and
                     (sig.get("connection_error") or
-                     cli == "claude" and sig.get("soft_stream", {}).get("provider_outage"))):
+                     checked and cli == "claude" and sig.get("soft_stream", {}).get("provider_outage"))):
                 return {"limit_fact": _usage_park.FACT_OUTAGE, "limit_provider": cli,
                         "limit_detail": "connection" if sig.get("connection_error") else None}
             soft = _soft_limit_fact(sig, failure_class) if park_on else None
@@ -3806,8 +3807,9 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             runtime_writer.idle()
 
     def drive(record: dict) -> DriveOutcome:
-        nonlocal active_message_id, active_parent_request_id, active_message_at, active_checked
+        nonlocal active_message_id, active_parent_request_id, active_message_at, active_checked, active_request
         active_checked = isinstance(record.get("owed_action"), dict)
+        active_request = record.get("kind") in ("task", "review-request")
         meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
         parent = meta.get("request_id")
         active_parent_request_id = parent if isinstance(parent, str) and parent else None

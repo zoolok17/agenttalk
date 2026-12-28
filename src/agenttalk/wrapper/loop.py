@@ -342,6 +342,8 @@ def _with_reply_draft(store, agent: str, record: dict) -> dict:
         if path.is_file() and not (watchdog and reply_transport.preserve_interrupted_draft(path)):
             if not reply_transport.keep_earlier_draft(path):  # #1302: never at the cost of the new answer
                 print(f"agenttalk wrap: could not keep the earlier draft {pc.line(str(path))}", file=sys.stderr)
+                if prev.get("park_detail") == "connection":
+                    raise RuntimeError("could not keep the connection retry's earlier draft")
         path.unlink(missing_ok=True)
     except OSError:
         return record
@@ -1095,7 +1097,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
 
         Called right after a consumption is confirmed, with the resolution the
         loop committed. Never raises and never changes what the loop does."""
-        if record.get("kind") == "question":
+        if record.get("kind") in ("question", "task", "review-request"):
             outage = _outage_state()
             if outage:
                 attempt = store.attempt_record(agent, record.get("id")) or {}
@@ -2571,6 +2573,14 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         # re-probe.
         reprobe_generation_consumed: str | None = None
         head_id = record.get("id")
+        waiting = store.attempt_record(agent, head_id) or {}
+        if (waiting.get("park_detail") == "connection"
+                and (missing_answer.withdrawn(store, agent, record)
+                     or reply_transport.landed_reply_exists(store, agent=agent, record=record))
+                and _commit(record, legacy_gate_resolution)):
+            _disposed(record, site="withdrawn", counted_turn=False)
+            store.clear_attempt(agent, head_id)
+            continue
         held, usage_probe = _usage_wait(record)
         if held:
             continue
@@ -2933,6 +2943,16 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 return turns
             continue
         # FAILED turn.
+        if (usage_limit_park and outcome.limit_provider == "claude" and outcome.limit_detail == "connection"
+                and outcome.failure_class == CLASS_INFRA and not outcome.interrupted
+                and record.get("kind") in ("task", "review-request")):
+            started = _outage_state("connection", continued=usage_probe is not None)["connection_at"]
+            if (_now_epoch() >= started + CONNECTION_OUTAGE_LIMIT_SECONDS
+                    or _safe_int((store.attempt_record(agent, head_id) or {}).get("connection_failures")) >= 2):
+                _escalate_once(record, CLASS_AMBIGUOUS)
+                _dispose(record, failure_class=CLASS_AMBIGUOUS, reason="provider connection failed",
+                         child_output_tail=outcome.child_output_tail)
+                continue
         if (commit_gate is None and outcome.limit_fact is None and outcome.failure_class != CLASS_GATEWAY_HELD
                 and missing_answer.withdrawn(store, agent, record) and _commit(record)):
             _disposed(record, site="withdrawn", counted_turn=True, outcome=outcome)
