@@ -19796,6 +19796,17 @@ def cmd_supervise(args: argparse.Namespace) -> int:
             print(f"  {status}: {path}")
         return 0
     if args.select_pwsh:
+        # #28: without --pwsh, a recorded choice that still passes its identity check is the answer.
+        if args.pwsh is None and os.name == "nt" and supervisor_lifecycle.selection_path(store).exists():
+            try:
+                record = psh.selection_public_view(supervisor_lifecycle.read_selected_host(store))
+                print(json.dumps({**record, "attempts": []}, indent=2))
+                if warning := psh.host_warning(record.get("edition"), psh.PowerShellVersion(**record["version"])):
+                    sys.stderr.write(f"agenttalk supervise --select-pwsh: WARN: {warning}\n")
+                return 0
+            except (OSError, supervisor_lifecycle.SupervisorLifecycleError) as e:
+                sys.stderr.write(f"agenttalk supervise --select-pwsh: the recorded choice was not used ({e}). "
+                                 "Searching again.\n")
         try:
             record, attempts = supervisor_lifecycle.select_powershell_host(
                 store, explicit_path=args.pwsh,
@@ -23220,7 +23231,8 @@ def build_parser() -> argparse.ArgumentParser:
     gsup.add_argument("--refresh-scripts", dest="refresh_scripts", action="store_true",
                       help="Refresh generated PowerShell helpers and shim; preserve config/state.")
     gsup.add_argument("--select-pwsh", dest="select_pwsh", action="store_true",
-                      help="Select and probe PowerShell Core 7+ for this project.")
+                      help="Show the recorded PowerShell Core 7+ choice if it still passes its "
+                           "identity check; otherwise select one for this project.")
     gsup.add_argument("--repair-instance-marker", dest="repair_instance_marker",
                       action="store_true",
                       help="Explicitly recover an invalid singleton marker.")

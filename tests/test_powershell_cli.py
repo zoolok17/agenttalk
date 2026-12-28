@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import sys
 import types
@@ -9,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from agenttalk import cli
+from agenttalk import powershell_host as psh
 from agenttalk import supervisor as sup
 from agenttalk import supervisor_lifecycle as lifecycle
 from agenttalk import web
@@ -204,3 +206,49 @@ def test_supervise_init_reports_partially_scaffolded_artifacts(
     assert "partially scaffolded" in output
     assert "--refresh-scripts" in output
     assert "all files already exist" not in output
+
+
+RECORDED = r"C:\Tools\PowerShell\7\pwsh.exe"  # an invented folder outside Program Files (#28)
+
+
+def _recorded_selection(store: Store, monkeypatch, *, now_id: str = "01") -> list[str]:
+    """A recorded choice outside Program Files; the automatic search finds nothing."""
+    def identity(file_id: str) -> psh.NativeFileIdentity:
+        return psh.NativeFileIdentity("win32-file-id-v1", RECORDED, "1234", file_id * 16, 10, 20)
+
+    monkeypatch.setattr(psh, "_windows_drive_type", lambda path: 3)
+    result = psh.ProbeResult(RECORDED, "explicit", "Core", psh.PowerShellVersion(7, 6, 3), identity("01"))
+    record = psh.make_selection_record(result, project_id=store.project_id())
+    lifecycle._atomic_write_selection(lifecycle.selection_path(store), record)
+    monkeypatch.setattr(psh, "native_file_identity", lambda path: identity(now_id))
+    searched: list[str] = []
+    monkeypatch.setattr(psh, "resolve_candidate",
+                        lambda **kwargs: searched.append("search") or psh.Resolution(None, ()))
+    return searched
+
+
+@WINDOWS_ONLY
+def test_select_pwsh_without_path_returns_the_recorded_choice(tmp_path: Path, monkeypatch, capsys) -> None:
+    store = _store(tmp_path, artifacts=False)
+    searched = _recorded_selection(store, monkeypatch)
+    before = lifecycle.selection_path(store).read_bytes()
+
+    assert cli.main(["--root", str(tmp_path), "supervise", "--select-pwsh"]) == 0
+
+    out = capsys.readouterr()
+    assert json.loads(out.out)["path"] == RECORDED
+    assert json.loads(out.out)["attempts"] == []
+    assert searched == [] and out.err == ""
+    assert lifecycle.selection_path(store).read_bytes() == before
+
+
+@WINDOWS_ONLY
+def test_select_pwsh_says_why_it_searches_again(tmp_path: Path, monkeypatch, capsys) -> None:
+    store = _store(tmp_path, artifacts=False)
+    searched = _recorded_selection(store, monkeypatch, now_id="02")  # the file was replaced
+
+    assert cli.main(["--root", str(tmp_path), "supervise", "--select-pwsh"]) == 3
+
+    out = capsys.readouterr()
+    assert searched == ["search"] and out.out == ""
+    assert "the recorded choice was not used (selected PowerShell host identity changed" in out.err
