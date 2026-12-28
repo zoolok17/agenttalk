@@ -232,14 +232,33 @@ def test_a_read_position_or_read_marks_that_cannot_be_read_give_each_request_unk
 
 @pytest.mark.parametrize(
     "mark",
-    [{"seen_msg_id": "zzzz"}, {"seen_msg_id": 7}, {"seen_msg_id": ["x"]}, "seen"],
-    ids=["not-an-id", "a-number", "a-list", "not-an-object"],
+    [{"seen_msg_id": "zzzz"}, {"seen_msg_id": 7}, {"seen_msg_id": ["x"]}, "seen"]
+    + [{"seen_msg_id": falsy} for falsy in (0, False, [], {}, None)],
+    ids=["not-an-id", "a-number", "a-list", "not-an-object", "zero", "false", "empty-list", "empty-object", "null"],
 )
 def test_a_damaged_read_mark_gives_unknown_never_silence(team, mark):
-    """Codex review, P1: a read mark that is valid JSON but not a message id must not count as "opened"."""
+    """Codex review, P1 (rounds 1 and 2): a read mark that is valid JSON but not a message id must not count as
+    "opened", the falsy ones (0, false, [], {}, null) included, even while the receiver looks busy."""
     msg = _ask(team)
+    _heartbeat(team, "beta", age=timedelta(seconds=-LATER.total_seconds() + 30))  # a fresh sign of life
+    _runtime(team, "beta", "active")
     (team.state_dir / "beta.threadstate.json").write_text(json.dumps({"r-1": mark}), "utf-8")
     _unknown_with_age(_look(team), msg, "whether it was opened cannot be told")
+
+
+@pytest.mark.parametrize(
+    "mark", [None, {}, {"seen_msg_id": ""}, {"closed": False}], ids=["none", "no-key", "empty", "other"]
+)
+def test_an_absent_or_empty_read_mark_is_not_damage(team, mark):
+    """Only the raw value is judged: a missing entry, a missing key or an empty text mark stays "not opened through
+    the thread", as before, so the request is named as usual."""
+    msg = _ask(team)
+    _heartbeat(team, "beta")
+    _runtime(team, "beta", "idle")
+    if mark is not None:
+        (team.state_dir / "beta.threadstate.json").write_text(json.dumps({"r-1": mark}), "utf-8")
+    check = _look(team)
+    assert _ids(check, "named") == [msg.id] and _ids(check, "unknown") == []
 
 
 def test_a_good_read_position_still_counts_when_the_read_marks_are_damaged(team):

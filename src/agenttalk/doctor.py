@@ -3103,7 +3103,7 @@ def _check_unopened_requests(store: Store, valid, now: datetime | None = None) -
                 issued = deadman._parse_ts(opener.ts) if opener else None
                 age = round((now - issued).total_seconds()) if issued else None
                 mark = table.get(row.request_id, {})  # a read mark counts only when it is a message id
-                seen = (mark.get("seen_msg_id") or "") if isinstance(mark, dict) else None
+                seen = mark.get("seen_msg_id", "") if isinstance(mark, dict) else None  # raw: 0 or [] stays damage
                 seen_ok = marks is not None and isinstance(seen, str) and (not seen or bool(_ID_RE.fullmatch(seen)))
                 if (row.state != "owed-inbound" or opener is None or (cursor_ok and opener.id <= cursor)
                         or (seen_ok and opener.id <= seen) or (age is not None and age < limit)):
