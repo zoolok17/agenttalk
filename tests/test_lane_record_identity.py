@@ -309,7 +309,7 @@ def test_834_status_shows_a_damaged_record_under_its_key_marked_damaged(estate, 
 
 # 10 ----------------------------------------------------------------------------------------------------- controls
 def test_834_healthy_records_behave_as_before(estate, capsys):
-    """Abandon removes l1's checkout; gc --delete then deletes its branch; an advisory lane delivers; status lists each
+    """Abandon removes l1's checkout; gc keeps its branch with advice; an advisory lane delivers; status lists each
     lane once with no DAMAGED line; l2 is untouched throughout."""
     root, store, l1, l2 = estate
     l2_before = _snapshot(root, store, l2)[2]
@@ -320,7 +320,8 @@ def test_834_healthy_records_behave_as_before(estate, capsys):
     assert _run_raw(["lane", "abandon", "--id", "l1"], root) == 0
     assert not l1.exists()
     assert _run_raw(["lane", "gc", "--delete"], root) == 0
-    assert "refs/heads/lane/l1" not in _branch_tips(root)
+    assert "refs/heads/lane/l1" in _branch_tips(root)
+    assert "branch -d -- lane/l1" in capsys.readouterr().out
 
     base = lanes.load_lanes(store)["lanes"]["l2"]["base_sha"]
     _assign(root, base, "l3", "src/core/three", worktree=False)

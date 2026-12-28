@@ -18,6 +18,7 @@ import builtins
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -1237,7 +1238,7 @@ def test_abandon_delete_branch_active_launch_keeps_branch_until_cleanup(
     assert saved["status"] == lanes.STATUS_ABANDONED
     assert saved["worktree_state"] == lanes.STATUS_CLEANUP_PENDING
     assert wt.exists()
-    assert "not deleted - worktree has an active or pending launch" in captured.err
+    assert "branch kept: worktree has an active or pending launch" in captured.err
     assert _git_rc(root, "rev-parse", "--verify",
                    "refs/heads/lane/busybranch^{commit}").returncode == 0
 
@@ -1280,11 +1281,11 @@ def test_gc_delete_keeps_the_branch_while_an_active_launch_holds_the_worktree(
     assert _lane_branch_present(root, "gckeep") and wt.exists()
     assert _git_rc(wt, "rev-parse", "HEAD").returncode == 0              # the folder still sits on a real branch
 
-    # The launch ends: the worktree can go, and then the branch with it.
+    # The launch ends: the worktree can go, but the branch remains.
     assert store.archive_launch_request("lr-gckeep", {"request_id": "lr-gckeep", "terminal_state": "completed"})
     item = _gc_item(capsys, root, "gckeep")
-    assert item["worktree_removed"] is True and item["branch_deleted"] is True
-    assert not wt.exists() and not _lane_branch_present(root, "gckeep")
+    assert item["worktree_removed"] is True and item["branch_deleted"] is False
+    assert not wt.exists() and _lane_branch_present(root, "gckeep")
 
 
 def test_gc_delete_keeps_the_branch_while_a_dirty_worktree_is_kept(
@@ -1299,6 +1300,7 @@ def test_gc_delete_keeps_the_branch_while_a_dirty_worktree_is_kept(
     item = _gc_item(capsys, root, "gcdirty")
 
     assert item["worktree_remove_safe"] is False and item.get("branch_deleted") is not True
+    assert "branch_delete_command" not in item
     assert _lane_branch_present(root, "gcdirty") and wt.exists()
 
 
@@ -1348,7 +1350,7 @@ def test_gc_delete_keeps_the_branch_of_a_registered_worktree_whose_folder_is_gon
 
     assert _git_rc(root, "worktree", "prune").returncode == 0           # the person confirmed it is really gone
     item = _gc_item(capsys, root, "gcgone")
-    assert item["branch_deleted"] is True and not _lane_branch_present(root, "gcgone")
+    assert item["branch_deleted"] is False and _lane_branch_present(root, "gcgone")
 
 
 def _second_checkout(root: Path, tmp_path: Path, lane_id: str, folder: str) -> Path:
@@ -1393,7 +1395,7 @@ def test_gc_delete_keeps_the_branch_while_a_second_registered_worktree_has_it_ch
     capsys.readouterr()
     assert _run_raw(["lane", "gc"], root) == 0                                    # the listing: nothing is changed
     listing = capsys.readouterr().out
-    assert "gcshared:" in listing and "branch-delete=manual" in listing
+    assert "gcshared:" in listing and "branch-delete=" not in listing
     capsys.readouterr()
     assert _run_raw(["lane", "gc", "--json"], root) == 0
     planned = next(i for i in json.loads(capsys.readouterr().out)["items"] if i["lane_id"] == "gcshared")
@@ -1411,7 +1413,7 @@ def test_gc_delete_keeps_the_branch_while_a_second_registered_worktree_has_it_ch
 
     assert _git_rc(root, "worktree", "remove", "--force", str(second)).returncode == 0   # the person clears it
     item = _gc_item(capsys, root, "gcshared")
-    assert item["branch_deleted"] is True and not _lane_branch_present(root, "gcshared")
+    assert item["branch_deleted"] is False and _lane_branch_present(root, "gcshared")
 
 
 def test_gc_delete_prints_why_the_branch_stays_in_the_text_output_too(
@@ -1426,119 +1428,24 @@ def test_gc_delete_prints_why_the_branch_stays_in_the_text_output_too(
     assert _run_raw(["lane", "gc", "--delete"], root) == 0
 
     captured = capsys.readouterr()
-    assert "gctext:" in captured.out and "branch-delete=manual" in captured.out
+    assert "gctext:" in captured.out and "branch-delete=" not in captured.out
     assert "gctext: branch kept: " in captured.err and "another registered worktree" in captured.err
     assert "text-extra" in captured.err
 
 
 def test_gc_delete_keeps_the_branch_when_a_checkout_is_made_after_the_last_listing(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
-    """The maintainers' delta read of #676 (P1). Both listings are snapshots: a checkout made after the second one, just
-    before the delete, was still there when `update-ref -d` removed the branch (HEAD there then fails). Git's own
-    delete refuses a checked-out branch, so the late checkout keeps it, reported as kept and never as deleted."""
+        tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    """The maintainers' delta read of #676 (P1), after #841. Both listings are snapshots, so a checkout can be made
+    after them. gc no longer deletes the branch; the command it prints is Git's own `branch -d`, which refuses a
+    checked-out branch, so the late checkout still keeps it."""
     root, base = _repo(tmp_path)
     _assign_worktree(root, base, "gclate")
     _abandon_with_the_worktree_kept(root, "gclate")
-    real = cli._git_write
-    made: list[Path] = []
-
-    def checkout_then_delete(root_arg, argv, **kwargs):  # noqa: ANN001, ANN003
-        if argv[:2] in (["update-ref", "-d"], ["branch", "-D"]):  # the deleting step, whichever way it is spelled
-            made.append(_second_checkout(root, tmp_path, "gclate", "late-extra"))
-        return real(root_arg, argv, **kwargs)
-
-    monkeypatch.setattr(cli, "_git_write", checkout_then_delete)
-
     item = _gc_item(capsys, root, "gclate")
-
-    assert made and item["worktree_removed"] is True
-    assert item["branch_deleted"] is False and item["branch_delete_safe"] is False
-    assert "Git did not delete the branch:" in item["reason"] and _lane_branch_present(root, "gclate")
-    assert _git_rc(made[0], "rev-parse", "--verify", "HEAD").returncode == 0     # the late checkout keeps its branch
-
-
-@pytest.mark.parametrize("output", ["json", "text"])
-@pytest.mark.parametrize("change", ["deleted", "checkout", "recheck-failed"])
-def test_678_gc_reports_the_branch_state_after_git_did_not_delete_it(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture,
-    output: str,
-    change: str,
-) -> None:
-    root, base = _repo(tmp_path)
-    lane = _assign_worktree(root, base, "gcrace")
-    wt = Path(lane["worktree_path"])
-    _abandon_with_the_worktree_kept(root, "gcrace")
-    real_write = cli._git_write
-    real_read = cli._git
-    changed = []
-
-    def change_then_delete(root_arg, argv, **kwargs):  # noqa: ANN001, ANN003
-        if argv[:2] == ["branch", "-D"]:
-            assert not wt.exists()
-            if change == "deleted":
-                assert _git_rc(root, "branch", "-D", "--", "lane/gcrace").returncode == 0
-                changed.append(None)
-            else:
-                changed.append(_second_checkout(root, tmp_path, "gcrace", "late-extra"))
-        return real_write(root_arg, argv, **kwargs)
-
-    def recheck(root_arg, argv):  # noqa: ANN001
-        if argv == ["show-ref", "--verify", "--quiet", "refs/heads/lane/gcrace"]:
-            assert len(changed) == 1
-            if change == "recheck-failed":
-                return 128, ""
-        return real_read(root_arg, argv)
-
-    monkeypatch.setattr(cli, "_git_write", change_then_delete)
-    monkeypatch.setattr(cli, "_git", recheck)
-    capsys.readouterr()
-    args = ["lane", "gc", "--delete"] + (["--json"] if output == "json" else [])
-
-    assert _run_raw(args, root) == 0
-
-    captured = capsys.readouterr()
-    assert len(changed) == 1 and not wt.exists()
-    if output == "json":
-        item = next(i for i in json.loads(captured.out)["items"] if i["lane_id"] == "gcrace")
-        assert item["worktree_removed"] is True
-        assert item["branch_deleted"] is False and item["branch_delete_safe"] is False
-        assert item["delete_error"]
-        reason = item["reason"]
-        assert item.get("branch_absent", False) is (change == "deleted")
-    else:
-        reason = captured.err
-        assert "branch kept" not in reason
-        assert "branch-delete=yes" not in captured.out
-        if change == "deleted":
-            assert "branch-delete=absent" in captured.out and "branch absent:" in reason
-        else:
-            assert "branch-delete=manual" in captured.out and "branch not deleted:" in reason
-    if change == "deleted":
-        assert not _lane_branch_present(root, "gcrace")
-        assert "already deleted (not by this command)" in reason
-    else:
-        assert _lane_branch_present(root, "gcrace")
-        assert _git_rc(changed[0], "rev-parse", "--verify", "HEAD").stdout.strip() == base
-        if change == "checkout":
-            assert "Git did not delete the branch:" in reason and "late-extra" in reason
-            assert "lane gc --delete" in reason
-        else:
-            assert "could not be established" in reason
-
-
-def test_gc_delete_removes_the_worktree_and_the_branch_of_an_ordinary_single_checkout(
-        tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
-    root, base = _repo(tmp_path)
-    lane = _assign_worktree(root, base, "gcsingle")
-    wt = Path(lane["worktree_path"])
-    _abandon_with_the_worktree_kept(root, "gcsingle")
-
-    item = _gc_item(capsys, root, "gcsingle")
-
-    assert item["worktree_removed"] is True and item["branch_deleted"] is True
-    assert not wt.exists() and not _lane_branch_present(root, "gcsingle")
+    assert item["worktree_removed"] is True and item["branch_deleted"] is False
+    _second_checkout(root, tmp_path, "gclate", "late-extra")
+    printed = subprocess.run(shlex.split(item["branch_delete_command"]), capture_output=True, text=True)  # noqa: S603
+    assert printed.returncode != 0 and _lane_branch_present(root, "gclate")
 
 
 @pytest.mark.parametrize("where", ["inside-the-store", "outside-the-store"])
@@ -1613,7 +1520,7 @@ def test_678_abandon_keeps_a_branch_used_by_another_worktree(
     assert _git_rc(second, "rev-parse", "--verify", "HEAD").stdout.strip() == base
     assert _git_rc(second, "symbolic-ref", "HEAD").stdout.strip() == "refs/heads/lane/abshared"
     assert "abandoned lane abshared" in captured.out and "branch deleted" not in captured.out
-    assert "not deleted" in captured.err and "another registered worktree" in captured.err
+    assert "kept:" in captured.err and "another registered worktree" in captured.err
     assert second.as_posix() in captured.err
 
 
@@ -1654,101 +1561,8 @@ def test_678_abandon_keeps_the_branch_when_the_post_removal_listing_fails(
 
     captured = capsys.readouterr()
     assert not wt.exists() and _lane_branch_present(root, "abblind")
-    assert "could not be established" in captured.err and "not deleted" in captured.err
+    assert "could not be established" in captured.err and "kept:" in captured.err
     assert "abandoned lane abblind" in captured.out and "branch deleted" not in captured.out
-
-
-@pytest.mark.parametrize("change", ["checkout", "deleted"])
-def test_678_abandon_reports_git_refusal_neutrally_when_the_branch_changes_during_delete(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture,
-    change: str,
-) -> None:
-    root, base = _repo(tmp_path)
-    lane = _assign_worktree(root, base, "ablate")
-    wt = Path(lane["worktree_path"])
-    real = cli._git_write
-    changed = []
-
-    def change_then_delete(root_arg, argv, **kwargs):  # noqa: ANN001, ANN003
-        if argv[:2] in (["update-ref", "-d"], ["branch", "-D"]):
-            assert not wt.exists()
-            if change == "checkout":
-                changed.append(_second_checkout(root, tmp_path, "ablate", "late-extra"))
-            else:
-                assert _git_rc(root, "branch", "-D", "--", "lane/ablate").returncode == 0
-                changed.append(None)
-        return real(root_arg, argv, **kwargs)
-
-    monkeypatch.setattr(cli, "_git_write", change_then_delete)
-    capsys.readouterr()
-
-    assert (
-        _run_raw(
-            [
-                "lane",
-                "abandon",
-                "--id",
-                "ablate",
-                "--delete-branch",
-                "--target",
-                _branch(root),
-            ],
-            root,
-        )
-        == 0
-    )
-
-    captured = capsys.readouterr()
-    assert len(changed) == 1 and not wt.exists()
-    assert "Git did not delete the branch:" in captured.err and "ablate" in captured.err
-    assert "kept" not in captured.err and "branch deleted" not in captured.out
-    if change == "checkout":
-        assert _lane_branch_present(root, "ablate")
-        assert _git_rc(changed[0], "rev-parse", "--verify", "HEAD").stdout.strip() == base
-        assert "late-extra" in captured.err
-    else:
-        assert not _lane_branch_present(root, "ablate")
-        assert "not found" in captured.err
-
-
-@pytest.mark.parametrize("merged", [True, False])
-def test_678_abandon_only_deletes_an_unused_merged_branch(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture,
-    merged: bool,
-) -> None:
-    root, base = _repo(tmp_path)
-    lane = _assign_worktree(root, base, "absingle")
-    if not merged:
-        _commit(Path(lane["worktree_path"]), "src/core/a.py", "unmerged work\n")
-    capsys.readouterr()
-
-    assert (
-        _run_raw(
-            [
-                "lane",
-                "abandon",
-                "--id",
-                "absingle",
-                "--delete-branch",
-                "--target",
-                _branch(root),
-            ],
-            root,
-        )
-        == 0
-    )
-
-    captured = capsys.readouterr()
-    assert not Path(lane["worktree_path"]).exists()
-    assert _lane_branch_present(root, "absingle") is not merged
-    if merged:
-        assert "abandoned lane absingle; branch deleted" in captured.out and not captured.err
-    else:
-        assert "branch deleted" not in captured.out
-        assert "not proven ancestor of target" in captured.err
 
 
 def _unregister_by_hand(root: Path) -> None:
@@ -1779,7 +1593,7 @@ def test_gc_delete_keeps_the_branch_when_the_lanes_stored_folder_exists_but_git_
 
     shutil.rmtree(wt)                                                          # the person confirms it is finished
     item = _gc_item(capsys, root, "gcunlisted")
-    assert item["branch_deleted"] is True and not _lane_branch_present(root, "gcunlisted")
+    assert item["branch_deleted"] is False and _lane_branch_present(root, "gcunlisted")
 
 
 def test_gc_delete_keeps_the_branch_when_a_launch_still_names_the_lane_and_git_lists_no_worktree(
@@ -1801,7 +1615,7 @@ def test_gc_delete_keeps_the_branch_when_a_launch_still_names_the_lane_and_git_l
 
     assert store.archive_launch_request("lr-gcnamed", {"request_id": "lr-gcnamed", "terminal_state": "completed"})
     item = _gc_item(capsys, root, "gcnamed")                                   # really gone, and nothing names it
-    assert item["branch_deleted"] is True and not _lane_branch_present(root, "gcnamed")
+    assert item["branch_deleted"] is False and _lane_branch_present(root, "gcnamed")
 
 
 def test_gc_delete_keeps_the_branch_when_the_lanes_launch_records_cannot_be_read_and_git_lists_no_worktree(
@@ -2096,7 +1910,7 @@ def test_acknowledging_a_missing_worktree_finishes_the_record_and_never_touches_
     capsys.readouterr()
     assert _run_raw(["lane", "abandon", "--id", "ack", "--delete-branch", "--target", _branch(root)], root) == 0
     captured = capsys.readouterr()
-    assert "branch deleted" not in captured.out and "not deleted" in captured.err and "acknowledged" in captured.err
+    assert "branch deleted" not in captured.out and "kept:" in captured.err and "acknowledged" in captured.err
     assert lanes.load_lanes(store)["lanes"]["ack"] == record
     assert _branch_tips(root) == tips
 
@@ -2582,7 +2396,7 @@ def test_the_previous_client_reads_an_acknowledged_lane_exactly_like_its_own_cle
     assert _previous_client_calls_removable(acknowledged) is _previous_client_calls_removable(pending)
     # The new client does keep it: not removable for branch deletion, nor for a worktree that turns up.
     assert cli._lane_branch_gc_allowed(acknowledged)[0] is False
-    assert cli._lane_worktree_remove_safe(store, "prevclient", acknowledged, lane["worktree_path"], True)[0] is False
+    assert cli._lane_worktree_remove_safe(store, "prevclient", acknowledged, lane["worktree_path"])[0] is False
     assert cli._lane_branch_gc_allowed(pending)[0] is True
 
 
@@ -7871,7 +7685,7 @@ def test_672_force_advice_only_for_existing_lane(tmp_path, capsys, previous):
     assert _run_raw(args, root) == 2
     message = capsys.readouterr().err
     assert "lane branch 'lane/stamp' already exists; to refresh" in message
-    assert "abandon it, then use a new lane id (or delete the branch yourself)" in message
+    assert "abandon it, then use a new lane id; check who uses the branch before deleting it yourself" in message
     records = {}
     if previous == "malformed":
         records["stamp"] = {"status": "active"}
@@ -8015,10 +7829,13 @@ def test_719_restart_preserves_work_and_releases_branch(tmp_path, capsys, unmerg
     assert _672_cli(root, "abandon", "--delete-branch", "--target", _branch(root)) == 0
     saved = lanes.load_lanes(store)["lanes"]["stamp"]
     assert saved["status"] == saved["worktree_state"] == "abandoned" and not checkout.exists()
+    output = capsys.readouterr()
     if unmerged:
-        assert "not proven ancestor of target" in capsys.readouterr().err
-        assert _git(root, "rev-parse", "lane/stamp").strip() == head
-        _git(root, "branch", "-D", "lane/stamp")
+        assert "not proven ancestor of target" in output.err
+    else:
+        assert "branch -d -- lane/stamp" in output.out
+    assert _git(root, "rev-parse", "lane/stamp").strip() == head
+    _git(root, "branch", "-D" if unmerged else "-d", "--", "lane/stamp")
     assert _git(root, "branch", "--list", "lane/stamp") == ""
     args = _672_assignment(root, base) + ["--force", "--worktrees-root", str(root / ".worktrees")]
     assert _run_raw(args, root) == 0

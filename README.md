@@ -469,10 +469,14 @@ in the technical reference.
     folder (a git worktree) for one piece of work; an advisory lane assigned
     with `--advisory --no-worktree --worktree-waiver-reason <reason>` creates
     neither. `lane abandon` ordinarily removes that
-    folder if it is clean and idle, and keeps the branch unless you add
-    `--delete-branch` and git confirms the branch's work is already in the
-    target. Even then, it keeps the branch while any other checkout still has
-    it checked out. `lane gc --delete` is a separate cleanup with its own checks.
+    folder if it is clean and idle. Neither `lane abandon` nor `lane gc --delete`
+    (a separate cleanup with its own checks) deletes the branch. When the
+    checks pass (with `lane abandon`, only if you add `--delete-branch`), they
+    print a `git -C <repo> branch -d -- <branch>` command for you to run after
+    checking who uses the branch. Git then checks the branch's upstream if one
+    is set, otherwise the current checkout, never `--target`, and may refuse.
+    Older clients still delete branches, so update every client that cleans
+    up the same repository.
   - **The cleanup tool's apply mode** (`agenttalk janitor --apply`). It can
     stage every change in a worktree, new files included, and save it as a
     commit on that worktree's branch, to preserve the work before cleaning up.
