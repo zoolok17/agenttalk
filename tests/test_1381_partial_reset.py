@@ -8,8 +8,10 @@ finishes the stopped reset alone, so the list now says to do that before going o
 
 from __future__ import annotations
 
+import errno
 import json
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,7 @@ import pytest
 from agenttalk import cli
 from agenttalk import store as store_mod
 from agenttalk.store import Store
+from test_1215_reset_keeps_refusals import RID, _outcome, _task, _withdrawn
 
 GO_ON = re.compile(r"agenttalk --root \S+ reset(?: --archive)? --seen-list (?P<mark>[0-9a-f]+)")
 
@@ -263,3 +266,52 @@ def test_a_file_that_cannot_be_saved_leaves_the_list_and_the_settings_as_they_we
     rc, _, err = _run(capsys, store, "reply", "--from", "alpha", "--to-request", "live", "--kind", "task-response",
                       "--meta", "status=done", "-m", "done")
     assert rc == 0, err
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["first-reset", "after-a-reset"])
+@pytest.mark.parametrize("number", ["saved", "missing"])
+@pytest.mark.parametrize("fault", [
+    "while-naming-the-held-file",
+    pytest.param("while-looking-at-the-next-folder", marks=pytest.mark.skipif(
+        sys.version_info >= (3, 14), reason="Path.exists hides a read error there")),
+])
+def test_a_read_error_after_the_first_move_keeps_the_entry_of_what_lies_aside(
+        tmp_path, capsys, monkeypatch, fault, number, earlier):
+    """messages/ is aside then and goes into the archive later. Without its entry in the list, a task that was
+    withdrawn before the reset would be accepted again under its number."""
+    store = _team(tmp_path)
+    if earlier:
+        store.reset()
+    if number == "missing":
+        cfg = store.load_config()
+        del cfg["session_id"]
+        store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
+    _withdrawn(store)
+    expected = _outcome(store, _task())
+    assert expected.startswith("RescindedTaskRefused"), expected
+    mark = GO_ON.search(_run(capsys, store, "reset")[2])
+    argv = ["reset", "--seen-list", mark["mark"]] if mark else ["reset"]
+    broken = OSError(errno.EIO, "read error")
+    real = Path.stat
+
+    def stat(path, *args, **kwargs):
+        if path == store.state_dir and list(store.dir.glob("messages.reset-*")):
+            raise broken
+        return real(path, *args, **kwargs)
+
+    def held(folder):
+        raise broken
+
+    with monkeypatch.context() as patch:
+        if fault == "while-naming-the-held-file":
+            _refuse(patch, lambda source, target: Path(source).name == "state")
+            patch.setattr(store_mod, "_held_file", held)
+        else:
+            patch.setattr(Path, "stat", stat)
+        rc, _, err = _run(capsys, store, *argv)
+    assert rc == 2 and "read error" in err, err
+    (aside,) = store._reset_asides()
+    assert aside[1] == "messages" and RID in store._reset_index()[aside[3]]
+    store.finish_stopped_reset()  # what the start of `agenttalk wrap` does
+    assert not store._reset_asides() and (store.dir / "archived" / aside[3] / "messages").is_dir()
+    assert _outcome(store, _task()) == expected
