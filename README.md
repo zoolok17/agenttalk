@@ -1880,9 +1880,22 @@ unset it to use the default again.
   `success`, `failed` or `not_launched`, how it exited (`normal`,
   `spawn_error`, `exception`), a closed failure class, the duration, and token
   `usage` (input, output, cache read, cache write). A count that is not known is
-  `null`, never 0; Codex turns carry no usage in this version;
+  `null`, never 0;
 - `message_disposed`: the message was durably consumed as work, with its
   `disposition` and five raw facts.
+
+**Codex token counts.** Codex reports a running total for the conversation. The wrapper
+subtracts the previous total to get this turn's counts. A new conversation starts at zero.
+If you restart the wrapper and continue a conversation, the first Codex turn has no count.
+The first message after a timer turn in the same conversation also has no count,
+even if the timer turn failed. This keeps the timer's tokens out of the message count.
+The wrapper keeps totals only in memory. After a missing or unusable total, the next
+good total gives it a starting point again. If neither input nor output increased,
+the log shows `null` for that turn.
+
+Input excludes tokens read from the cache (saved text). Codex reports cache writes
+separately when available. They can overlap with input, so do not add them to it.
+Output already includes reasoning tokens.
 
 A dispatch is one call of the turn runner. A **launch** is a model process that
 really started (counted from the moment it exists, even if setting it up fails

@@ -2884,15 +2884,55 @@ def _result_usage(raw: object) -> dict | None:
     }
 
 
+def _codex_total(usage: object) -> dict | None:
+    """Codex sends conversation totals, with all zeros when no reading arrived."""
+    from agenttalk.turn_events import _is_int
+
+    if not isinstance(usage, dict):
+        return None
+    total = {key: usage.get(key) for key in ("input_tokens", "output_tokens")}
+    total["cache_read_tokens"] = usage.get("cached_input_tokens")
+    total["reasoning"] = usage.get("reasoning_output_tokens")
+    if "cache_write_input_tokens" in usage:
+        total["cache_write_tokens"] = usage["cache_write_input_tokens"]
+    if not all(map(_is_int, total.values())) or not any(total.values()):
+        return None
+    if total["cache_read_tokens"] > total["input_tokens"] or total["reasoning"] > total["output_tokens"]:
+        return None
+    total.setdefault("cache_write_tokens", None)
+    return total
+
+
+def _codex_usage(total: dict | None, previous: dict | None) -> dict | None:
+    """Only a fresh launch can start from zero (an empty previous total)."""
+    if total is None or previous is None:
+        return None
+    delta = {}
+    for key, value in total.items():
+        before = previous.get(key, 0)
+        if value is not None and before is not None and value < before:
+            return None
+        delta[key] = None if value is None or before is None else value - before
+    if not delta["input_tokens"] and not delta["output_tokens"]:
+        return None
+    delta["input_tokens"] -= delta["cache_read_tokens"]
+    reasoning = delta.pop("reasoning")
+    if delta["input_tokens"] < 0 or reasoning > delta["output_tokens"]:
+        return None
+    return delta
+
+
 class _DispatchTrace:
     """What one dispatch did, for the optional turn journal. Observe-only."""
 
-    __slots__ = ("launched", "spawn_error", "usage")
+    __slots__ = ("launched", "spawn_error", "usage", "thread_id", "codex_total")
 
     def __init__(self) -> None:
         self.launched = False
         self.spawn_error = False
         self.usage: dict | None = None
+        self.thread_id: str | None = None
+        self.codex_total: dict | None = None
 
     def mark_launched(self) -> None:
         self.launched = True
@@ -3460,6 +3500,13 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     usage = _result_usage(raw)
                     if usage is not None:
                         trace.usage = usage
+                elif trace is not None and cli == "codex" and isinstance(raw, dict):
+                    if raw.get("type") == "thread.started":
+                        tid = raw.get("thread_id")
+                        trace.thread_id = tid if isinstance(tid, str) and tid else None
+                        trace.codex_total = None
+                    elif raw.get("type") == "turn.completed":
+                        trace.codex_total = _codex_total(raw.get("usage"))
                 if cli == "claude":
                     # Folded regardless of `park_on` - the park FEATURE can be off while two
                     # OTHER consumers still need this same fold to validate against the
@@ -3628,6 +3675,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         including preflight refusal, a held or capped gateway, an OS error and any
         other exception, which is re-raised untouched."""
         if turn_events is None or not active_message_id or cli not in ("claude", "codex"):
+            if cli == "codex" and hasattr(session_state, "_codex_totals"):
+                session_state._codex_totals.clear()
             return _run_one_body(spec, turn_id=turn_id, after_spawn=after_spawn)
         trace = _DispatchTrace()
         began = time.monotonic()
@@ -3649,6 +3698,12 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             # `sig` is None only when an exception is propagating; nothing in
             # this block may replace it or the returned result.
             try:
+                if cli == "codex" and trace.launched:
+                    # Shared with timer turns, outside the dataclass fields saved to disk.
+                    before = getattr(session_state, "_codex_totals", {}).get(trace.thread_id)
+                    session_state._codex_totals = {trace.thread_id: trace.codex_total}
+                    if trace.thread_id:
+                        trace.usage = _codex_usage(trace.codex_total, before if resumed else {})
                 fields = _dispatch_end_fields(
                     trace, sig, backend_profile=backend_profile,
                     duration_ms=int((time.monotonic() - began) * 1000),
@@ -4124,6 +4179,9 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
                     message_id=None,
                     turn_id=f"cadence-{uuid.uuid4().hex[:12]}",
                 )
+            # Even a failed timer turn can spend tokens without advancing the turn counter.
+            if cli == "codex" and hasattr(session_state, "_codex_totals"):
+                session_state._codex_totals.clear()
             stream = spawner(argv, spec.stdin)
             for line in stream:
                 s = line.strip()
