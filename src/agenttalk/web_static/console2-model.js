@@ -548,7 +548,7 @@
         setState('unknown', 'Heartbeat ' + (hbAge === null ? 'missing' : 'stale ' + fmtAge(hbAge)) +
           ' · not judged stuck');
       } else if (h.reason_code === 'startup_unconfirmed') {
-        setState('stuck', 'No answer yet. The program was left running.');
+        setState('stuck', 'The wrapper reported no answer after 120 seconds.');
       } else if (hs === 'working_turn' && !staleWorking) {
         var task = str(agent.task, 80);
         setState('working', 'Working' + (task ? ' · ' + task : '') + (sinceAge === null ? '' : ' · ' + fmtAge(sinceAge)));

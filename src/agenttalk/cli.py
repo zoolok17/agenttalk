@@ -16902,8 +16902,8 @@ def _restart_advice(store, agent: str, target: str, *, parked: bool, startup=Fal
         manual = (f"repair the {what} as the remediation says, then {'stop the parked copy and ' if parked else ''}"
                   f"start {agent} again the way it was started (for example the same agenttalk wrap command)")
         if startup:
-            what, stop = "AI program", stop.replace("parked", "running")
-            manual = "after repair, stop the running copy before you " + again
+            what, stop = "AI program", stop.replace("the parked copy", "any running copy")
+            manual = "after repair, stop any running copy before you " + again
         if not _supervisor_running(store):
             return "No supervisor is running, so agenttalk request-restart would do nothing: " + manual
         entry = _load_supervisor_config(store).get("agents", {}).get(agent, {})

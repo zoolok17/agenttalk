@@ -6,6 +6,7 @@ import re
 import sys
 import threading
 import time
+from unittest.mock import Mock
 
 import pytest
 import test_supervisor as supervisor
@@ -149,6 +150,29 @@ def test_fast_turn_has_no_health_writes_or_process_scans(monkeypatch):
     assert not watch.thread.is_alive() and not calls
 
 
+def test_stream_cleanup_when_reader_clears_the_startup_watch():
+    watch = Mock()
+
+    class Stream:
+        _watchdog = Mock()
+        _work_hb = _on_exit = _launcher_exit_observer = None
+        _proc = Mock(stdout=None)
+        _iter_until_watchdog_or_eof = Mock(return_value=())
+        _cancel_watchdog_stream_after_consumer_exit = Mock(return_value=False)
+        pending = watch
+
+        @property
+        def _startup(self):
+            # The reader finishes just after cleanup sees the watch.
+            value, self.pending = self.pending, None
+            return value
+
+    stream = Stream()
+    list(run._ProcStream.__iter__(stream))
+    watch.stop.assert_called_once_with()
+    stream._proc.wait.assert_called_once()
+
+
 def test_first_byte_waits_out_an_in_flight_report(tmp_path, monkeypatch):
     store = Store(tmp_path)
     store.init(["beta"])
@@ -198,6 +222,10 @@ def test_refresh_survives_clock_jump_and_new_incident_undoes_defer(tmp_path, mon
         until(lambda: store.read_health("beta").get("last_known_state") == "stuck_suspected")
         first, = attention.startup_items(store, ["beta"])
         assert "Old report" in first["title"]
+        assert "had not started to answer" in first["title"]
+        assert "current state is unknown" in first["title"]
+        assert "left running" not in first["title"]
+        assert "is still sending" not in first["title"]
         assert "agenttalk request-restart --for beta --from alpha" in first["recommendation"]
         store.write_heartbeat("beta")
         monkeypatch.setattr(health, "now_iso", real_now)
@@ -252,7 +280,7 @@ def test_json_keys_and_restart_advice(tmp_path, monkeypatch, capsys):
     item, = [i for i in warned["items"] if i["source"] == "startup_unconfirmed"]
     assert {"title", "item_id", "source_hash", "risk_if_ignored", "recommendation", "priority"} <= item.keys()
     assert "No supervisor is running" in item["recommendation"]
-    assert "stop the running copy" in item["recommendation"]
+    assert "stop any running copy" in item["recommendation"]
     assert "request-restart --for" not in item["recommendation"]
 
 
@@ -269,11 +297,15 @@ def test_protected_restart_warns_the_heartbeat_can_stop(tmp_path, monkeypatch):
     assert "may stop a copy that still runs" in item["recommendation"]
 
 
-def test_damaged_health_reports_an_error_without_flagging_unwrapped_agents(tmp_path):
+def test_damaged_health_makes_no_startup_notice(tmp_path, capsys):
     store = Store(tmp_path)
     store.init(["alpha", "beta"])
     assert not attention.startup_items(store, ["alpha", "beta"])
-    store.health_path("beta").write_bytes(b"not json")
-    error, = attention.startup_items(store, ["alpha", "beta"])
-    assert error["source"] == attention.SOURCE_ERROR
-    assert "startup_unconfirmed" in error["title"]
+    for agent in ("alpha", "beta"):
+        store.health_path(agent).write_bytes(b"not json")
+    assert not attention.startup_items(store, ["alpha", "beta"])
+    assert cli.main(["--root", str(tmp_path), "status", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)["agents"]
+    assert all(row["health"]["state"] == "unknown" and "startup_notice" not in row for row in rows)
+    assert cli.main(["--root", str(tmp_path), "attention", "--json"]) == 0
+    assert "startup_unconfirmed" not in capsys.readouterr().out

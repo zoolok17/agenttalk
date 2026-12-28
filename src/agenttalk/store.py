@@ -4118,7 +4118,10 @@ class Store:
                 "heartbeat_stale_after_seconds": stale_after,
                 "health": health,
             }
-        if state not in _LEAD_CHAT_AVAILABLE_STATES:
+        chat_state = state
+        if state == _health.STATE_STUCK_SUSPECTED and reason == "startup_unconfirmed":
+            chat_state = _health.STATE_WORKING_SILENT
+        if chat_state not in _LEAD_CHAT_AVAILABLE_STATES:
             return {
                 "available": False,
                 "status": "unavailable",
@@ -4134,7 +4137,7 @@ class Store:
             _health.STATE_IDLE_WAITING: "idle",
             _health.STATE_WORKING_TURN: "live",
             _health.STATE_WORKING_SILENT: "away",
-        }.get(state, "unavailable")
+        }.get(chat_state, "unavailable")
         return {
             "available": True,
             "status": status,

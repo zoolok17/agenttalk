@@ -46,7 +46,7 @@ test('a silent start has one card with the restart advice, even after ten quiet 
   const v = team([seat], attention([warning]));
   assert.equal(v.needs.open.length, 1);
   assert.match(v.needs.open[0].evidence, /claude --version/);
-  assert.match(view(seat).line, /left running/);
+  assert.match(view(seat).line, /reported no answer after 120 seconds/);
 });
 
 test('a parked seat with a known time is its own state, warn tone, with the time', () => {

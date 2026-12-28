@@ -2269,8 +2269,9 @@ class _ProcStream:
             # finally below without ever setting this.
             stream_exhausted = True
         finally:
-            if self._startup:
-                self._startup.stop()
+            startup = self._startup
+            if startup:
+                startup.stop()
             if self._watchdog is not None:
                 consumer_aborted = self._cancel_watchdog_stream_after_consumer_exit()
             elif not stream_exhausted:

@@ -830,8 +830,6 @@ def stuck_question_items(rows: list[dict]) -> list[dict]:
 
 def startup_item(store, agent, health):
     from agenttalk.cli import _restart_advice
-    if health.get("reason_code") in ("health_missing", "health_invalid") and store.health_path(agent).is_file():
-        return source_error_item(SOURCE_STARTUP, "Unreadable health record")
     if health.get("last_known_state") == "stuck_suspected":
         health = store.read_health(agent, ttl_seconds=-1)
     if health.get("state") != "stuck_suspected" or health.get("reason_code") != SOURCE_STARTUP:
@@ -843,7 +841,9 @@ def startup_item(store, agent, health):
     title = (f"{agent}: {tool} has not started to answer after 120 seconds. The wrapper {sent}. "
              "Reading is unconfirmed. The program was left running.")
     if health.get("age_seconds", 0) > 30:
-        title = "Old report, no recent update. " + title
+        sent = "was still sending the task" if detail == "prompt_unread" else "had finished sending the task"
+        title = (f"Old report for {agent}. After 120 seconds, {tool} had not started to answer. "
+                 f"The wrapper {sent}. The current state is unknown.")
     target = store.operator_facing() or store.sole_lead()
     advice = (f"Run {tool} --version by hand. If it hangs, repair or update {tool}. "
               + _restart_advice(store, agent, target, parked=True, startup=True))
