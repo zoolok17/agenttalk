@@ -197,6 +197,62 @@ def test_only_the_result_starts_the_exit_grace():
     assert ends == ["result"]
 
 
+@pytest.mark.parametrize("words", ["Permission denied because no interactive user response was available.",
+                                   "Permission to run this tool was denied due to the following rules: `shell`"])
+def test_made_up_a_refusal_without_its_code_and_with_an_exit_code_is_still_a_refusal(drive, words):
+    """The words are recorded; the missing code and the contradicting exit code are not."""
+    refusal = {"type": "tool.execution_complete", "data": {"toolCallId": "c1", "success": False,
+               "error": {"message": words}, "shellExecution": {"exitCode": 0}}}  # fmt: skip
+    result = drive([TURN, _start("c1"), refusal, END])
+    assert not result.ok and result.bus_action_infra and "refused by the Copilot CLI" in result.summary
+
+
+@pytest.mark.parametrize("change", [{"error": {"code": "denied", "message": "no"}}, {"success": False}],
+                         ids=["refused", "failed"])  # fmt: skip
+def test_made_up_an_exit_code_of_zero_does_not_turn_a_failed_reply_into_a_success(drive, change):
+    done = _done("c1")
+    done["data"].update(change)
+    assert not drive([TURN, _start("c1"), done, END]).ok
+
+
+@pytest.mark.parametrize("late", [[TURN], [END], [{"type": "result", "exitCode": 1}], [_start("c2"), _done("c2")]],
+                         ids=["turn", "result", "failed-result", "repeat"])  # fmt: skip
+def test_made_up_events_after_the_final_result_fail_the_turn_once(drive, late):
+    events = [TURN, _start("c1"), _done("c1"), END, *late, TURN]
+    result = drive(events)
+    assert not result.ok and "after its final result" in result.summary
+    mapper = CopilotMapper()
+    assert [len(mapper(e)) for e in events] == [1] * 5 + [0] * len(late)
+
+
+def test_made_up_events_after_a_failed_result_keep_the_first_reason(drive):
+    result = drive([TURN, {"type": "result", "exitCode": 7}, END])
+    assert not result.ok and "exit code 7" in result.summary
+
+
+@pytest.mark.parametrize("calls", [[_start("c1", "git status")],
+                                   [_start("c1", "git status"), _start("c1", "git log"), _done("c1")]],
+                         ids=["no-end", "one-end-for-two-starts"])  # fmt: skip
+def test_made_up_a_result_with_a_tool_that_never_ended_is_a_failure(drive, calls):
+    result = drive([TURN, *calls, END])
+    assert not result.ok and "never reported its end" in result.summary
+
+
+def test_made_up_the_text_of_a_helper_is_not_the_answer():
+    """No recording has an "agentId"; its place beside "type" is from the CLI's documents."""
+    said = [{"type": "assistant.message_delta", "data": {"deltaContent": "a"}},
+            {"type": "assistant.message", "data": {"content": "a"}}]  # fmt: skip
+    mapper = CopilotMapper()
+    assert [ev.channel for e in said for ev in mapper(e)] == ["text", "text"]
+    assert [ev.channel for e in said for ev in mapper({**e, "agentId": "helper-1"})] == ["thinking", "thinking"]
+
+
+def test_streamed_text_and_shell_output_become_events_of_their_own():
+    kinds = [(ev.type, ev.channel) for line in _sample("q1-builder") for ev in CopilotMapper()(json.loads(line))]
+    assert (EventType.MODEL_OUTPUT_DELTA, "text") in kinds
+    assert (EventType.TOOL_OUTPUT_DELTA, None) in kinds
+
+
 @pytest.mark.parametrize("mode", [[], ["--loop"]], ids=["plain", "loop"])
 def test_wrap_still_refuses_to_start_copilot(tmp_path, monkeypatch, capsys, mode):
     Store(tmp_path).init(["alpha", "beta"])
