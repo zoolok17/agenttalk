@@ -10658,6 +10658,30 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
         print(f"{sub} {args.domain}/{args.key} by {actor} ({resolved_from})")
         return 0
 
+    if action == "show":
+        # #369: notes are cited by id, so one can be read by it. Retracted and replaced notes too: say so.
+        events, problems = kn.read_events(store)
+        note = next((e for e in events if e.get("id") == args.note_id), None)
+        if note is None:
+            sys.stderr.write(f"agenttalk knowledge show: no note has the id {pc.meta_text(args.note_id)}"
+                             + (f" ({len(problems)} ledger problem(s), see doctor)" if problems else "") + ".\n")
+            return 2
+        latest = kn.current_view(events).get((note.get("domain_id"), note.get("key"))) or note
+        if args.json:
+            print(json.dumps({**note, "latest_id": latest["id"]}, indent=2))
+            return 0
+        lesson = note.get("lesson") or {}
+        print(f"{note.get('domain_id')}/{note.get('key')}  {note['id']}  "
+              f"({note.get('type')}, {(note.get('authority') or {}).get('state')})")
+        if latest["id"] != note["id"]:
+            print(f"  not the latest entry of this key: see {latest['id']} "
+                  f"({(latest.get('authority') or {}).get('state')})")
+        for label, value in (("trigger", lesson.get("trigger")), (note.get("type"), note.get("body")),
+                             ("evidence", lesson.get("evidence_ref")), ("expires", lesson.get("expires_at"))):
+            if value:
+                print(f"  {label}: {_kn_trim(value, sys.maxsize)}")
+        return 0
+
     if action in ("pull", "search", "onboard"):
         type_filter = getattr(args, "type", None)
         scope = getattr(args, "scope", None)
@@ -10874,7 +10898,7 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
         return 0
 
     sys.stderr.write(
-        "agenttalk knowledge: expected publish, curate, pull, search, or onboard.\n")
+        "agenttalk knowledge: expected publish, curate, pull, search, show, or onboard.\n")
     return 2
 
 
@@ -22289,6 +22313,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--output-schema", choices=["legacy"],
         help="With --json, emit the legacy pointer-only array.")
     knsearch.set_defaults(func=cmd_knowledge)
+
+    knshow = knsub.add_parser("show", help="Show one note or lesson by its id (kn-...).")
+    knshow.add_argument("note_id", help="The id, as `publish` prints it and as replies cite it.")
+    knshow.add_argument("--json", action="store_true")
+    knshow.set_defaults(func=cmd_knowledge)
 
     knpack = knsub.add_parser(
         "pack", help="Lesson packs: curated lessons that a new team starts with (list, load, unload, export).")

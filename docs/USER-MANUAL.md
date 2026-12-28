@@ -1254,6 +1254,7 @@ agenttalk knowledge pull --domain docs
 agenttalk knowledge pull --type lesson --scope docs
 agenttalk knowledge pull --type lesson --include-uncurated
 agenttalk knowledge search explicit-root --scope docs
+agenttalk knowledge show kn-0123456789ab  # one note by its id, as cited
 agenttalk knowledge search --domain docs --key docs-help-flags --type lesson --limit 1 --json -- docs-help-flags
 agenttalk knowledge onboard --scope docs --lesson-limit 5
 ```
@@ -1563,7 +1564,7 @@ This is a compact operator map, not a full argparse dump. Use
 | Safety checks | `check`, `barrier`, `gate`, `close` | Check request currentness, mark epochs, manage gates, and aggregate HOLD/GO release evidence. |
 | Lanes | `domain`, `lane assign`, `lane workspace`, `lane check`, `lane deliver`, `lane approve-shared` | Bound work to domain paths and deliver from isolated worktrees. |
 | Onboarding | `onboarding create`, `onboarding record`, `onboarding show`, `onboarding state`, `onboarding list` | Track codebase-analysis segments, claims, drift, and blocking unknowns before implementation. |
-| Knowledge | `knowledge publish`, `knowledge curate`, `knowledge pull`, `knowledge search`, `knowledge onboard` | Capture, verify, retrieve, and search durable project notes and lessons. |
+| Knowledge | `knowledge publish`, `knowledge curate`, `knowledge pull`, `knowledge search`, `knowledge show`, `knowledge onboard` | Capture, verify, retrieve, and search durable project notes and lessons. |
 | Supervision | `supervise --bootstrap-check`, `supervise`, `wrap`, `heartbeat`, `request-restart`, `request-launch`, `managed-lead-loop`, `deadman` | Verify the roster is a live team, run unattended agents, maintain liveness, request restarts, and monitor stale work. |
 | Recovery | `checkpoint save`, `checkpoint resume`, `checkpoint show`, `dead-letter list`, `dead-letter show`, `dead-letter requeue`, `dead-letter resolve`, `dead-letter purge --resolved`, `prune`, `compact`, `reset` | Preserve compact-resume anchors, inspect poison messages, archive resolved poison evidence, quarantine invalid files, archive old messages, or clear active state. |
 | Web | `dashboard`, `serve`, `start` | Open local loopback UI surfaces and optional browser intent enqueueing. |
