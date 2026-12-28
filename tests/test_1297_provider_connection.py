@@ -12,6 +12,7 @@ from test_1258_allowance_stop_waits import (
     Model,
     Steps,
     _cli,
+    _gate,
     _question,
     _store,
     admission,
@@ -225,6 +226,61 @@ def test_sleeping_through_connection_deadline_ends_the_wait(tmp_path):
     assert (store.attempt_record(SEAT, question.id) or {}).get("park_state") != "parked"
     assert admission(store)["state"] == "delivery_failed"
     assert len(notices) <= 1
+
+
+@pytest.mark.parametrize(
+    "gate",
+    [
+        pytest.param(
+            False,
+            id="without-commit-gate",
+            marks=pytest.mark.xfail(
+                reason="without the commit gate the legacy path resets the saved outage after a long gap", strict=True
+            ),
+        ),
+        pytest.param(True, id="with-commit-gate"),
+    ],
+)
+def test_same_wait_keeps_original_deadline_after_long_sleep(tmp_path, gate):
+    store = _store(tmp_path)
+    question = _question(store)
+    clock = Steps(T0)
+    turns = []
+
+    def drive(record):
+        turns.append(record["id"])
+        return loop.DriveOutcome(
+            ok=False,
+            failure_class=loop.CLASS_INFRA,
+            limit_fact="outage",
+            limit_detail="connection",
+            limit_provider="claude",
+        )
+
+    def start(generation):
+        loop.run_loop(
+            store,
+            SEAT,
+            drive,
+            commit_gate=_gate(store, generation) if gate else None,
+            clock=clock.now,
+            sleep=clock.sleep,
+            now_iso=clock.iso,
+            max_polls=1,
+            wrapper_generation=generation,
+            usage_limit_park=True,
+        )
+
+    start("before-sleep")
+    assert (store.attempt_record(SEAT, question.id) or {}).get("park_state") == "parked"
+    assert store.dead_letter_attempts(SEAT)["provider_outage"]["connection_at"] == T0
+    clock.t = T0 + 8 * 60 * 60
+    start("after-sleep")
+
+    assert turns == [question.id, question.id]
+    assert replies(store, question.id) == []
+    assert store.dead_letter_attempts(SEAT)["provider_outage"]["connection_at"] == T0
+    assert (store.attempt_record(SEAT, question.id) or {}).get("park_state") != "parked"
 
 
 def test_unchecked_connection_error_keeps_ordinary_failure_class(tmp_path):
