@@ -644,3 +644,43 @@ def test_discovered_checkout_is_not_the_recorded_folder(tmp_path, capsys):
     assert checkout.exists() and (checkout / ".env").exists(), item
     assert item["worktree_remove_safe"] is False and "names another checkout folder" in item["worktree_reason"]
     assert "save any ignored files" in item["worktree_reason"] and "branch_delete_command" not in item
+
+
+def _relative_row(tmp_path, lane_id):
+    """A lane whose row names its checkout relative to the project and has no canonical field, with an ignored file."""
+    root, base = _repo(tmp_path)
+    checkout = Path(_assign_worktree(root, base, lane_id)["worktree_path"])
+    store = Store(root)
+    data = lanes.load_lanes(store)
+    row = data["lanes"][lane_id]
+    row["status"] = row["worktree_state"] = "abandoned"
+    row["worktree_path"] = str(checkout.relative_to(root))
+    row.pop("worktree_toplevel_canonical", None)
+    row.pop("worktree_common_git_dir_canonical", None)
+    lanes.save_lanes(store, data)
+    (root / ".git" / "info" / "exclude").write_text(".env\n", encoding="utf-8")
+    (checkout / ".env").write_text("example test data", encoding="utf-8")
+    return root, checkout
+
+
+def test_a_relative_recorded_folder_is_read_as_the_removal_reads_it(tmp_path, capsys, monkeypatch):
+    """Review round 3, P1 (codex-rev test_relative_cwd.py): the lane rule reads a relative saved folder from the
+    folder the command runs in. Run from another folder it names another place, so gc must not take Git's folder
+    for it and remove that checkout with its ignored files."""
+    root, checkout = _relative_row(tmp_path, "relativepath")
+    other = root / "another-working-directory"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    item = _gc_item(capsys, root, "relativepath")
+    assert checkout.exists() and (checkout / ".env").exists(), item
+    assert item["worktree_remove_safe"] is False and "is not proven to be the lane's" in item["worktree_reason"]
+    assert "save any ignored files" in item["worktree_reason"] and "branch_delete_command" not in item
+
+
+def test_a_relative_recorded_folder_that_names_this_checkout_is_not_refused_as_another(tmp_path, capsys, monkeypatch):
+    """The control: run from the project folder, the same relative name is this checkout, so it is not refused as
+    another folder (the removal's own checks then decide)."""
+    root, _checkout = _relative_row(tmp_path, "relativehere")
+    monkeypatch.chdir(root)
+    item = _gc_item(capsys, root, "relativehere")
+    assert "names another checkout folder" not in item.get("worktree_reason", ""), item
