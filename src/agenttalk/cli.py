@@ -3544,14 +3544,22 @@ def _comprehension_root(args: argparse.Namespace) -> Path:
         # A linked worktree has its own .git file, even when nested under the main copy.
         local = next((p for p in (cwd, *cwd.parents)
                       if p == root or (p / ".git").exists()
-                      or (not inside and (p / store_mod.DIRNAME).is_dir())), cwd)
+                      or (not inside and (p / store_mod.DIRNAME).is_dir())), None)
         if local != root:
-            command = "agenttalk comprehension scan" + (" --json" if args.json else "")
+            word = _shell_word(args.work_id or "")
+            work = f" --work-id {word or '{work_id}'}" if args.work_id is not None else ""
+            values = {"work_id": args.work_id} if work and not word else {}
+            recover = " --recover-stale-lock" if args.recover_stale_lock else ""
+            command = "agenttalk comprehension scan" + work + recover + (" --json" if args.json else "")
+            folders = (local, root) if local else (root,)
+            commands = "\n  ".join(_cmd_here(argparse.Namespace(root=p), command, **values) for p in folders)
+            where = "in a different project from" if local else "outside the project set by"
+            advice = "Choose which folder to scan." if local else "You can scan the team folder."
+            if args.acknowledge_unignored_private_store:
+                advice += " Add --acknowledge-unignored-private-store again for the folder you choose."
             raise ValueError(
-                f"Scan stopped. Your current folder ({pc.line(str(cwd))}) is in a different project from "
-                f"AGENTTALK_ROOT ({pc.line(str(root))}). Choose which folder to scan.\n"
-                f"  {_cmd_here(argparse.Namespace(root=local), command)}\n"
-                f"  {_cmd_here(argparse.Namespace(root=root), command)}")
+                f"Scan stopped. Your current folder ({pc.line(str(cwd))}) is {where} "
+                f"AGENTTALK_ROOT ({pc.line(str(root))}). {advice}\n  {commands}")
     return root
 
 
