@@ -1,6 +1,7 @@
 """#1359: a notice about a blocked agent names the restart command only where its reader may use it."""
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -198,10 +199,16 @@ def test_a_parked_protected_copy_waits_on_its_report_and_after_one_look_that_fai
     assert planned(later=3600) == "MANUAL_RESTART"    # the copy was stopped: no report since
 
 
-@pytest.mark.parametrize("promoted", [False, True], ids=["parked-for-good", "restart-tries-again"])
-def test_the_skip_command_of_a_parked_notice_lets_the_agent_take_the_next_message(tmp_path, monkeypatch, promoted):
+@pytest.mark.parametrize("promoted, held", [(False, False), (True, False), (False, True)],
+                         ids=["parked-for-good", "restart-tries-again", "held-by-a-lead-loop"])
+def test_the_skip_command_of_a_parked_notice_lets_the_agent_take_the_next_message(tmp_path, monkeypatch, promoted,
+                                                                                  held):
     """The real loop parks; the reader runs the printed command; the same running copy takes the next message."""
     store = _team(tmp_path, monkeypatch, liaison="desk")
+    monkeypatch.delenv("AGENTTALK_LEAD_LOOP_LEASE", raising=False)
+    if held:    # a running controller owns the mailbox, as this test process
+        store.set_managed_lead_loop("beta")
+        assert store.acquire_lead_loop_lease("beta", owner_pid=os.getpid(), now=time.time(), lease_id="controller")
     stuck = store.send(sender="desk", recipient="beta", kind="message", body="first")
     store.send(sender="desk", recipient="beta", kind="message", body="second")
     notify = cli._dead_letter_notifier(store, "beta")
@@ -224,10 +231,24 @@ def test_the_skip_command_of_a_parked_notice_lets_the_agent_take_the_next_messag
         if not promoted:
             command = notices[0].body.split("To skip: ")[1].split()
             assert command == ["agenttalk", "ack", "--for", "beta", "--id", stuck.id]
-            assert cli.main(["--root", str(store.root), *command[1:]]) == 0
+            skip = ["--root", str(store.root), *command[1:]]
+            if held:
+                assert "run the command once the mailbox is released" in notices[0].body
+                assert cli.main(skip) == 7 and store.cursor("beta") < stuck.id
+                assert store.release_lead_loop_lease("beta", lease_id="controller")
+            assert cli.main(skip) == 0
 
     loop.run_loop(store, "beta", drive, sleep=while_parked, clock=lambda: 0.0, max_polls=6, wrapper_generation="one",
                   k_poison=0, k_escalate=2 if promoted else 0, on_escalate=lambda info: notify(info, disposed=False))
     [body] = printed
     assert ("agenttalk ack" in body) is not promoted, body
     assert taken == (["first", "first"] if promoted else ["first", "second"])
+
+
+@pytest.mark.parametrize("marker", [1, "", None], ids=["number", "empty", "absent"])
+def test_a_damaged_retry_marker_does_not_hide_the_skip_command(tmp_path, monkeypatch, marker):
+    """The loop retries only for a non-empty text, so only that may leave the command out."""
+    store = _team(tmp_path, monkeypatch, liaison="desk")
+    monkeypatch.setattr(Store, "attempt_record", lambda *_args: {"promoted_by_generation": marker})
+    _reader, body = _notice(store, "parked", "beta")
+    assert "To skip: agenttalk ack --for beta --id " in body, body

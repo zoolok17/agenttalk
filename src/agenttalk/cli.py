@@ -16921,10 +16921,12 @@ def _restart_advice(store, agent: str, target: str, *, parked: bool) -> str:
 def _skip_advice(store, agent: str, mid) -> str:
     """The way past a message that stays parked after a restart; not needed where a restart tries it again."""
     with contextlib.suppress(Exception):
-        if (store.attempt_record(agent, mid) or {}).get("promoted_by_generation"):
+        if isinstance(by := (store.attempt_record(agent, mid) or {}).get("promoted_by_generation"), str) and by:
             return ""
-    return (f"\nIf {agent} parks on the same message again, skip that message and have the work sent again. An agent "
-            "in a wrapped turn is refused this command and asks the person to run it. To skip: "
+    return (f"\nIf {agent} parks on the same message again, skip it with the command at the end. An agent in a "
+            "wrapped turn is refused it and asks the person. If a managed lead loop owns the mailbox, have the person "
+            "stop its supervisor first if one runs, then stop the controller, and run the command once the mailbox "
+            "is released. Only after it succeeds, restart what you stopped and have the work sent again. To skip: "
             + pc.cmd("agenttalk ack --for {n} --id {m}", n=agent, m=mid))
 
 
