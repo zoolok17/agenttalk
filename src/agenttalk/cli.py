@@ -1124,8 +1124,10 @@ def _gather_status(store: Store) -> dict:
             "waiting": waiting,
             "waiting_stale": waiting_stale,
         }
-        with contextlib.suppress(OSError, ValueError, RuntimeError):
-            if stat.S_ISREG((crash := store.wrap_crash_path(a)).lstat().st_mode):
+        with contextlib.suppress(OSError, ValueError, RuntimeError, OverflowError):
+            crash = store.wrap_crash_path(a)
+            if stat.S_ISREG((info := crash.lstat()).st_mode):
+                row["last_wrap_crash_at"] = datetime.fromtimestamp(info.st_mtime).astimezone().isoformat()
                 row["last_wrap_crash"] = crash.relative_to(store.root).as_posix()
         if notice := startup_item(store, a, health):
             row["startup_notice"] = notice["title"] + " " + (notice.get("recommendation") or "")
@@ -2577,7 +2579,8 @@ def cmd_status(args: argparse.Namespace) -> int:
                      }.get(cap["state"], f" capacity=unknown({pc.line(str(reason))})")
         if isinstance(a.get("conversation_size"), dict):
             seen += " " + convsize.format_size(a["conversation_size"])
-        seen += f" last saved manual wrap crash: {report}" if (report := a.get("last_wrap_crash")) else ""
+        if saved := a.get("last_wrap_crash_at"):
+            seen += f" last saved manual wrap crash: {saved[:16].replace('T', ' ')}, {a['last_wrap_crash']}"
         role = f" role={a['role']}" if a.get("role") else ""
         of = " [operator-facing]" if a.get("operator_facing") else ""
         print(f"  {a['name']:<10}{role}{of} cursor={cursor:<32} "
@@ -14970,7 +14973,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
     print(f"  files:      {result.file_count} ({result.total_bytes} bytes)")
     print(f"  mode:       {recovery_mod.mode_summary(result)}")
     if result.items_left_out:
-        print(f"  left out:   {result.items_left_out} private item(s) (a linked folder counts as one)")
+        print(f"  left out:   {result.items_left_out} Codex sign-in and secret item(s); a linked folder is one")
     print(f"  sequence:   {result.sequence_at_snapshot}")
     print(f"  fence:      {result.fence_seconds:.3f}s")
     return 0

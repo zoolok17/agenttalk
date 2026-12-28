@@ -8,6 +8,7 @@ import stat
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 
 import pytest
 
@@ -38,7 +39,7 @@ def fail_wrap(monkeypatch, error):
     monkeypatch.setattr(run, "run_wrapper", crash)
 
 
-def test_manual_crash_only_saves_traceback_and_status_shows_only_path(store, wrap, monkeypatch, capsys):
+def test_manual_crash_status_shows_only_path_and_local_file_time(store, wrap, monkeypatch, capsys):
     error = RuntimeError("invented private text")
     fail_wrap(monkeypatch, error)
     with pytest.raises(RuntimeError) as caught:
@@ -53,15 +54,21 @@ def test_manual_crash_only_saves_traceback_and_status_shows_only_path(store, wra
         assert stat.S_IMODE(path.stat().st_mode) == stat.S_IMODE((store.state_dir / "alpha.cursor").stat().st_mode)
     err = capsys.readouterr().err
     assert relative in err and "RuntimeError: invented private text" in err
+    saved = datetime(2024, 1, 15, 0, 12, 34).astimezone()
+    os.utime(path, (saved.timestamp(), saved.timestamp()))
     for flags in ([], ["--json"]):
         assert cli.main(["--root", str(store.root), "status", *flags]) == 0
         out = capsys.readouterr().out
         assert "invented private text" not in out and out.count(relative) == 1
         if flags:
             rows = {row["name"]: row for row in json.loads(out)["agents"]}
-            assert rows["alpha"]["last_wrap_crash"] == relative and "last_wrap_crash" not in rows["beta"]
+            assert rows["alpha"]["last_wrap_crash"] == relative
+            assert rows["alpha"]["last_wrap_crash_at"] == saved.isoformat()
+            assert {"last_wrap_crash", "last_wrap_crash_at"}.isdisjoint(rows["beta"])
         else:
-            assert "alpha" in next(line for line in out.splitlines() if relative in line).split("cursor=")[0]
+            line = next(line for line in out.splitlines() if relative in line)
+            assert "alpha" in line.split("cursor=")[0]
+            assert f"last saved manual wrap crash: 2024-01-15 00:12, {relative}" in line
 
 
 def test_large_crash_keeps_a_readable_tail_then_replaces_it(store, wrap, monkeypatch):
@@ -220,7 +227,7 @@ def test_setup_crash_uses_only_a_safe_name(store, wrap, monkeypatch):
     assert "setup failed" in (store.state_dir / "wrap-crashes/alpha.txt").read_text(encoding="utf-8")
 
 
-def test_reset_archives_crash_and_backup_leaves_out_live_and_archived_copies(store, wrap, monkeypatch):
+def test_reset_archives_crash_and_backup_keeps_live_and_archived_copies(store, wrap, monkeypatch):
     fail_wrap(monkeypatch, RuntimeError("private"))
     with pytest.raises(RuntimeError):
         wrap()
@@ -229,9 +236,10 @@ def test_reset_archives_crash_and_backup_leaves_out_live_and_archived_copies(sto
     _, archived = store.reset()
     assert not path.exists()
     assert (archived / "state/wrap-crashes/alpha.txt").read_bytes() == previous
+    fail_wrap(monkeypatch, RuntimeError("next session"))
     with pytest.raises(RuntimeError):
         wrap()
-    os.link(path, store.state_dir / "alias")
     backup = recovery.create_backup(store, dest_root=store.root / "backups")
-    assert not any("wrap-crashes" in name or name == "state/alias" for name in backup.files)
-    assert "state/alpha.cursor" in backup.files
+    old_session = backup.destination / archived.relative_to(store.dir)
+    assert (old_session / "state/wrap-crashes/alpha.txt").read_bytes() == previous
+    assert (backup.destination / "state/wrap-crashes/alpha.txt").read_bytes() == path.read_bytes()

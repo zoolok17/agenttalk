@@ -28,10 +28,9 @@ Prints the destination directory, the manifest path, and the manifest
 hash. `--json` emits a machine-readable equivalent (`project_id`,
 `destination`, `manifest_path`, `manifest_hash`, `file_count`,
 `total_bytes`, `hardlink_used`, `sequence_at_snapshot`, `fence_seconds`, `secret_files_left_out`).
-The `left out:` line and `secret_files_left_out` count private items omitted from the backup.
-These include Codex sign-ins and secrets, plus manual wrapper crash reports in `state/wrap-crashes/`
-even after reset moves them to the archive. Each file and each additional name for it counts once.
-A linked `.sandbox-secrets` folder counts as one item however many files it holds.
+The `left out:` line, and `secret_files_left_out`, count the Codex sign-in and secret items that were not copied:
+each file, each further name of such a file, and each linked `.sandbox-secrets` folder (one item, however many
+files it holds).
 
 The `mode:` line says how the files were made. Only the messages are linked; every other
 file is always copied (see below), so a usual store shows something like
