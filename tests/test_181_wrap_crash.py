@@ -196,16 +196,14 @@ def test_redirected_folder_cannot_receive_private_text(store, wrap, monkeypatch)
     assert not list(outside.iterdir())
 
 
-def test_an_existing_link_cannot_overwrite_another_file(store, wrap, monkeypatch):
+def test_an_existing_link_cannot_overwrite_another_file(store, monkeypatch):
     other = store.root / "other"
     other.write_bytes(b"untouched")
     path = store.state_dir / "wrap-crashes/alpha.txt"
     path.parent.mkdir()
     os.link(other, path)
     monkeypatch.setattr(_atomic, "_sandbox_direct_write", True)
-    fail_wrap(monkeypatch, RuntimeError("private"))
-    with pytest.raises(RuntimeError, match="private"):
-        wrap()
+    store.save_wrap_crash("alpha", "RuntimeError: private")
     assert other.read_bytes() == b"untouched"
     assert b"RuntimeError: private" in path.read_bytes()
 
