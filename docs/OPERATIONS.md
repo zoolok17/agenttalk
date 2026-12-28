@@ -712,6 +712,8 @@ $TaskHelper = "$Project\.agenttalk\supervisor-task.ps1"
    & $ToolPy -I -m agenttalk --root $Project request-restart --for '<protected-agent>' --from '<liaison-or-sole-lead>' --force-protected --reason 'operator repaired launch settings'
    ```
 
+   A request that a recent heartbeat blocks stays queued, and can take effect
+   once the heartbeat grows old. Ask only if you want the restart.
    If that agent still has a fresh heartbeat, restarting it ends a live seat, and
    the supervisor also requires `--acknowledge-live-protected-kill` on the same
    command. Only the liaison can give that acknowledgement; with no liaison

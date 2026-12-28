@@ -2956,9 +2956,16 @@ works from a fresh shell; and your human knows how to start, stop and restart.
 - **A `task` to a seat that has never started is refused.** In 0.101.1 the refusal blames the
   seat's version ("predates task-kind support ... (unknown)"). Since 0.101.1, in v0.103.0,
   it says the seat "has not started yet", which is the real cause: it has not run, so agenttalk
-  cannot tell whether its version can read a task. Either way, start it (step 5), wait for
-  `idle_waiting`, and send the order again. Do not use `--force`; it only queues the order until
-  the seat starts.
+  cannot tell whether its version can read a task. For a seat that agenttalk runs:
+  1. Start it (step 5) and wait for `idle_waiting`.
+  2. Check that `agenttalk status --json` shows its `agenttalk_version` as 0.88.0 or later,
+     and send the order again. If it is older, upgrade and restart it.
+  3. If it shows no version, restart the seat and check again. If there is still none, run
+     `agenttalk --version` where the seat runs. Only when that shows 0.88.0 or later, send
+     with `--force`.
+
+  For a seat that you start by hand, check `agenttalk --version` there, then send with
+  `--force`; the order waits until the seat reads it.
 - **A frozen assistant can look busy forever.** While a seat works, its status shows a
   working health state, even if the assistant inside is stuck. Its heartbeat and `last_seen` in
   `agenttalk --root '<team>' status` show only that the wrapper is alive, and a log gaining lines is
@@ -2984,15 +2991,13 @@ works from a fresh shell; and your human knows how to start, stop and restart.
   for a reason that will not fix itself, so it stopped and wrote you a question named
   "wrapper config-blocked". Read it. It names the cause. Typical causes: a Codex folder
   that is not a git repository; a Codex seat that cannot write to the store (use
-  `--add-dir`); a seat that is not signed in. Fix the cause, then **skip the stuck
-  message** with `agenttalk --root "<team>" ack --for <seat> --id <the message id in the
-  question>` (checked: the seat moved on to its next message). In the checks behind this
-  brief, a seat parked
-  because its reply could not be written needed this ack; starting the wrapper again did
-  not clear it. A seat parked because its assistant never started carried on once the
-  folder was fixed and its wrapper was started again. A parked message blocks the
-  messages behind it, and the skipped order is not done, so send it again. Then answer
-  the question so it stops showing as owed:
+  `--add-dir`); a seat that is not signed in. A blocked seat still checks in, so nothing
+  restarts it by itself. Fix the cause, then stop the seat and start it again the same way
+  (step 5). If the assistant had never started, the message is now tried again. If the seat
+  parks on it again (for example because its reply could not be written), skip it with
+  `agenttalk --root '<team>' ack --for <seat> --id <the message id in the question>`. A
+  skipped order is not done, so send it again. Then answer the question so it stops showing
+  as owed:
   `agenttalk --root '<team>' relay operator-answer --from lead --to-request <the esc- id> -m 'fixed: ...'`.
   With one asker, `--to-request` alone answers that asker's first question under that request number. Once it is answered and the asker asks again, `--to-request` alone is refused, and the refusal prints the complete command with `--to-id`, so a saved command cannot apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents asked under that number, `--to-id` is required. `agenttalk --root '<team>' sync --for lead` shows the question's message id.
   Since 0.101.1: from 0.102.0, `release` also stands a parked seat down (read from the changelog,
@@ -3000,8 +3005,9 @@ works from a fresh shell; and your human knows how to start, stop and restart.
 - **`request-restart` does not restart anything** here. It only records a request for a
   supervisor, which this setup does not run. Since 0.101.1, in v0.103.0, the notice a seat
   sends when it cannot start its assistant says so when no supervisor is running, and tells you to
-  fix the launch command and start the seat again yourself. The notice for a parked message
-  ("wrapper config-blocked") still mentions `request-restart`; ignore that part.
+  fix the launch command and start the seat again yourself. From 0.112.0 the notice for a
+  parked message ("wrapper config-blocked") says so too; in older versions it mentions
+  `request-restart`; ignore that part there.
 - **A Codex seat on Linux or macOS answers in a broken command shape.** Set
   `reply_shell` (step 5a).
 - **A seat will not run commands you put in a question.** Use `task` (step 7a).
@@ -3020,8 +3026,8 @@ works from a fresh shell; and your human knows how to start, stop and restart.
 
 **Never run these unless your human asks you to:**
 
-- `agenttalk reset`: it clears the whole team's messages and state (`--archive` moves
-  them aside instead). It does **not** reset one seat.
+- `agenttalk reset`: it moves the whole team's messages and state out of use, into
+  `archived/` (nothing is deleted). It does **not** reset one seat.
 - `agenttalk roster remove`: it breaks the history of that seat's messages. Use
   `roster retire`.
 - `agenttalk release` and `agenttalk end`: they stand teammates down.

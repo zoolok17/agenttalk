@@ -138,7 +138,7 @@ runtime generation still follows normal fail-closed adoption.
 4. Keep the supervisor host stopped, remove `supervisor.kill`, and run
    `agenttalk supervise --refresh-scripts` to regenerate and validate artifacts.
    (`--refresh-scripts` refuses while the kill switch is present.) Queue
-   `agenttalk request-restart --for <agent>`, then resume the supervisor. The
+   `agenttalk request-restart --for <agent> --from <liaison-or-sole-lead>`, then resume the supervisor. The
    new wrapper generation must earn a fresh complete tree.
 
 ## Deadman
@@ -221,7 +221,7 @@ agenttalk sync --for <agent>
 agenttalk wait --for <agent> --timeout 1800
 agenttalk reply --to-request <rid> -m "<message>"
 agenttalk send --from <agent> --to <peer> --kind message -m "<message>"
-agenttalk request-restart --for <agent> --from <lead> --reason "<reason>"
+agenttalk request-restart --for <agent> --from <liaison-or-sole-lead> --reason "<reason>"
 ```
 
 Operators can also launch an agent window manually with the same identity

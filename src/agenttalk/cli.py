@@ -15620,8 +15620,8 @@ def cmd_reply(args: argparse.Namespace) -> int:
     for row in rows:
         if row.role == "opener" and row.opener_kind == "question" and row.state == "reply-waiting":
             sys.stderr.write(
-                f"agenttalk reply: the answer to your question {pc.meta_text(row.request_id)} "
-                "is still marked unread; if wrapped, let the wrapper deliver it.\n"
+                f"agenttalk reply: a message on your question {pc.meta_text(row.request_id)} "
+                "is still unread; if wrapped, let the wrapper deliver it.\n"
             )
             break
     if kind == "task-response" and "status" not in meta and not str(meta.get("verdict") or "").strip():
@@ -20994,7 +20994,7 @@ def build_parser() -> argparse.ArgumentParser:
         "threads",
         help="Show open request/reply threads from an agent's perspective — "
              "the 'did the reviewer ever respond?' answer. Each thread gets "
-             "one state: reply-waiting (unconsumed response in your inbox), "
+             "one state: reply-waiting (unread message on your question; it may be a signal, not an answer), "
              "owed-inbound (peer is waiting on you), open-outbound (you're "
              "waiting on the peer), or closed. Run it before declaring work "
              "done or going idle.",
@@ -22618,10 +22618,10 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--to-request", dest="to_request",
                     help="Explicitly CLOSE this request thread for the agent "
                          "(manual closure / escape hatch). Does not touch the "
-                         "global cursor. Permanent: a later message on the same "
-                         "request_id won't re-open the thread in `threads` (it's "
-                         "still delivered by drain/wait/sync) — a fresh exchange "
-                         "needs a new request_id. Must not be empty.")
+                         "global cursor. Covers the messages up to now: a later question on the same "
+                         "request_id can reopen the thread; other later messages do not (they are "
+                         "still delivered by drain/wait/sync). Use a new request_id for a fresh "
+                         "exchange. Must not be empty.")
     pa.set_defaults(func=cmd_ack)
 
     psync = sub.add_parser(
@@ -22779,7 +22779,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Queue a MANUAL restart of an agent (the external supervisor "
              "relaunches it and clears the request). A protected "
              "(operator_facing/lead) agent requires --force-protected; a fresh "
-             "protected heartbeat also requires --acknowledge-live-protected-kill.",
+             "protected heartbeat also requires --acknowledge-live-protected-kill. Without that the "
+             "request stays queued and can take effect once the heartbeat grows old.",
     )
     prr.add_argument("--for", dest="agent", required=True, help="Agent to restart.")
     prr.add_argument("--from", dest="sender",
@@ -22944,8 +22945,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     prr = sub.add_parser(
         "reply-refusal",
-        help="Inspect + resolve wrapper-refused reply drafts (#162): the child wrote "
-             "an answer, but the wrapper's own publish step refused it. SEPARATE from "
+        help="Inspect + resolve answers whose delivery is not confirmed (#162): the child wrote "
+             "an answer, and the wrapper refused it or could not confirm it was sent. SEPARATE from "
              "`dead-letter` (that path is for a POISON INBOUND message; a refused "
              "reply is an OUTBOUND publish failure - nothing is moved here).",
     )
@@ -23195,8 +23196,8 @@ def build_parser() -> argparse.ArgumentParser:
                       action="store_true",
                       help="MERGE the activity heartbeat hook and Claude checkpoint "
                            "hooks into project config (plus the heartbeat in "
-                           ".codex/hooks.json with --codex). Never global, never "
-                           "clobbers. Unlocks stuck-recovery once you set "
+                           ".codex/hooks.json with --codex). Another Claude file only if named with "
+                           "--settings-file. Never clobbers. Unlocks stuck-recovery once you set "
                            "activity_hook=true.")
     psup.add_argument("--codex", action="store_true",
                       help="(--install-activity-hook) ALSO install the Codex hook.")

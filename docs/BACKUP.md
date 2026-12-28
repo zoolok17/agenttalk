@@ -122,8 +122,10 @@ will be able to pick a specific one or default to the latest.
   written under their own locks or none, so while the clone runs one of
   them can change, and the snapshot can hold files from slightly different
   moments within that short time.
-  If somebody runs `agenttalk reset` while the backup is being made, it publishes nothing and asks you to run it again.
-  It notices this by the session number in the settings file (`config.json`), which a reset changes; other changes to
+  Backup copying and `agenttalk reset` take turns. The second one waits, and fails if it cannot start within 10
+  seconds; a reset that fails this way changes nothing. Run it again when the other has finished.
+  The backup also stops if the session number in the settings file (`config.json`) changes while it copies: it then
+  publishes nothing and asks you to run it again. A reset changes that number; other changes to
   the settings do not stop it. A settings file that is damaged or has no session number is backed up if nobody changes
   it meanwhile; if it changes or cannot be opened, the backup stops. A reset by an older agenttalk that has deleted
   files but not yet written the new session number can go unnoticed.

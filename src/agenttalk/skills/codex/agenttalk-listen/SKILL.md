@@ -277,7 +277,9 @@ distinct from exit 1 (timeout, re-arm) and exit 6 (stacked waiter).
   relaunches it on stale-heartbeat backoff; a bare wait has NO owner, so
   local spinning is the wrong recovery — escalate to acquire one. If the
   identity is ALREADY supervised, do nothing local: let the supervisor
-  recover via heartbeat-staleness relaunch.
+  recover via heartbeat-staleness relaunch. A wrapped agent parked on a
+  message it cannot handle still checks in, so it is not relaunched: follow
+  the wrapper's notice.
 - RECOVERY on the next invocation/rejoin: a kill loses only realtime
   push, NOT queued data — durable messages remain and the global cursor
   is monotonic. Run `python -I -m agenttalk sync --for "$SELF"` then `python -I -m agenttalk
@@ -632,8 +634,8 @@ the answer:
   before you act on it. The scoped wait waits for the answer if it has not come
   yet, prints it, and leaves it marked unread: `status` and `threads` keep
   reporting it. `python -I -m agenttalk threads --for "$SELF"` only shows which of your
-  questions have an answer waiting (a `REPLY-WAITING` row), not the answer
-  itself. Do not drain just to clear that mark: `drain` consumes every unread
+  questions have a message waiting (a `REPLY-WAITING` row), not the message
+  itself; it may be a signal rather than an answer. Do not drain just to clear that mark: `drain` consumes every unread
   message, not only this answer.
 - Inside a managed wrapper turn (`AGENTTALK_WRAPPER_GENERATION` is set): send
   the question with `--await-reply` and end your turn. The wrapper brings the

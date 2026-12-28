@@ -100,7 +100,7 @@ These explain most design choices. When two designs are possible, these decide.
 
 ## 2. The store: where data lives
 
-**In short:** one folder, `.agenttalk/`, in the project. Some of it is *session state* that `agenttalk reset` wipes, and some is *durable record* that reset keeps. Knowing which is which matters more than anything else on this page.
+**In short:** one folder, `.agenttalk/`, in the project. Some of it is *session state* that `agenttalk reset` moves aside, and some is *durable record* that reset keeps. Knowing which is which matters more than anything else on this page.
 
 ```mermaid
 flowchart TB
@@ -125,15 +125,15 @@ flowchart TB
     DUR --> D7["gateway/, supervisor files, bin/, codex-home/"]
 ```
 
-### What `reset` clears and keeps
+### What `reset` moves aside and keeps
 
 `agenttalk reset` starts a new session.
 
-| Cleared | Kept |
+| Moved aside | Kept |
 | --- | --- |
 | `messages/`, `state/`, `checkpoints/` | `config.json` (the session id is renewed), `sessions/` (unless `--archive` moves it), `knowledge/`, `attention/`, `closes/`, `gates.json`, `signoffs.json`, `dod.json`, `domains.json`, `lane-deliveries/`, `acceptance/`, `assurance/`, `dead-letter/`, `reply-refusals/`, `quarantine/`, `archived/`, `gateway/`, the supervisor's files |
 
-With `--archive`, `messages/`, `state/`, `checkpoints/` and `sessions/` move into `archived/<session-id>/` instead of being deleted. `reset` also refuses to run while a lane delivery is half done. It first lists the open work, active lanes included, and moves nothing until that list is confirmed with `--seen-list`.
+Every reset moves those folders into `archived/<session-id>/` and deletes nothing; `--archive` also moves `sessions/`. `reset` also refuses to run while a lane delivery is half done. It first lists the open work, active lanes included, and moves nothing until that list is confirmed with `--seen-list`.
 
 ### The important files, by purpose
 
@@ -143,7 +143,7 @@ With `--archive`, `messages/`, `state/`, `checkpoints/` and `sessions/` move int
 | `messages/<id>.json` | One message each. Hidden `.<id>.<token>.pending` files appear briefly while a send is in progress | Atomic; files can later move out (dead letter, quarantine, compaction) |
 | `state/<agent>.cursor` | The newest message id delivered to that agent | Atomic; never moves backwards |
 | `state/<agent>.heartbeat`, `.health.json`, `.wrapper-runtime.json` | Liveness, advisory health, the wrapper's turn record | Atomic; the wrapper is the single writer of its runtime record |
-| `state/reply-drafts/<agent>/` | Replies a wrapped agent drafts as files (see section 3) | Written by the agent; the wrapper delivers it, removes it, or renames it aside (`.refused.md`, `.superseded.md`, `.interrupted.md`, `.earlier.md`) |
+| `state/reply-drafts/<agent>/` | Replies a wrapped agent drafts as files (see section 3) | Written by the agent; the wrapper delivers it, removes it, renames it aside (`.refused.md`, `.interrupted.md`, `.earlier.md`), or keeps it with a `.superseded.md` note beside it |
 | `state/dead-letter-attempts/<agent>.json` | A write-ahead count of attempts per message | Atomic |
 | `state/intents/active/` | Console requests waiting to be carried out | Atomic |
 | `dead-letter/<agent>/` | Messages that kept failing, set aside with a note | Moved, not copied |
@@ -200,7 +200,7 @@ The wrapper hands the agent **one message per turn** and keeps the bookkeeping i
 1. It finds the oldest unread message. Control messages (`release`, `end`) are handled by the wrapper and never reach the model; only a valid one from the authorised relay stops the loop.
 2. It builds the turn prompt. The prompt says the body is data, forbids the agent from touching the inbox commands (`sync`, `threads`, `drain`, `recv`, `wait`, `ack`), and gives the exact reply command. It also adds up to five accepted lessons that match the message (advisory memory, chosen from the message's kind, subject and metadata, never its body).
 3. It records the attempt **before** running the turn, so a crash mid-turn still counts once.
-4. When the agent replies, it does so in one of two ways: by the typed command (`agenttalk reply … --kind task-response …`), or by writing a draft file at `state/reply-drafts/<agent>/<message-id>.md` that the wrapper validates and publishes. A draft published for a task is always `status=done`; to say `accepted` or `declined` the agent must use the command. A draft the wrapper cannot use is renamed aside (`.refused.md`, `.superseded.md`, `.interrupted.md` or `.earlier.md`) rather than published. A clean turn may also end with no reply at all (for example for a note); the wrapper still advances the cursor.
+4. When the agent replies, it does so in one of two ways: by the typed command (`agenttalk reply … --kind task-response …`), or by writing a draft file at `state/reply-drafts/<agent>/<message-id>.md` that the wrapper validates and publishes. A draft published for a task is always `status=done`; to say `accepted` or `declined` the agent must use the command. A draft the wrapper cannot use is renamed aside (`.refused.md`, `.interrupted.md` or `.earlier.md`) rather than published. When the task already has an answer, the draft stays, with a `.superseded.md` note beside it; the answer may differ from the draft. A clean turn may also end with no reply at all (for example for a note); the wrapper still advances the cursor.
 5. After a **clean** turn the wrapper advances the cursor and clears the attempt. After repeated failures it sets the message aside in `dead-letter/<agent>/` (keeping the evidence), then advances the cursor. A failure is classified first (defaults): a deterministic ("poison") failure is dead-lettered after 3 tries; an unclear one is escalated and also dead-lettered at 20; an infrastructure failure (an outage) is retried with backoff and is not dead-lettered automatically before its time limit (4 hours by default); a message "blocked by configuration" is parked at the head of the queue and never dead-lettered; a message held by the gateway or parked on a provider usage limit stays at the head too.
 
 ### Guarantees
@@ -262,7 +262,7 @@ Four signals are kept apart on purpose, because a wrapper can keep its heartbeat
 
 A restart needs positive evidence: for example a child process missing on two polls in a row (enough by itself), a missing wrapper with a stale heartbeat, or a stalled live child past the stale limit. Unknown, partial or contradictory evidence is non-green and **never** authority to kill. Restarts are rationed (by default 4 relaunches until the agent has stayed healthy for 3600 s; the next one is a sticky hold for an operator), backed off, and the supervisor refuses to start a replacement while a same-agent wrapper may still be alive (so wrappers never stack up).
 
-**Protected agents** (every active lead and the liaison) are never restarted automatically; a stale one gets a warning. A manual restart of a protected agent needs explicit acknowledgement.
+**Protected agents** (every active lead and the liaison) are never restarted automatically; a stale one gets a warning. A manual restart of a protected agent needs explicit acknowledgement; one that a recent check-in blocks stays queued and can take effect later.
 
 ### Separate alarms
 

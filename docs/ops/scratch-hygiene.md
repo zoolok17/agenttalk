@@ -422,7 +422,12 @@ In order:
    a failure reported during apply. Expected keeps (such as ignored work) are
    reported as `REFUSED (kept)` and are not removal failures. A folder below
    `.worktrees/` that Git does not list is kept the same way when it holds an
-   `.agenttalk` or `.env` entry anywhere inside, or a part that cannot be read.
+   `.agenttalk` or `.env` entry anywhere inside (also a folder named `.env`; the
+  inside of `.git` is not checked), or a part that cannot be read.
+  This protects only lanes under `.worktrees/`: an old lane elsewhere, used as
+  the scratch folder, can still be deleted with its data (#1380). A folder
+  directly under scratch that is, or directly holds, `.git` or `.agenttalk` is
+  skipped and reported.
    The janitor protects what it sees when it looks, so
    stop programs that write there before you run `--apply` (#1366).
    Look at each `FAILED` path and do what the report says next to it: where it

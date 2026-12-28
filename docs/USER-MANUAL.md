@@ -279,7 +279,10 @@ Useful thread states:
 
 - `owed-inbound`: the peer is waiting on you.
 - `open-outbound`: you are waiting on the peer.
-- `reply-waiting`: a response is in your inbox but not consumed.
+- `reply-waiting`: a message on your question is in your inbox but not consumed.
+  Read it before you act: it may be only a `wake`, `release` or `end` signal.
+  Those answer neither a direct nor a group question. An older question that got
+  only such a signal can show as open again after an upgrade.
 - `closed`: the thread has a terminal response or local closure.
 - `closed-superseded`: the opener rescinded the request.
 
@@ -682,7 +685,13 @@ agenttalk supervise --install-activity-hook --codex
 agenttalk supervise --install-activity-hook --interactive-for claude-lead
 ```
 
-The Claude installer writes three project hooks to `.claude/settings.json`:
+To use another Claude file, give `--settings-file PATH` to the installer and to
+`agenttalk doctor`; a relative path starts at your current folder. Naming your
+user settings file runs the hooks in every Claude project. It cannot be
+combined with `--codex-only`. If a printed fix shows `<p>`, put your path
+there.
+
+By default the Claude installer writes three project hooks to `.claude/settings.json`:
 heartbeat on `PostToolUse`, checkpoint save on `PreCompact`, and checkpoint
 resume on `SessionStart` with matcher `compact`. `--codex` additionally writes
 only the heartbeat hook to `.codex/hooks.json`; it does not install Codex
@@ -858,11 +867,19 @@ Request a restart:
 agenttalk request-restart --for codex-dev --from claude-lead --reason reload-after-config
 ```
 
+Ask for a restart only if you want it to happen. The requester (`--from`) must
+be the operator-facing liaison or, when none is named, the only lead.
+
 Protected agents are the operator-facing liaison and active lead-role agents.
-The supervisor will not auto-kill them. A manual restart of a protected agent
-requires `--force-protected`; if the protected agent still has a fresh
-heartbeat, the operator-facing requester must also pass
-`--acknowledge-live-protected-kill`.
+The supervisor will not restart them on its own. To ask for a restart of one:
+
+- Add `--force-protected`. Without it the command queues nothing.
+- A recent check-in (heartbeat) blocks the stop, but the request stays queued.
+  When the check-in grows old, the supervisor may stop a copy that is still
+  running and start it again. A recent restart or another wait can delay that.
+- To stop it while it still checks in, also add
+  `--acknowledge-live-protected-kill`. Only the liaison can give that. With no
+  liaison, follow [the operations guide](OPERATIONS.md) instead.
 
 Kill switch:
 
@@ -987,10 +1004,23 @@ active -> prepared (not consumable)
 
 The terminal diff, target, gates, registry, epoch, and worktree provenance are
 rebound before publication. If preparation, the first state save, publication,
-or cleanup fails, run the same `lane deliver` again. It resumes the bound
-transaction; it does not expose an uncommitted GO or mint a second delivery.
-A committed artifact stays valid while cleanup is pending. Force, abandon, and
-reassign refuse to bypass `publish_pending`.
+or cleanup fails, run `agenttalk lane status` first. It names the next step,
+usually the same `lane deliver` again. That resumes the bound transaction; it
+does not expose an uncommitted GO or mint a second delivery. A committed
+artifact stays valid while cleanup is pending. Force, abandon, and reassign
+refuse to bypass `publish_pending`.
+
+Records that were damaged by hand need care:
+
+- A delivered lane that lost its publication record: use `lane recover` only.
+- `cleanup_pending` set to `"yes"` or `1`: `lane deliver` removes the checkout
+  (the lane's working folder). To keep it, first set the field to `false` in
+  `lanes.json`.
+- A saved path with a character that cannot be saved: correct the field that
+  the message names.
+- A record stored under one lane's name that holds another's: every lane
+  command refuses it. `lane status --json` shows `record_key` and
+  `identity_problem`.
 
 Shared path approval:
 
@@ -1401,8 +1431,8 @@ Common cases:
   Use `agenttalk dead-letter purge --resolved --from <liaison>` to archive old
   resolved payloads out of the live sink; archived rows are no longer requeueable
   by the live `dead-letter requeue` command unless restored.
-  A requeue of any kind is recorded, so a dead letter cannot normally be requeued twice: once it was requeued, repeating it is refused even after its copy was answered and compacted away, dead-lettered or purged. If that copy itself failed and can be retried (its stored message is readable and passes the same checks the requeue runs before it publishes: a valid message, a good signature when signing is on, a vendor stamp and frozen audience that can be carried over, a known kind, a sender and recipient on the roster), the message names the retry command; if it cannot, the message says the copy needs attention and names the commands that send the work again as new work. To deliberately send the same dead letter again, use `--again --reason TEXT`; the reason and earlier copy are recorded in the new message. A live task or review request with the same request ID still blocks requeue. Older non-opener dead letters requeued before this rule have no record, so their next requeue is accepted once. The record is the small file `.agenttalk/dead-letter/<agent>/<id>.requeue-state`. The record is claimed before the copy is published and marked published right after, and it names the copy and the store session. A record marked published normally refuses a repeat, wherever the copy has gone (quarantine, compaction, purge, a reset). A record that is only claimed lets the repeat through only when the store session is the same (a finished reset changes it, but a plain `reset` that is interrupted can delete messages before it saves the new session) and the copy is found nowhere, the quarantine folder and the folders `reset --archive` fills included: the publish is then taken not to have happened, which these observations do not prove (see below). In every other case where the copy is not found nothing can tell what happened, so the requeue is refused and the message names the record and the commands that send the work again as new work: for a task `agenttalk task`, which only the lead or the liaison may run, and for a review request `agenttalk send --kind review-request` under a new request id. `agenttalk task` also needs the seat to have started and recorded its health (a reset removes that record, so start or restart the seat first); the lead or liaison can instead add `--force` on purpose to queue the task for when the seat starts. A requeue of an older task or review request with no vendor stamp is refused while another copy of that request is still live.
-  Reset and retry now take turns: a reset that completes cannot let a claimed retry publish a second copy during deletion or before the new session is saved. Stop the agents first: while reset holds publication, a send waiting there fails after 10 seconds. A send may first wait for retirement for up to 60 seconds while other turns finish, or stop after two quiet 10-second waits; a send already holding a store lock keeps one wait. Backup snapshots (`agenttalk backup`) and reset share one lock, so the second of the two waits for the first. If it cannot get the lock within 10 seconds it fails; a reset that fails this way leaves the store unchanged. Retry after the other operation has finished. A send whose temporary payload reset deletes fails without publishing; send it again after reset. Wrapper operation sends and compaction batches can also report that their publication lock could not be released because reset deleted its marker in state/. In that case the waiting operation send publishes nothing and the waiting compaction batch moves no old message; the original data is kept under `archived/` by every reset. Restart agents after reset. What is not protected: only requeues made by this version are recorded. Every earlier requeue is outside the protection and cannot be told apart from a first retry: requeues made by an older version, including those of the older tasks and review requests without a vendor stamp that `dead-letter requeue` accepted before #665 and #705, and any requeue made while an older agenttalk shares the store. Older reset writers that bypass the publication lock can still overlap a retry; upgrade every reset entry point sharing the store. A record or message deleted or edited by hand is outside the protection as well, and so is a crash between publishing the copy and writing the published mark, followed by a way of removing the copy that the lookup does not search. The same goes for a published mark that could not be written, followed by a plain `reset` that was interrupted after it deleted the copy but before it saved the new session: the copy was published, yet a repeat is let through. Where the system refuses a file rename (the Codex workspace sandbox on Windows) or has no room to write, the first claim cannot be written safely, so the requeue is refused, nothing is published and no record is changed; run it where renames work, or send the work as new work. If only the later published mark cannot be written, the copy is published, the record stays claimed, and the command prints a warning and still exits 0; do not requeue that dead letter again while the copy is in the store.
+  A requeue of any kind is recorded, so a dead letter cannot normally be requeued twice: once it was requeued, repeating it is refused even after its copy was answered and compacted away, dead-lettered or purged. If that copy itself failed and can be retried (its stored message is readable and passes the same checks the requeue runs before it publishes: a valid message, a good signature when signing is on, a vendor stamp and frozen audience that can be carried over, a known kind, a sender and recipient on the roster), the message names the retry command; if it cannot, the message says the copy needs attention and names the commands that send the work again as new work. To deliberately send the same dead letter again, use `--again --reason TEXT`; the reason and earlier copy are recorded in the new message. A live task or review request with the same request ID still blocks requeue. Older non-opener dead letters requeued before this rule have no record, so their next requeue is accepted once. The record is the small file `.agenttalk/dead-letter/<agent>/<id>.requeue-state`. The record is claimed before the copy is published and marked published right after, and it names the copy and the store session. A record marked published normally refuses a repeat, wherever the copy has gone (quarantine, compaction, purge, a reset). A record that is only claimed lets the repeat through only when the store session is the same (a finished reset changes it) and the copy is found nowhere, the quarantine folder and the folders a reset fills included: the publish is then taken not to have happened, which these observations do not prove (see below). In every other case where the copy is not found nothing can tell what happened, so the requeue is refused and the message names the record and the commands that send the work again as new work: for a task `agenttalk task`, which only the lead or the liaison may run, and for a review request `agenttalk send --kind review-request` under a new request id. `agenttalk task` also needs the seat to have started and recorded its health (a reset removes that record, so start or restart the seat first); the lead or liaison can instead add `--force` on purpose to queue the task for when the seat starts, but only after checking that the seat's agenttalk is 0.88.0 or later. A requeue of an older task or review request with no vendor stamp is refused while another copy of that request is still live.
+  Reset and retry now take turns: a reset that completes cannot let a claimed retry publish a second copy during the move or before the new session is saved. Stop the agents first: while reset holds publication, a send waiting there fails after 10 seconds. A send may first wait for retirement for up to 60 seconds while other turns finish, or stop after two quiet 10-second waits; a send already holding a store lock keeps one wait. Backup snapshots (`agenttalk backup`) and reset share one lock, so the second of the two waits for the first. If it cannot get the lock within 10 seconds it fails; a reset that fails this way leaves the store unchanged. Retry after the other operation has finished. A send whose temporary payload reset moves aside fails without publishing; send it again after reset. Wrapper operation sends and compaction batches can also report that their publication lock could not be released because reset moved its marker in state/ aside. In that case the waiting operation send publishes nothing and the waiting compaction batch moves no old message; the original data is kept under `archived/` by every reset. Restart agents after reset; starting one also finishes an interrupted reset. What is not protected: only requeues made by this version are recorded. Every earlier requeue is outside the protection and cannot be told apart from a first retry: requeues made by an older version, including those of the older tasks and review requests without a vendor stamp that `dead-letter requeue` accepted before #665 and #705, and any requeue made while an older agenttalk shares the store. Older reset writers that bypass the publication lock can still overlap a retry; upgrade every reset entry point sharing the store. A record or message deleted or edited by hand is outside the protection as well, and so is a crash between publishing the copy and writing the published mark, followed by a way of removing the copy that the lookup does not search. Where the system refuses a file rename (the Codex workspace sandbox on Windows) or has no room to write, the first claim cannot be written safely, so the requeue is refused, nothing is published and no record is changed; run it where renames work, or send the work as new work. If only the later published mark cannot be written, the copy is published, the record stays claimed, and the command prints a warning and still exits 0; do not requeue that dead letter again while the copy is in the store.
   Cost: the check runs while the message-publication lock is held. Finding the earlier copy by its name is one file lookup per place; only when it is not found are these folders listed, once each: the compacted-message folder, the dead-letter folder, the quarantine folder, the purge archive (one folder per purge) and the reset archive (one folder per archived session). Measured, with an earlier version of the check that listed only the compacted-message folder, the dead-letter folder and the purge archive: on a Windows machine with a local disk, 100,000 names in each of the compacted and dead-letter folders and 1,000 purge-archive folders: a lookup that finds the copy by its name took 0.2 ms, one that finds nothing and so lists the folders took 0.9 s (about 4 microseconds per name), and one answered from the purge archive took 0.6 s. With 5,000 names the slowest was 76 ms. Other sends wait for the lock for that time, so the cost grows with the folder sizes. The quarantine folder and the reset-archive folders were not part of that workload and have not been timed: each adds its own listing, so a quarantine folder or an archived session with very many names adds to the wait in the same way. Compacted-message folders beyond about 100,000 files would hold other sends for more than a second during a requeue.
 - Wrapper crash. Check `supervise --report`, `supervise --plan`, wrapper
   health files, and the dead-letter sink. The wrapper owns the heartbeat for
