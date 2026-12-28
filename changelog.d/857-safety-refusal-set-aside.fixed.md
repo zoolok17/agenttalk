@@ -6,5 +6,6 @@
   the ordinary number of tries, except that another refusal sets it aside at once. When the next requests are refused
   too, the conversation itself may be the reason, and `agenttalk session fresh` starts a new one; agenttalk does not
   do that by itself. agenttalk sets a request aside this way only when the record that Codex itself saved for this
-  turn carries exactly the code `cyber_policy`. Without that, the agent behaves as before. If the computer stops
+  turn carries exactly the code `cyber_policy`. Without that, the agent behaves as before. A question whose answer is checked (a setting that
+  is off unless you turn it on) is not changed: it is tried as often as before. If the computer stops
   between the refusal and the moment the request is set aside, it can be tried once more after the restart.

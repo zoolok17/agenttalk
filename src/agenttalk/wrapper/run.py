@@ -1581,23 +1581,28 @@ def _codex_refused_for_safety(thread_id: str | None, since: float) -> bool:
     if not found:
         return False
     since = int(since * 1000) / 1000        # Codex records thousandths of a second
-    code = None
+    started, ended, code = {}, None, None
     try:
         for _number, line in capacity.iter_lines(found[0]):
-            if line is None or '"task_complete"' not in line:
+            if line is None or ('"task_started"' not in line and '"task_complete"' not in line):
                 continue
             try:
                 rec = json.loads(line)
             except ValueError:
                 continue
             payload = rec.get("payload") if isinstance(rec, dict) else None
-            if (isinstance(payload, dict) and payload.get("type") == "task_complete"
-                    and (_usage_park.iso_epoch(rec.get("timestamp")) or 0.0) >= since):
+            if not isinstance(payload, dict):
+                continue
+            turn = str(payload.get("turn_id") or "")
+            if payload.get("type") == "task_started":
+                started[turn] = _usage_park.iso_epoch(rec.get("timestamp")) or 0.0
+            elif payload.get("type") == "task_complete":
                 error = payload.get("error")
-                code = error.get("codex_error_info") if isinstance(error, dict) else None
+                ended, code = turn, error.get("codex_error_info") if isinstance(error, dict) else None
     except OSError:
         return False
-    return code == "cyber_policy"
+    # The last end mark counts only with its own start mark from this launch: an earlier turn may end just before it.
+    return code == "cyber_policy" and bool(ended) and started.get(ended, 0.0) >= since
 
 
 def _looks_like_infra(text: str | None) -> bool:

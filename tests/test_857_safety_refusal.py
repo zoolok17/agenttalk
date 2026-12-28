@@ -4,6 +4,7 @@ person decides with the existing requeue command."""
 
 import json
 import time
+import uuid
 from datetime import datetime, timezone
 
 import pytest
@@ -31,33 +32,34 @@ def stamp(seconds_ago=0.0):
     return when.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-class Codex(Spawner):
-    """Like Codex, writes each turn's end record to the session file of its thread before it answers."""
+def mark(kind, when, **payload):
+    return {"timestamp": when, "type": "event_msg", "payload": {"type": kind, **payload}}
 
-    def __init__(self, home, *steps, code="cyber_policy", thread="t-1", seconds_ago=0.0, writes=1):
+
+def write(home, thread, *records):
+    day = home / "sessions" / "2026" / "12" / "24"
+    day.mkdir(parents=True, exist_ok=True)
+    path = day / f"rollout-2026-12-24T15-00-00-{thread}.jsonl"
+    head = [] if path.exists() else [{"timestamp": stamp(), "type": "session_meta", "payload": {"id": thread}}]
+    with path.open("a", encoding="utf-8") as fh:
+        fh.writelines(json.dumps(line) + "\n" for line in [*head, *records])
+
+
+class Codex(Spawner):
+    """Like Codex, writes each turn's start and end mark to the session file of its thread before it answers."""
+
+    def __init__(self, home, *steps, code="cyber_policy", thread="t-1", seconds_ago=0.0, writes=1, marks="both"):
         super().__init__(*steps)
         self.home, self.code, self.thread, self.seconds_ago, self.writes = home, code, thread, seconds_ago, writes
+        self.marks = marks
 
     def __call__(self, argv, stdin):
         if self.calls < self.writes:
-            day = self.home / "sessions" / "2026" / "12" / "24"
-            day.mkdir(parents=True, exist_ok=True)
-            path = day / f"rollout-2026-12-24T15-00-00-{self.thread}.jsonl"
-            lines = (
-                []
-                if path.exists()
-                else [{"timestamp": stamp(), "type": "session_meta", "payload": {"id": self.thread}}]
-            )
+            turn = {} if self.marks == "no-turn-id" else {"turn_id": uuid.uuid4().hex}
             error = None if self.code is None else {"codex_error_info": self.code}
-            lines.append(
-                {
-                    "timestamp": stamp(self.seconds_ago),
-                    "type": "event_msg",
-                    "payload": {"type": "task_complete", "last_agent_message": None, "error": error},
-                }
-            )
-            with path.open("a", encoding="utf-8") as fh:
-                fh.writelines(json.dumps(line) + "\n" for line in lines)
+            start = [mark("task_started", stamp(self.seconds_ago), **turn)]
+            end = mark("task_complete", stamp(self.seconds_ago), last_agent_message=None, error=error, **turn)
+            write(self.home, self.thread, *([] if self.marks == "no-start" else start), end)
         return super().__call__(argv, stdin)
 
 
@@ -110,7 +112,8 @@ def test_a_safety_refusal_is_set_aside_at_once_and_a_person_decides(tmp_path, ho
     assert store.dead_lettered_count(SEAT) == 1
 
 
-@pytest.mark.parametrize("case", ["no-file", "no-code", "other-code", "old-record", "other-thread"])
+@pytest.mark.parametrize(
+    "case", ["no-file", "no-code", "other-code", "old-record", "other-thread", "no-start", "no-turn-id"])
 def test_without_the_exact_code_from_this_turn_the_seat_behaves_as_today(tmp_path, home, case):
     store, clock = make_store(tmp_path / "store", "one", "two"), Clock(T0)
     options = {
@@ -119,6 +122,8 @@ def test_without_the_exact_code_from_this_turn_the_seat_behaves_as_today(tmp_pat
         "other-code": {"code": "bad_request"},
         "old-record": {"seconds_ago": 3600.0},
         "other-thread": {"thread": "t-2"},
+        "no-start": {"marks": "no-start"},
+        "no-turn-id": {"marks": "no-turn-id"},
     }[case]
     codex = Codex(home, refused_turn(), GOOD_TURN, **options)
     serve(store, codex, clock, polls=20)
@@ -127,15 +132,29 @@ def test_without_the_exact_code_from_this_turn_the_seat_behaves_as_today(tmp_pat
     assert store.cursor(SEAT) == store.messages_for(SEAT)[-1].id
 
 
-def test_a_checked_seat_also_sets_the_refused_request_aside_at_once(tmp_path, home, monkeypatch):
-    monkeypatch.delenv("AGENTTALK_COMMIT_GATE_POLICY", raising=False)
-    store, clock = make_store(tmp_path / "store", "one", "two"), Clock(T0)
-    first = store.messages_for(SEAT)[0].id
+def test_a_checked_question_is_tried_as_often_as_before(tmp_path, home, monkeypatch):
+    """The named limit: a question whose answer is checked takes another path, which this change does not touch."""
+    policy = tmp_path / "policy.json"
+    policy.write_text(json.dumps({"schema_version": 1, "agents": {SEAT: {"grade": "detection"}}}), encoding="utf-8")
+    monkeypatch.setenv("AGENTTALK_COMMIT_GATE_POLICY", str(policy))
+    store, clock = make_store(tmp_path / "store"), Clock(T0)
+    store.send(sender="claude", recipient=SEAT, kind="question", body="one", meta={"request_id": "q-1"})
     gate = DetectionCommitGate.from_environment(store, SEAT, fence="g1")
-    codex = Codex(home, refused_turn(), GOOD_TURN)
-    serve(store, codex, clock, polls=20, gate=gate)
-    assert codex.calls == 2
-    assert [d["message_id"] for d in store.list_dead_letters(SEAT)] == [first]
+    codex = Codex(home, refused_turn(), writes=99)
+    serve(store, codex, clock, polls=7, gate=gate)
+    assert (codex.calls, store.dead_lettered_count(SEAT), len(notices(store))) == (2, 0, 0)
+
+
+def test_the_end_of_the_turn_before_never_counts_even_in_the_same_thousandth(tmp_path, home, monkeypatch):
+    """The turn before ends 0.1 thousandths before this launch, and this turn writes no record."""
+    monkeypatch.setattr(time, "time", lambda: 1_800_000_000.0009)
+    write(home, "t-1", mark("task_started", "2027-01-15T07:59:58.000Z", turn_id="before"),
+          mark("task_complete", "2027-01-15T08:00:00.000Z", turn_id="before",
+               error={"codex_error_info": "cyber_policy"}))
+    store, clock = make_store(tmp_path / "store", "one"), Clock(T0)
+    codex = Codex(home, refused_turn(), GOOD_TURN, writes=0)
+    serve(store, codex, clock, polls=20)
+    assert (codex.calls, store.dead_lettered_count(SEAT)) == (2, 0)
 
 
 # A reply command that failed earlier in the same turn, as Codex reports it.
