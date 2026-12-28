@@ -4805,7 +4805,7 @@ def _build_signoff_eval(store, record: dict):
             "active_agents": active}
 
 
-def _build_dod_eval(store, record: dict, *, acceptance_live=None, preflight_scan=None):
+def _build_dod_eval(store, record: dict, *, acceptance_live=None, preflight_scan=None, state=None):
     """Resolve the #60 Definition-of-Done evidence (IMPURE) into the bundle
     :func:`close.evaluate_dod` consumes (PURE). ``None`` when the close's scope has no DoD
     requirements (byte-identical to pre-#60). Fails closed via ``policy_error`` on a malformed
@@ -4822,9 +4822,9 @@ def _build_dod_eval(store, record: dict, *, acceptance_live=None, preflight_scan
     bundle = {"policy_present": policy is not None, "policy_error": None,
               "required_dimensions": dims}
     if "assurance" in dims:
-        bundle["assurance"] = _resolve_dod_assurance_gate(store, dims["assurance"], record)
+        bundle["assurance"] = _resolve_dod_assurance_gate(store, dims["assurance"], record, state)
     if "coverage" in dims:
-        bundle["coverage"] = _resolve_dod_coverage_gate(store, dims["coverage"], record)
+        bundle["coverage"] = _resolve_dod_coverage_gate(store, dims["coverage"], record, state)
     if "knowledge" in dims:
         bundle["knowledge"] = _resolve_dod_knowledge(store, dims["knowledge"], record)
     if "acceptance" in dims:
@@ -4951,7 +4951,7 @@ def _knowledge_note_bound_to(note: dict, revision: str) -> bool:
             and anchor.get("sha") == revision)
 
 
-def _resolve_dod_assurance_gate(store, spec: dict, record: dict) -> dict:
+def _resolve_dod_assurance_gate(store, spec: dict, record: dict, state=None) -> dict:
     """Read the named ``assurance:<scope>`` gate's OWN fields (never artifact.json - Q1 ruling)
     so the DoD assurance dimension is a binding/freshness check over the CI-attested gate. Carries
     the gate's own ``scope`` and the close's applicable scope so the evaluator can enforce that the
@@ -4960,7 +4960,7 @@ def _resolve_dod_assurance_gate(store, spec: dict, record: dict) -> dict:
 
     from agenttalk import gates as gate_mod
     gate_name = spec["gate"]
-    state = gate_mod.load_gate_state(store.root)
+    state = state if state is not None else gate_mod.load_gate_state(store.root)
     g = (state.get("gates") or {}).get(gate_name)
     close_scope = record.get("gate_scope")
     if not isinstance(g, dict):
@@ -5003,7 +5003,7 @@ def _coverage_percent_from_gate(g: dict):
     return latest.get("coverage_percent")
 
 
-def _resolve_dod_coverage_gate(store, spec: dict, record: dict) -> dict:
+def _resolve_dod_coverage_gate(store, spec: dict, record: dict, state=None) -> dict:
     """Read the policy-selected ``coverage:<profile>`` gate from the gate record itself.
 
     Close scope and assurance scan profile are deliberately independent. Policy selects one of
@@ -5016,7 +5016,7 @@ def _resolve_dod_coverage_gate(store, spec: dict, record: dict) -> dict:
     from agenttalk import gates as gate_mod
 
     gate_name = spec["gate"]
-    state = gate_mod.load_gate_state(store.root)
+    state = state if state is not None else gate_mod.load_gate_state(store.root)
     g = (state.get("gates") or {}).get(gate_name)
     if not isinstance(g, dict):
         return {
@@ -5311,6 +5311,14 @@ def _close_lens_specs(args) -> list[dict]:
     return specs
 
 
+def _print_gate_summary(summary):
+    if summary is not None:
+        print("GO does not mean every check ran again on the final version.")
+        print("Last stated for another version:", ", ".join(summary["other_revision"]) or "none")
+        print("No version stated:", ", ".join(summary["no_revision"]) or "none")
+        print("Waived:", ", ".join(summary["waived"]) or "none")
+
+
 def _print_verdict(close_id: str, result: dict) -> None:
     print(f"{result['verdict']}  ({close_id})")
     for h in result["holds"]:
@@ -5443,6 +5451,9 @@ def cmd_close(args: argparse.Namespace) -> int:
 
     if action == "open":
         close_id = close_mod.validate_close_id(args.id)
+        if args.all_gate_scopes and (args.gate_scope is not None or args.acceptance_plan is not None):
+            sys.stderr.write("Use --all-gate-scopes without --gate-scope or --acceptance-plan.\n")
+            return 2
         prepared = None
         try:
             if getattr(args, "acceptance_plan", None):
@@ -5484,6 +5495,9 @@ def cmd_close(args: argparse.Namespace) -> int:
                 getattr(args, "non_lane_isolation_not_asserted", False)))
         record["revision_clean_state"] = "unknown" if unknown_cleanliness else ("clean" if clean else "not_clean")
         record["worktree_isolation"] = _close_worktree_eval(store, record)
+        if args.all_gate_scopes:
+            record["schema_version"] = close_mod.ALL_GATE_SCOPES
+            sys.stderr.write("To check or publish this close, use an agenttalk that supports --all-gate-scopes.\n")
         if prepared:
             # A crash before the freeze transaction must leave a HOLD-only close.
             record["schema_version"] = close_mod.ACCEPTANCE_SCHEMA_VERSION
@@ -5720,20 +5734,22 @@ def cmd_close(args: argparse.Namespace) -> int:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (ValueError, OSError):
             record = {"close_id": args.id}  # corrupt -> compute_verdict -> malformed
-        gate_check = close_mod.check_remediation_gates(
-            store.root, scope=record.get("gate_scope") if isinstance(record, dict) else None)
         rec = record if isinstance(record, dict) else {}
+        gate_check = close_mod.check_remediation_gates(store.root, record=rec)
         # A malformed record is reported by the verdict itself; no evaluator may read it first.
         wellformed = close_mod._is_wellformed(record)
         signoff_eval = _build_signoff_eval(store, rec) if wellformed else None
         worktree_eval = _close_worktree_eval(store, rec) if wellformed else None
-        dod_eval = (_build_dod_eval(store, rec, acceptance_live=rec.get("status") != close_mod.PUBLISHED)
+        dod_eval = (_build_dod_eval(store, rec, state=gate_check.get("state"),
+                                    acceptance_live=rec.get("status") != close_mod.PUBLISHED)
                     if wellformed else None)
         result = close_mod.compute_verdict(
             rec, gate_check, signoff_eval, worktree_eval, dod_eval,
             external_workers=frozenset(close_mod.external_worker_agents(store.load_config())),
             active_agents=frozenset(store.active_agents()))
         left_out = (signoff_eval or {}).get("excluded_candidates") or {}
+        if "gate_summary" in gate_check:
+            result["gate_summary"] = gate_check["gate_summary"]
         if left_out:
             result["signoff_exclusions"] = left_out
         preflight = ((dod_eval or {}).get("acceptance") or {}).get("preflight")
@@ -5750,6 +5766,7 @@ def cmd_close(args: argparse.Namespace) -> int:
                               "worktree_isolation": worktree_eval}, indent=2))
         else:
             _print_verdict(args.id, result)
+            _print_gate_summary(result.get("gate_summary"))
             for set_id, names in sorted((result.get("signoff_exclusions") or {}).items()):
                 print(f"signoff {set_id}: paid gateway seat(s) {', '.join(names)} cannot give a sign-off "
                       "and are not counted")
@@ -5796,12 +5813,12 @@ def cmd_close(args: argparse.Namespace) -> int:
                         store, transaction, actor=actor)
                     barrier_in_progress = False
                 else:
-                    gate_check = close_mod.check_remediation_gates(
-                        store.root, scope=record.get("gate_scope"))
+                    gate_check = close_mod.check_remediation_gates(store.root, record=record)
                     wellformed = close_mod._is_wellformed(record)
                     signoff_eval = _build_signoff_eval(store, record) if wellformed else None
                     worktree_eval = _close_worktree_eval(store, record) if wellformed else None
                     dod_eval = (_build_dod_eval(store, record, acceptance_live=verdict == close_mod.VERDICT_GO,
+                                                state=gate_check.get("state"),
                                                 preflight_scan=preflight_scan) if wellformed else None)
                     record["worktree_isolation"] = worktree_eval
                     result = close_mod.compute_verdict(
@@ -5812,6 +5829,7 @@ def cmd_close(args: argparse.Namespace) -> int:
                         sys.stderr.write(
                             "agenttalk close publish: refusing GO - close check is HOLD:\n")
                         _print_verdict(args.id, result)
+                        _print_gate_summary(gate_check.get("gate_summary"))
                         return 3
                     # Persist the final verdict and a generation-bound barrier intent
                     # before attempting the message write. A retry can then resume
@@ -5850,6 +5868,7 @@ def cmd_close(args: argparse.Namespace) -> int:
             return 2
         print(f"published close {args.id}: {verdict} by {actor}"
               + (f"; release barrier {barrier_epoch}" if barrier_epoch else ""))
+        _print_gate_summary(record["final"].get("gate_summary"))
         return 0 if verdict == close_mod.VERDICT_GO else 3
 
     if action == "reopen":
@@ -21783,6 +21802,7 @@ def build_parser() -> argparse.ArgumentParser:
     copen.add_argument("--from", dest="actor", help="Agent opening the close.")
     copen.add_argument("--scope", required=True, help="Close scope, e.g. release.")
     copen.add_argument("--gate-scope", help="Gate scope to check (default: --scope).")
+    copen.add_argument("--all-gate-scopes", action="store_true", help="Check every part of the project.")
     copen.add_argument("--revision", required=True,
                        help="Git resolves a ref or short ID to a commit. Without an acceptance plan, "
                             "a full 40-character commit ID can be recorded even if Git cannot verify it.")

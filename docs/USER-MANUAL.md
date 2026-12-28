@@ -1175,6 +1175,14 @@ agenttalk close check --id rel-070
 agenttalk close publish --id rel-070 --from claude-lead --verdict go
 ```
 
+To close the whole project, add `--all-gate-scopes` to `close open` without `--gate-scope` or `--acceptance-plan`.
+Every required check in every part must pass or have a valid waiver. A missing, empty or damaged checks file means HOLD.
+For a required repair, record a new passing result after accepting the finding, with evidence and an explicit `--revision` for this close.
+
+GO does not mean every check ran again on the final version. `close check --json` lists checks last recorded for another version,
+checks with no version and waived checks under `gate_summary`. A result can keep the last version named for that check.
+If an older agenttalk calls this close malformed, upgrade to a version that supports `--all-gate-scopes` and retry.
+
 Every mutation of an existing close is serialized and compares the loaded
 `generation` plus immutable `instance_id`. A conflict means another writer or
 replacement won; the command fails closed, and the safe action is to reload and

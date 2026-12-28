@@ -67,7 +67,7 @@ def gates_path(root: Path) -> Path:
     return Path(root).resolve() / ".agenttalk" / "gates.json"
 
 
-def load_gate_state(root: Path) -> dict:
+def load_gate_state(root: Path, *, whole_project=False) -> dict:
     path = gates_path(root)
     if not path.exists():
         return {"schema_version": SCHEMA_VERSION, "required_gates": [], "gates": {}}
@@ -76,7 +76,11 @@ def load_gate_state(root: Path) -> dict:
             path.read_text(encoding="utf-8"),
             object_pairs_hook=_reject_duplicate_members,
         )
-    except (json.JSONDecodeError, OSError, ValueError) as e:
+        if whole_project and isinstance(data, dict) and "required_gates" not in data:
+            return _state_load_error("missing required_gates")
+    except (json.JSONDecodeError, OSError, ValueError, RecursionError) as e:
+        if isinstance(e, RecursionError) and not whole_project:
+            raise
         return _state_load_error(f"could not read gate state: {e}")
     try:
         return _normalize_loaded_state(data)
@@ -194,6 +198,9 @@ def set_gate(
         }
         if evidence_details:
             entry.update(evidence_details)
+        # The gate keeps the last stated revision. Only this entry can prove what this write named.
+        if revision is not None or "write_revision" in entry:
+            entry["write_revision"] = revision
         entries.append(entry)
         gate["evidence"] = entries
     state["gates"][name] = gate
@@ -253,7 +260,7 @@ def waive_gate(
 
 
 def check_gates(root: Path, *, scope: str | None = None, now: datetime | None = None,
-                state: dict | None = None) -> dict:
+                state: dict | None = None, whole_project=False) -> dict:
     """``state`` (optional, PR #129 connector finding web.py:2901): pass an
     already-loaded ``load_gate_state(root)`` result to compute the verdict
     from that EXACT snapshot instead of re-reading the file. Without it,
@@ -268,6 +275,9 @@ def check_gates(root: Path, *, scope: str | None = None, now: datetime | None = 
     now = now or datetime.now(timezone.utc)
     checked: list[dict] = []
     blockers: list[dict] = []
+    mandatory = set(required) if whole_project else set()
+    if whole_project and (not gates and not required or len(mandatory) != len(state["required_gates"])):
+        state = _state_load_error("empty checks or invalid required list")
     if state.get("load_error"):
         item = {
             "name": "__gate_state__",
@@ -315,6 +325,8 @@ def check_gates(root: Path, *, scope: str | None = None, now: datetime | None = 
     for _name, gate in sorted(gates.items()):
         if scope and gate.get("scope") not in (scope, "global"):
             continue
+        if _name in mandatory:
+            gate = {**gate, "severity": "blocker"}
         item = _gate_verdict(gate, now=now)
         checked.append(item)
         if item["blocks"]:
