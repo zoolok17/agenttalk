@@ -1,7 +1,5 @@
 """The final damaged-history publication rules."""
 
-import re
-
 import pytest
 
 from test_1069_tagged_reask import _cli, _team
@@ -153,14 +151,15 @@ def test_replacement_refusal_prune_and_retry(tmp_path, capsys):
 
     code, out, err = _cli(capsys, store.root, *args)
     assert code != 0 and path.name in out + err
-    assert re.search(r'agenttalk prune --invalid(?:[.;\n]|$)', out + err)
+    assert err.index('agenttalk barrier bump') < err.index('run agenttalk prune --invalid')
     assert {p.name for p in store.messages_dir.glob('*.json')} == before
     assert store._read_message_publication_order()['append_sequence'] == order_before
+    assert _cli(capsys, store.root, 'barrier', 'bump', '--from', 'lead')[0] == 0
     assert _cli(capsys, store.root, 'prune', '--invalid')[0] == 0
     assert _cli(capsys, store.root, *args)[0] == 0
     sent = [m for m in store.valid_messages() if m.meta.get('request_id') == 'new-request']
     assert len(sent) == 1 and sent[0].meta['supersedes'] == 'old-task'
-    assert store._read_message_publication_order()['append_sequence'] == order_before + 1
+    assert store._read_message_publication_order()['append_sequence'] == order_before + 2  # marker and replacement
 
 
 def test_equal_timestamp_damage_is_not_newer_than_request(tmp_path):

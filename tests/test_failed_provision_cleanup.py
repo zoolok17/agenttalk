@@ -9,7 +9,7 @@ import pytest
 from agenttalk import cli
 
 # The one single-command template the cleanup advice prints (#800): captures skip exactly it, so any other
-# single-command call is still captured and counted.
+# command printed on its own is still captured.
 CONTAINS_TEMPLATES = ["git -C {repo} branch --contains {base}"]
 
 
@@ -294,17 +294,57 @@ def test_uncertain_entry_after_failed_removal_keeps_branch(tmp_path, monkeypatch
     )
     assert writes == [["worktree", "remove", "--", str(tmp_path / "checkout")]]
     assert note.startswith("worktree cleanup failed: removal refused; branch kept: the worktree was not removed;")
-    assert str(tmp_path / "checkout") in note and "lane/retained" in note
-    assert (
-        "save or move any work" in note
-        and "git -C <repo> -c status.showUntrackedFiles=all worktree remove -- <folder>" in note
+    assert "do not remove " + str(tmp_path / "checkout") + " by hand" in note  # it cannot be looked at (#790)
+    assert "folder that could not be looked into" in note and "worktree remove" not in note
+    assert "lane/retained" in note  # the person has to know which branch Git kept
+    assert "once the folder can be looked into, save or move any work in it" in note
+
+
+@pytest.mark.parametrize("case", ["guard", "link", "store", "unseen", "timeout-unseen", "path-words"])
+def test_every_kept_branch_note_without_steps_names_the_branch(tmp_path, monkeypatch, case):
+    target = tmp_path / "checkout"
+    target.mkdir()
+    reason = cli._GuardRefusal("left alone") if case == "guard" else "removal refused"
+    warning = {"link": "link", "store": "store", "unseen": "folder that could not be looked into",
+               "path-words": "link"}
+    kind = warning.get(case.removeprefix("timeout-"))
+    # a path may hold the warning's words; only the reason itself counts
+    at = "x/folder that could not be looked into" if case == "path-words" else "x"
+    monkeypatch.setattr(cli, "_git_write", lambda *args: (1, "", reason))
+    monkeypatch.setattr(cli, "_lane_entry_present", lambda path: True)
+    found = f"do not remove {at} by hand: it is, or holds, a {kind}: {at}" if kind else ""
+    monkeypatch.setattr(cli, "_lane_by_hand", lambda folder, advice: found)
+    monkeypatch.setattr(cli, "_git", _no_registration)
+    monkeypatch.setattr(cli, "_git", _after_owned_checkout(tmp_path, target, "retained", cli._git))
+    note = cli._cleanup_failed_provision(
+        SimpleNamespace(root=tmp_path), lane_id="retained", base_sha="a" * 40, created_path=target,
+        cleanup_branch=True, add_timed_out=case.startswith("timeout"),
     )
+    assert "branch kept:" in note and "lane/retained" in note and "worktree remove" not in note
+    assert ("save or move any work" in note) == case.endswith("unseen")
+
+
+def test_kept_branch_note_does_not_claim_a_branch_a_hook_deleted(tmp_path):
+    repo, base = _test_repo(tmp_path)
+    hook = repo / ".git" / "hooks" / "post-checkout"
+    hook.write_text("#!/bin/sh\ngit update-ref -d refs/heads/lane/retained\nmkdir .agenttalk\n", newline="\n")
+    hook.chmod(0o755)
+    target = repo / ".worktrees" / "retained"
+    _real_git(repo, "worktree", "add", "-b", "lane/retained", str(target), base)
+    assert _real_git(repo, "rev-parse", "--verify", "refs/heads/lane/retained", check=False).returncode != 0
+    note = cli._cleanup_failed_provision(
+        SimpleNamespace(root=repo), lane_id="retained", base_sha=base, created_path=target, cleanup_branch=True
+    )
+    assert "branch kept:" in note and "Git keeps the branch" not in note
+    assert "setup asked for the branch lane/retained, and this cleanup did not delete it" in note
+    assert target.is_dir()
 
 
 def test_kept_branch_recovery_commands_do_not_embed_shell_metacharacters(tmp_path, monkeypatch):
     target = tmp_path / "kept folder; ' & $(x)\nnext"
     monkeypatch.setattr(cli, "_git_write", lambda *args: (1, "", "refused"))
     monkeypatch.setattr(cli, "_lane_entry_present", lambda path: True)
+    monkeypatch.setattr(cli, "_lane_by_hand", lambda folder, advice: advice)  # no such folder exists to look into
     monkeypatch.setattr(cli, "_git", _no_registration)
     monkeypatch.setattr(cli, "_git", _after_owned_checkout(tmp_path, target, "recover-me", cli._git))
     note = cli._cleanup_failed_provision(
@@ -536,7 +576,11 @@ def test_checkout_lock_detection_and_deregistration_requirements(tmp_path, monke
     else:
         assert writes == [["worktree", "remove", "--", str(target)]]
         assert "branch kept:" in note
-    if case.startswith("locked"):
+    if case.startswith("locked") and entry == "unknown":  # a folder nobody can look at gets no command (#790)
+        assert "Git still has a locked record" in note
+        assert "do not remove" in note and "worktree remove" not in note and "worktree unlock" not in note
+        assert "lane/locked" in note and "save or move any work" in note
+    elif case.startswith("locked"):
         assert "Git still has a locked record" in note
         assert "git -C <repo> worktree unlock -- <folder>" in note
         assert note.index("worktree unlock") < note.index("worktree remove -- <folder>")
@@ -1092,7 +1136,7 @@ def test_recovery_deletes_unmerged_base_only_after_the_printed_tip_check(tmp_pat
     real = cli.pc.cmds
 
     def capture(steps, **values):
-        if len(steps) > 1:
+        if list(steps) != CONTAINS_TEMPLATES:
             captured.extend(steps)
         return real(steps, **values)
 

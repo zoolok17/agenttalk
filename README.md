@@ -1291,7 +1291,7 @@ command for the full set.
 | `recv` / `drain` | Read without blocking; `drain` consumes everything currently queued. |
 | `threads` | List open request/reply obligations. |
 | `sync` | Roster + open threads + next-action digest for one agent. |
-| `ack` | Two forms, and only one moves a cursor. Without `--to-request`, it moves the seat's cursor to the newest message (or to `--id`, which must be an unread message to this seat) without replying. An `--id` at or behind the cursor changes nothing; any other id is refused with exit 2, and so is `--id` together with `--to-request`. With `--for <seat> --to-request <request-id>`, it closes that one request's thread for that seat (a work order, a review, a proposal or a question), records the closure permanently, and does not move the cursor. |
+| `ack` | Two forms, and only one moves a cursor. Without `--to-request`, it moves the seat's cursor to the newest message (or to `--id`, which must be an unread message to this seat) without replying. An `--id` at or behind the cursor changes nothing; any other id is refused with exit 2, and so is `--id` together with `--to-request`. With `--for <seat> --to-request <request-id>`, it closes that one request's thread for that seat (a work order, a review, a proposal or a question), and does not move the cursor. The close covers the messages there so far: a later question under the same request number can reopen it. |
 | `whoami` | Resolve identity from env/config. |
 | `tail` | Follow recent messages. |
 | `compact` | Archive a safe prefix of old messages into cold storage. |
@@ -1391,7 +1391,7 @@ When recovering a dead letter, inspect the earlier copy before using `--again --
 | `scratch store` | Make a throwaway store in your scratch folder for trying commands, and print the line that points a shell at it. The line clears the agenttalk settings the shell inherited, and from then on agenttalk's own commands in that shell refuse every other store, even by name. It is a guard inside agenttalk, not a sandbox: other programs and plain file commands are not stopped. |
 | `janitor` | Report (default) or `--apply` cleanup: WIP-commits dirty **registered worktrees** on their own branch (never the default branch, never a detached HEAD), removes allow-listed scratch paths, and prunes stale worktree registrations; `--keep-days`. Before each delete it checks, without following links, that the scanned root and every folder below it down to the candidate's parent are still plain folders (a link there keeps the candidate), and that the candidate's link-or-not status is what the scan recorded: one that became a link is kept and reported, and one that was already a link is removed as the link itself, with what it points to left alone. A folder link found inside a removed folder is removed as a link, not entered (a swap made by another process during the delete itself is out of scope). A path the ordinary delete cannot remove is listed under `FAILED` with the reason, never forced; the remaining files are left as they are after the failed attempt (files removed before the failure stay removed, and read-only flags may have been cleared), with no ownership or permission takeover ([#342](https://github.com/zoolok17/agenttalk/issues/342)). |
 | `doctor` | Health check; `--json` for automation. |
-| `reset` | Clear active bus state; `--archive` preserves it instead of deleting. |
+| `reset` | Start a fresh session. Every reset moves `messages/`, `state/` and `checkpoints/` to `.agenttalk/archived/<session-id>/` and deletes nothing; `--archive` also moves the exported transcripts in `sessions/`. |
 | `capacity {show,refresh}` | Publish or read usage readings: each account's 5-hour and weekly windows and each seat's conversation fill. Old readings show as stale. See [Reading the capacity files](#reading-the-capacity-files). |
 | `codex-config` | `--enable`/`--disable`/`--status` for Codex sandbox approval settings. |
 | `install-skills` | Install bus skills (and the dev-discipline devkit) for Claude and/or Codex. |
@@ -1550,7 +1550,7 @@ stays alive and says so. This is on by default.
 
 | You want to | Run |
 | --- | --- |
-| Start the seat again now (one try) | `agenttalk request-restart --for <agent> --from <liaison, or the only lead>`. It needs a running supervisor; without one, stop the wrapper and start it again. A protected seat (the operator-facing liaison or a lead) also needs `--force-protected` and, because a parked seat is alive, `--acknowledge-live-protected-kill`, which only the liaison can give. `--clear-restart-budget` alone does not relaunch. |
+| Start the seat again now (one try) | `agenttalk request-restart --for <agent> --from <liaison, or the only lead>`. It needs a running supervisor that restarts this seat (`auto_restart`); without that, stop the wrapper and start it again. A protected seat (the operator-facing liaison or a lead) also needs `--force-protected` and, because a parked seat is alive, `--acknowledge-live-protected-kill`, which only the liaison can give. `--clear-restart-budget` alone does not relaunch. |
 | Skip the parked message | `agenttalk ack --for <agent> --id <message id>`. It moves the seat past the message **without processing it and without a dead-letter record**, so it cannot be requeued from the dead-letter sink. It is refused for a managed lead-loop agent. |
 | Get the old behaviour back | Set `AGENTTALK_STOP_RETRIES_AT_LIMIT` to `0`, `false`, `off` or `no` (any capitals, spaces around it are ignored) in the wrapper's environment. It is read once when the wrapper starts. Any other value, or leaving it unset, keeps the park on. The one switch covers all three kinds of park: a usage limit, and the overloaded and throttled cool-downs described below. A message that already carries a park when you switch it off is driven as before, but the attempts and the time it spent parked stay out of its disposal counts. A try that was set aside (see `quota_wake_epoch` below) is forgotten as soon as the switched-off wrapper reaches that message, also when its park had already ended: switching the park on again does not bring it back. |
 
@@ -2081,7 +2081,9 @@ unfinished request or an agent that has never read anything, with how
 many messages each holds and what you can do, if anything. Two limits at the same
 message are marked, because their counts are the same messages. Only the first
 protected request gets a line. Each count stops before the next different limit or
-where the messages kept by age or count begin.
+where the messages kept by age or count begin. If two requests share a number,
+the message ID tells you which one is the older, withdrawn request; the newer one
+may still be open.
 
 **What happens if two machines' clocks disagree?**
 Message ids are timestamp-prefixed and delivery order is a lexical
@@ -2097,7 +2099,7 @@ automation to depend on):
 | --- | --- |
 | `0` | Success. For `wait`: a message was received. |
 | `1` | `wait` timeout — treat as "keep waiting," not an error. A few other commands also return `1` for a not-found/blocked case (e.g. `attention show` on an unknown item, `checkpoint show` with no checkpoint, `wrap` on a config-blocked launch) or an uncaught error — check the command's own output to tell those apart from a `wait` timeout. |
-| `2` | Usage error: bad/missing identity, unsafe name, corrupt config, missing `.agenttalk/`, a `serve`/`dashboard` bind failure, or `ack` with an empty or malformed id, an unknown id ahead of the read position, or `--id` and `--to-request` together (an unknown id at or behind the read position changes nothing and succeeds). |
+| `2` | Usage error: bad/missing identity, unsafe name, corrupt config, missing `.agenttalk/`, a `serve`/`dashboard` bind failure, or `ack` with an empty or malformed id, an unknown id ahead of the read position, or `--id` and `--to-request` together (an unknown id at or behind the read position changes nothing and succeeds); also `reset` stopping on open work (see [when reset stops](https://github.com/zoolok17/agenttalk/blob/master/docs/USER-MANUAL.md#when-reset-stops)). |
 | `3` | The request was superseded/rescinded (also `broadcast --resume` of a cancelled batch), a `check` is stopped by unreadable or malformed message history or an earlier epoch, or `close`/`gate`/`lane` check is `HOLD`. A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A non-barrier file rejected only for its team, signature or unknown kind does not stop `check` (#1156); run `agenttalk doctor`. An invalid barrier stops `check --epoch`. |
 | `4` | Unknown request id (`check`). |
 | `5` | Partial broadcast fan-out — see the delivered/missed manifest, or `--resume`. A rescind that lands during a fresh broadcast also stops it here; `--resume` then exits `3`. |

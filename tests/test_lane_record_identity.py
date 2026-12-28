@@ -280,8 +280,8 @@ def test_834_restamp_and_workspace_refuse_a_damaged_record(estate, capsys, comma
 # 8 ------------------------------------------------------------------------------------------------------- status
 @pytest.mark.parametrize("kind", DAMAGE)
 def test_834_status_shows_a_damaged_record_under_its_key_marked_damaged(estate, capsys, kind):
-    """On master the inside-id record was listed as "l2", so two lines carried that name. JSON is unchanged: the stored
-    records, as they are."""
+    """On master the inside-id record was listed as "l2", so two lines carried that name. JSON shows the stored records
+    as they are; only the damaged one also names its key and the reason (#793: record_key, identity_problem)."""
     root, store, l1, l2 = estate
     _damage(store, kind)
     before = _snapshot(root, store, l1, l2)
@@ -298,6 +298,9 @@ def test_834_status_shows_a_damaged_record_under_its_key_marked_damaged(estate, 
     assert _run_raw(["lane", "status", "--json"], root) == 0
     shown = json.loads(capsys.readouterr().out)
     stored = _rows(store)["lanes"]
+    marked = [row for row in shown if "identity_problem" in row]  # only the damaged row may carry it
+    assert len(marked) == 1 and _reason(kind) in marked[0].pop("identity_problem"), shown
+    assert marked[0].pop("record_key") == "l1" and not any("record_key" in row for row in shown), shown
     assert sorted(json.dumps(row, sort_keys=True) for row in shown) == sorted(
         json.dumps(stored[key], sort_keys=True) for key in ("l1", "l2")
     )

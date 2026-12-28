@@ -116,13 +116,17 @@ skips opening a browser.
   heartbeat means the supervisor will relaunch that worker on backoff.
 - **Deeper health:** `agenttalk doctor` (or `--json`) — PowerShell host,
   generated artifacts, singleton marker, dead-letters, invalid messages.
-- **Restart a worker** (after a code change, or a stuck turn) — with context,
-  not a kill:
+- **Restart a worker** (after a code change, or a stuck turn). It resumes its
+  conversation, but the running copy is stopped, so ask only if you want that:
   ```
-  agenttalk request-restart --for <agent> --reason "picked up v0.78.0"
+  agenttalk request-restart --for <agent> --from <liaison-or-sole-lead> --reason "picked up v0.78.0"
   ```
-  The supervisor restarts it cleanly on the next cycle. Prefer this over
-  killing the process.
+  The supervisor normally acts on its next cycle; a recent restart or another
+  wait can delay that. For a lead or the liaison add `--force-protected`;
+  without it nothing is queued. An accepted request waits while that agent still
+  checks in, and can stop a running copy later. Only the liaison can skip the
+  wait: see
+  [user manual, supervisor](USER-MANUAL.md#8-supervisor-and-unattended-operation).
 - **Stop the team:** stop the supervisor process (PowerShell `Stop-Process`,
   never `taskkill`); workers stop when their owner is gone. See
   `docs/supervisor-tutorial.md` §10 for safe teardown and known limits.
@@ -131,14 +135,24 @@ skips opening a browser.
 - **A seat looks idle but you expected a report** (a fresh commit or file
   change, no message on the bus): this is not necessarily "the seat went
   quiet" — check `agenttalk status` for a `reply-refused: N` line, or
-  `agenttalk doctor` for a `reply_refused` WARN, first. The child DID write
-  an answer; the wrapper's own publish step refused it (a lock timeout, a
-  transient I/O error). `agenttalk reply-refusal show --agent <seat> --id
-  <original-message-id>` prints the reason, the preserved draft's path, and
-  a ready-to-run re-publish recipe (`agenttalk reply --from <seat> --to-id
-  <id> --file <path>`) — nothing is lost, it just never sent itself.
-  `reply-refusal resolve --agent <seat> --id <id> --reason ...` (liaison/
-  sole-lead only) clears the WARN once handled.
+  `agenttalk doctor` for a `reply_refused` WARN, first. The agent wrote an
+  answer, but agenttalk cannot confirm that it was delivered. It may already
+  have arrived, and a busy file can hide it, so ask who asked before you send it
+  again:
+  1. `agenttalk reply-refusal show --agent <seat> --id <original-message-id>`
+     prints the reason, where the text is kept, and the command to send it.
+  2. Check whether the request still needs an answer:
+     `agenttalk threads --for <seat> --all`. If unsure, ask who asked.
+  3. Send only if an answer is still owed, as that seat. For a finished task:
+     `agenttalk reply --from <seat> --to-id <original-message-id> --kind task-response --meta status=done --file <path>`.
+     For unfinished work, change the status. Without these two options the
+     task stays open.
+  4. `agenttalk reply-refusal resolve --from <liaison-or-sole-lead> --agent <seat> --id <id> --reason ...`
+     (liaison or sole lead only) clears the warning.
+- **A notice says an answer is missing:** the request still looked open after a
+  second check five seconds later, or a check could not tell. Read your messages
+  and check the request before you ask again: a plain reply may already be there.
+  Hearing nothing proves nothing.
 - **A worker is mid-turn on something long** (a test bar, a CI poll, a
   multi-step build): `agenttalk status` shows a `progress="<text>" (<age>)`
   suffix on that worker's line while it is in a working health state — the

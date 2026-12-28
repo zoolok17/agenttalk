@@ -718,6 +718,8 @@ $TaskHelper = "$Project\.agenttalk\supervisor-task.ps1"
    & $ToolPy -I -m agenttalk --root $Project request-restart --for '<protected-agent>' --from '<liaison-or-sole-lead>' --force-protected --reason 'operator repaired launch settings'
    ```
 
+   A request that a recent heartbeat blocks stays queued, and can take effect
+   once the heartbeat grows old. Ask only if you want the restart.
    If that agent still has a fresh heartbeat, restarting it ends a live seat, and
    the supervisor also requires `--acknowledge-live-protected-kill` on the same
    command. Only the liaison can give that acknowledgement; with no liaison
@@ -727,6 +729,8 @@ $TaskHelper = "$Project\.agenttalk\supervisor-task.ps1"
    longer for some wrapped agents) before you resume the supervisor. Stopping the
    process does not make the heartbeat stale at once, and the supervisor refuses
    while it is fresh.
+   If a refused restart prints a command without your reason, add your own
+   `--reason`.
    The command refuses either flag together with `--clear-restart-budget`. The
    request is handled by the supervisor when actions resume. Automatic
    relaunches have a restart budget (default four in one hour). A manual restart
@@ -809,7 +813,9 @@ for that guarantee; agenttalk does not supply them merely by generating the help
     a program the agent started has been alive for 10. Those are the defaults:
     `turn_watchdog` in `supervisor.json` changes them, and can switch the watchdog
     on for Claude agents, where it is off by default. The watchdog needs a list of
-    running processes. On Linux it uses `ps`. On Windows it uses the PowerShell
+    running processes. It leaves a program, and all it started, alone when that
+    program is older than its supposed parent or a start time is unknown.
+    Programs started in the same second can still look related. On Linux it uses `ps`. On Windows it uses the PowerShell
     selected for this project when its supervisor was set up. When it cannot get
     that list, it does nothing.
   - **On macOS the watchdog never ends a turn today.** Apple's `ps` lacks a field
@@ -1161,6 +1167,9 @@ evidence before any rollback; never restore an older ledger merely to regain roo
    sockets bindable. Be aware that `gateway start` removes `gateway.kill` before it
    starts the service, so the stop file protects a stopped gateway only until the next
    `start`.
+   If it says another gateway operation is taking or releasing the lock, wait and
+   try again. Remove only the lock file that a message tells you to remove, after
+   you have made sure that no such operation is running.
    It never kills a process just because it owns a port. A forced stop can leave
    an uncertain charge to reconcile.
 3. If the old runtime is unavailable, create

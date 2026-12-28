@@ -914,6 +914,62 @@ def test_a_wrapped_members_late_draft_is_still_refused_and_kept(team, run):
     assert not [m for m in team.messages_for("lead") if m.kind == "task-response"]
 
 
+@pytest.mark.parametrize("one_shot", [False, True])
+@pytest.mark.parametrize("when", ["before-the-first-try", "while-a-file-is-busy", "answered-another-way"])
+def test_a_late_draft_of_a_withdrawn_task_is_reported_once(team, run, monkeypatch, when, one_shot):
+    from agenttalk import reply_refusals
+
+    team.set_role("lead", "lead")
+    _ok(run(*_task()))
+    kept, elapsed = [], []
+
+    def busy(**kwargs):
+        raise PermissionError("example.json is busy")
+
+    def drive(record):
+        draft = Path(record["reply_draft"]["path"])
+        draft.write_bytes(b"late report\n")
+        kept.append(draft)
+        if when == "before-the-first-try":
+            _ok(run(*RESCIND))
+        else:
+            monkeypatch.setattr(team, "send_operation", busy)
+        return True
+
+    def wait(_):
+        if not elapsed and when != "before-the-first-try":
+            if when == "answered-another-way":
+                _ok(run(*_done()))
+            _ok(run(*RESCIND))
+        elapsed.append(1)
+
+    loop.run_loop(team, "alpha", drive, only_request_id=RID if one_shot else None, max_polls=5, max_turns=1,
+                  clock=lambda: len(elapsed), sleep=wait)
+    refused = reply_refusals.list_reply_refusals(team, "alpha")
+    got = [m.kind for m in team.messages_for("lead")]
+    if when == "answered-another-way":
+        assert refused == [] and got == ["task-response"]
+    else:
+        assert got == ["question"] and "rescinded" in refused[0]["reason"] and len(refused) == 1
+        assert [p.name for p in kept[0].parent.glob("*.md")] == [kept[0].with_suffix(".refused.md").name]
+        assert kept[0].with_suffix(".refused.md").read_bytes() == b"late report\n"
+
+
+@pytest.mark.parametrize("one_shot", [False, True])
+def test_a_late_answer_to_a_withdrawn_question_is_still_sent(team, run, one_shot):
+    asked = _send(team, "question")
+
+    def drive(record):
+        Path(record["reply_draft"]["path"]).write_bytes(b"late answer")
+        _ok(run(*RESCIND))
+        return True
+
+    loop.run_loop(team, "alpha", drive, only_request_id=RID if one_shot else None, max_polls=5, max_turns=1,
+                  clock=lambda: 0.0, sleep=lambda _: None)
+    assert [(m.body, m.meta.get("in_reply_to")) for m in team.messages_for("lead")
+            if m.kind == "message"] == [("late answer", asked.id)]
+
+
 def test_rescind_after_first_number_is_not_absorbed_by_retry(team, monkeypatch):
     _send(team)
     real_new_id = store_mod._new_id

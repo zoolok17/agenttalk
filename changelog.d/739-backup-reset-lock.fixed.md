@@ -1,0 +1,1 @@
+- **The manuals now explain when backup and reset wait for each other (#739).** They share a lock, and either operation fails if it cannot take the lock within 10 seconds; a reset that times out leaves the store unchanged.

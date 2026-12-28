@@ -2215,12 +2215,14 @@ def _status_rows(store, capsys):
 
 
 @pytest.mark.parametrize("embedded", [OTHER, _MISSING, ""], ids=["other-lane", "missing", "empty"])
-def test_status_hint_names_the_registry_key_and_never_fills_in_the_embedded_id(keyed, capsys, embedded):
+def test_status_offers_no_step_for_a_damaged_row_under_the_wrong_name(keyed, capsys, embedded):
     store = keyed(embedded=embedded, worktree_path="\t")
     before = lanes.lanes_path(store).read_bytes()
     rows = _status_rows(store, capsys)
     shown = next(r for r in rows if r.get("assignee") == "bad-seat")
-    assert _hint(BAD) in shown["checkout_path_error"] and f"--id {OTHER}" not in shown["checkout_path_error"]
+    error = shown["checkout_path_error"]  # #793: `lane abandon` refuses this row, so it is not offered
+    assert "worktree_path" in error and "no step until" in error and ACK_HINT not in error
+    assert f"lanes.json lane {BAD!r}" in error and f"--id {OTHER}" not in error
     assert ("lane_id" in shown) == (embedded is not _MISSING)
     assert lanes.lanes_path(store).read_bytes() == before
 
@@ -5366,8 +5368,8 @@ def test_the_rollback_of_a_failed_assign_never_deletes_a_store_a_hook_made_in_th
 
 
 def test_only_the_checkouts_own_git_entry_is_skipped_by_the_scan(tmp_path):
-    """The root's `.git` (a file in a linked checkout) is Git's own metadata and is skipped; a `.git` folder anywhere
-    else is walked like any folder, and a store in it is found."""
+    """The root's `.git` FILE (a linked checkout) is Git's own metadata and is skipped; a `.git` folder anywhere else
+    is walked like any folder, and a store in it is found. A folder at the root's `.git` is not looked into (#790)."""
     checkout = tmp_path / "checkout"
     checkout.mkdir()
     (checkout / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
@@ -5376,7 +5378,10 @@ def test_only_the_checkouts_own_git_entry_is_skipped_by_the_scan(tmp_path):
     assert cli._lane_checkout_hazard(str(checkout)) == ("store", str(checkout / "sub" / ".git" / ".agenttalk"))
     other = tmp_path / "other"
     (other / ".git" / ".agenttalk").mkdir(parents=True)  # the root's own `.git` is never entered
-    assert cli._lane_checkout_hazard(str(other)) is None
+    with pytest.raises(OSError, match="not an ordinary file"):
+        cli._lane_checkout_hazard(str(other))
+    (other / ".git" / ".agenttalk").rmdir()
+    (other / ".git").rmdir()
     (other / "deeper" / ".worktrees" / "inner" / ".git" / ".agenttalk").mkdir(parents=True)
     assert cli._lane_checkout_hazard(str(other)) is not None
 
@@ -6340,3 +6345,117 @@ def test_the_posix_helper_closes_a_descriptor_when_the_second_open_is_refused(tm
 
     assert lanes._remove_held_posix(str(tmp_path / "lane-deliveries"), ".prepared", "x.prepared.json") == "refused"
     assert opened and sorted(closed) == sorted(opened)
+
+
+# ---- #793: a step is named only when it runs on the row as it is -----------------------------------------------------
+
+
+def _status_line(store, capsys, lane_id):
+    capsys.readouterr()
+    assert cli.main(["--root", str(store.root), "lane", "status"]) == 0
+    (line,) = [item for item in capsys.readouterr().out.splitlines() if item.startswith(f"  {lane_id}: ")]
+    return line
+
+
+@pytest.mark.parametrize("stored", ["yes", "false", 1])
+def test_a_cleanup_marker_that_deliver_reads_as_yes_is_not_called_unrepairable(tmp_path, monkeypatch, capsys, stored):
+    monkeypatch.chdir(tmp_path)
+    store, lane_id, worktree, _head, _artifact = _committed_unpublished_delivery(tmp_path, monkeypatch)
+    deliver = ["--root", str(store.root), "lane", "deliver", "--id", lane_id, "--from", "dev"]
+    real_cleanup = cli._lane_deliver_cleanup
+    monkeypatch.setattr(cli, "_lane_deliver_cleanup", lambda *a: (a[4], True, a[5]))  # publish, leave the checkout
+    assert cli.main(deliver) == 0
+    monkeypatch.setattr(cli, "_lane_deliver_cleanup", real_cleanup)
+    _update_row(store, lane_id, cleanup_pending=stored)
+
+    line = _status_line(store, capsys, lane_id)
+    assert "cleanup_marker_corrupt" in line and "no command repairs this" not in line
+    assert "run `lane deliver` to remove the checkout" in line
+    assert "first set cleanup_pending to `false`" in line and f"lanes.json lane {lane_id!r}" in line
+    assert worktree.exists()
+    assert cli.main(deliver) == 0  # the named step does what it says
+    assert not worktree.exists()
+    assert lanes.load_lanes(store)["lanes"][lane_id]["cleanup_pending"] is False
+
+
+@pytest.mark.parametrize("stored", ["broken", None, "missing"])
+def test_a_delivered_lane_without_a_publication_record_is_sent_to_recover_only(tmp_path, monkeypatch, capsys, stored):
+    monkeypatch.chdir(tmp_path)
+    store, lane_id, _worktree, _head, _artifact = _committed_unpublished_delivery(tmp_path, monkeypatch)
+    data = lanes.load_lanes(store)
+    if stored == "missing":
+        del data["lanes"][lane_id]["publish_pending"]
+    else:
+        data["lanes"][lane_id]["publish_pending"] = stored
+    lanes.save_lanes(store, data)
+
+    line = _status_line(store, capsys, lane_id)
+    assert "(run `lane recover`)" in line and "lane deliver" not in line
+    assert cli.main(["--root", str(store.root), "lane", "deliver", "--id", lane_id, "--from", "dev"]) == 2
+    assert "no recoverable publication marker" in capsys.readouterr().err
+    assert cli.main(["--root", str(store.root), "lane", "recover", "--id", lane_id, "--reason", "probe"]) == 0
+
+
+@pytest.mark.parametrize("field", ["worktree_path", "worktree_toplevel_canonical"])
+def test_deliver_names_a_saved_path_that_cannot_be_written_instead_of_a_codec_error(
+    tmp_path, monkeypatch, capsys, field
+):
+    store, lane_id, worktree, _head, _artifact = _committed_unpublished_delivery(tmp_path, monkeypatch)
+    _update_row(store, lane_id, **{field: "placeholder"})
+    path = lanes.lanes_path(store)
+    escaped = json.dumps(str(tmp_path / "gone") + "\ud800").encode("ascii")
+    path.write_bytes(path.read_bytes().replace(b'"placeholder"', escaped))
+    before = path.read_bytes()
+    capsys.readouterr()
+
+    assert cli.main(["--root", str(store.root), "lane", "deliver", "--id", lane_id, "--from", "dev"]) == 2
+    err = capsys.readouterr().err
+    assert f"checkout path {field}" in err and "unpaired surrogate" in err
+    assert "Edit this lane's record in lanes.json" in err and "codec" not in err
+    assert path.read_bytes() == before and worktree.exists()
+
+
+@pytest.mark.parametrize("shape", [
+    {"publish_pending": False, "cleanup_pending": "yes"}, {"publish_pending": False, "cleanup_pending": True},
+    {"publish_pending": False, "cleanup_pending": None}, {"publish_pending": "broken"}, {},
+    {"publish_pending": False, "worktree_path": ""},
+    {"status": "abandoned", "publish_pending": False, "worktree_state": "cleanup_pending"},
+], ids=["yes", "retry", "by-hand", "recover", "deliver-or-recover", "damaged-path-too", "abandoned"])
+def test_a_row_stored_under_the_wrong_name_gets_the_warning_and_no_step(tmp_path, monkeypatch, capsys, shape):
+    store, lane_id, _worktree, _head, _artifact = _committed_unpublished_delivery(tmp_path, monkeypatch)
+    data = lanes.load_lanes(store)
+    data["lanes"][lane_id].update(shape, lane_id="beta")
+    lanes.save_lanes(store, data)
+    before = lanes.lanes_path(store).read_bytes()
+    capsys.readouterr()
+
+    assert cli.main(["--root", str(store.root), "lane", "status"]) == 0
+    text = capsys.readouterr().out
+    assert "holds the lane id beta" in text and lane_id in text
+    assert not any(step in text for step in ("lane deliver", "lane recover", "lane abandon", "set cleanup_pending"))
+    assert cli.main(["--root", str(store.root), "lane", "status", "--json"]) == 0
+    assert "--acknowledge-missing-worktree" not in capsys.readouterr().out
+    for command in (["deliver", "--from", "dev"], ["recover", "--reason", "probe"], ["abandon"]):
+        assert cli.main(["--root", str(store.root), "lane", command[0], "--id", lane_id, *command[1:]]) == 2
+        assert "the two must match" in capsys.readouterr().err
+    assert lanes.lanes_path(store).read_bytes() == before
+
+
+def test_lane_status_json_names_the_key_of_a_record_stored_under_the_wrong_name(tmp_path, monkeypatch, capsys):
+    store, lane_id, _worktree, _head, _artifact = _committed_unpublished_delivery(tmp_path, monkeypatch)
+    data = lanes.load_lanes(store)
+    data["lanes"][lane_id].update(record_key="planted", identity_problem="planted")  # a hand edit is not a finding
+    lanes.save_lanes(store, data)
+    capsys.readouterr()
+    assert cli.main(["--root", str(store.root), "lane", "status", "--json"]) == 0
+    healthy = json.loads(capsys.readouterr().out)
+    assert healthy and all("record_key" not in row and "identity_problem" not in row for row in healthy)
+
+    data["lanes"][lane_id].update(lane_id="beta")
+    lanes.save_lanes(store, data)
+    assert cli.main(["--root", str(store.root), "lane", "status", "--json"]) == 0
+    rows = [row for row in json.loads(capsys.readouterr().out) if row.get("lane_id") == "beta"]
+    reason = lanes.row_identity_reason(lane_id, data["lanes"][lane_id])
+    assert (
+        rows and reason and all(row["record_key"] == lane_id and row["identity_problem"] == reason for row in rows)
+    ), rows

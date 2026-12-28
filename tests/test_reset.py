@@ -32,8 +32,8 @@ def test_reset_clears_messages_cursors_heartbeats(store_root: Path) -> None:
     assert s.read_heartbeat("alpha") is not None
 
     cfg, archive_path = s.reset()
-    assert archive_path is None
-    # State is gone
+    assert (archive_path / "messages" / f"{msg.id}.json").exists()  # #1215: kept, not deleted
+    # State is gone from the new session
     assert s.all_messages() == []
     assert s.cursor("beta") == ""
     assert s.read_heartbeat("alpha") is None
@@ -89,12 +89,8 @@ def test_reset_clears_or_archives_checkpoints(
     _, archive_path = store.reset(archive=archive)
 
     assert not (store.dir / "checkpoints").exists()
-    if archive:
-        assert archive_path is not None
-        archived = archive_path / "checkpoints" / "alpha.json"
-        assert json.loads(archived.read_text(encoding="utf-8")) == payload
-    else:
-        assert archive_path is None
+    archived = archive_path / "checkpoints" / "alpha.json"  # #1215: a plain reset keeps it too
+    assert json.loads(archived.read_text(encoding="utf-8")) == payload
 
 
 def test_reset_bumps_session_id(store_root: Path) -> None:
@@ -174,16 +170,16 @@ def test_reset_twice_with_archive_does_not_clobber_first_archive(
 
 # ----------------------------------------------------------- CLI
 
-def test_cmd_reset_default_deletes_and_reports(
+def test_cmd_reset_default_keeps_and_reports(
     store_root: Path,
     capsys: pytest.CaptureFixture,
 ) -> None:
     s = Store(store_root)
-    s.send(sender="alpha", recipient="beta", body="goodbye")
+    s.advance_cursor("beta", s.send(sender="alpha", recipient="beta", body="goodbye").id)  # nothing open (#1215)
     rc = _run(["reset"], store_root)
     assert rc == 0
     out = capsys.readouterr().out
-    assert "previous session deleted" in out
+    assert "archived previous session to:" in out and "until you remove that folder" in out  # #1215
     assert "new session_id:" in out
     assert s.all_messages() == []
 
@@ -193,7 +189,7 @@ def test_cmd_reset_archive_flag_preserves_state(
     capsys: pytest.CaptureFixture,
 ) -> None:
     s = Store(store_root)
-    s.send(sender="alpha", recipient="beta", body="preserve me")
+    s.advance_cursor("beta", s.send(sender="alpha", recipient="beta", body="preserve me").id)  # nothing open (#1215)
     rc = _run(["reset", "--archive"], store_root)
     assert rc == 0
     out = capsys.readouterr().out
@@ -290,6 +286,20 @@ def test_init_force_does_NOT_clear_messages(store_root: Path) -> None:
     assert len(s.all_messages()) == 1
     # But config changed
     assert s.load_config()["agents"] == ["gamma", "delta"]
+
+
+def test_reset_help_tells_the_user_to_stop_the_agents_and_how_long_a_send_waits(
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """While reset holds publication, a send waiting there fails after 10 seconds: the help says so.
+    Argparse wraps lines to the terminal width, so collapse whitespace before checking."""
+    with pytest.raises(SystemExit):
+        cli.main(["reset", "--help"])
+    normalized = " ".join(capsys.readouterr().out.split())
+    assert (
+        "Stop the agents first: while reset holds publication, a send waiting there fails after 10 seconds."
+        in normalized
+    )
 
 
 def test_init_force_help_text_points_at_reset(

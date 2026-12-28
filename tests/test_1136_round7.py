@@ -65,11 +65,17 @@ def test_advice_limits_names_and_says_answer_was_sent(tmp_path, capsys):
     warning = capsys.readouterr().err
     assert 'answer was sent' in warning.lower() and 'and 2 older' in warning
     assert 'send it again' not in warning.lower()
+    assert 'leave new requests to the lead' in warning and 'ask again' not in warning
+    assert warning.index('agenttalk barrier bump') < warning.index('run agenttalk prune --invalid')
     assert all(name in warning for name in damaged[-5:])
     assert all(name not in warning for name in damaged[:2])
     with pytest.raises(ValueError) as refusal:
         _send(store, 'question')
-    assert 'then send it again' in str(refusal.value).lower()
+    # After a reset, repeating the old request could revive work that was called off.
+    assert 'use a new request id' in str(refusal.value)
+    # #1287: the only invitation to send again is the one that depends on the repair.
+    assert str(refusal.value).lower().count('send it again') == 1
+    assert 'If the repair was enough, send it again.' in str(refusal.value)
     assert 'and 2 older' in str(refusal.value)
 
 
@@ -87,7 +93,8 @@ def test_mixed_history_distinguishes_valid_rescind_from_damage(tmp_path):
         _send(store)
     text = str(refusal.value)
     assert f'{valid.name} (valid rescind)' in text
-    assert f'{damaged.id}.json' in text and 'Only when none is, set them aside with agenttalk prune --invalid.' in text
+    assert f'{damaged.id}.json' in text
+    assert text.index('agenttalk barrier bump') < text.index('run agenttalk prune --invalid')
     assert 'new request id' in text
 
 

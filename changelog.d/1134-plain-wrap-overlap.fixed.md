@@ -1,0 +1,1 @@
+- **Plain wraps protect overlapping drafts from being offered without verification (#1134).** A plain wrap (`agenttalk wrap` without `--loop`) now refuses to start if it cannot write its small record in `.agenttalk/state/draft-proofs/`. The message names the folder; check access to it and disk space, then retry. Unverified drafts from an overlapping looping turn go to the lead.

@@ -12,7 +12,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import socket
 import struct
 import subprocess
@@ -25,6 +24,7 @@ from xml.etree import ElementTree
 import experiment_record
 import gateway_port_guard as guard
 import pytest
+from process_test_helpers import ask_wait_report_for_pid_file, read_pid_file
 
 pytest_plugins = ["pytester"]
 
@@ -299,7 +299,7 @@ def test_plain():
 @pytest.fixture
 def project(pytester, monkeypatch, tmp_path):
     monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
-    monkeypatch.setenv("PYTHONPATH", str(TESTS_DIR))
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(TESTS_DIR), os.environ.get("PYTHONPATH")])))
     monkeypatch.setenv(guard.OPT_IN_VAR, "1")
     monkeypatch.setenv("P1_PROBE_LOG", str(tmp_path / "probes.log"))
     monkeypatch.setenv("P1_DECISION_LOG", str(tmp_path / "decisions.log"))
@@ -1870,7 +1870,7 @@ import socket
 KEPT = []
 
 
-def test_guarded_a():
+def test_guarded_a(request):
     port = int(os.environ["P1_LISTEN_PORT"])
     if os.environ.get("P1_GO"):
         open(os.environ["P1_GO"], "w").close()                 # the outside program takes 127.0.0.1:port now
@@ -1893,16 +1893,39 @@ def test_guarded_a():
     sock.bind(address)
     sock.listen(1)
     KEPT.append(sock)                                          # left listening on purpose
+    if os.environ.get("P1_PORT_FILE"):
+        import gateway_port_guard as guard
+
+        # #789: the port was asked of the system at this bind (port 0), so no other process can have taken it between a
+        # check and the bind, and no other address had to be checked. The guard's teardown check is told the port this
+        # test really got, and the outer test reads it from the file.
+        port = sock.getsockname()[1]
+        request.config.pluginmanager.get_plugin(guard.PLUGIN_NAME).addresses = [("127.0.0.1", port)]
+        with open(os.environ["P1_PORT_FILE"], "w", encoding="utf-8") as handle:
+            handle.write(str(port))
 """
 )
 
 
-def _run_with_own_socket(project, monkeypatch, kind, *, outside, outside_host="127.0.0.1", workers=0, recorded=False):
+def _run_with_own_socket(
+    project, monkeypatch, kind, *, outside, outside_host="127.0.0.1", workers=0, recorded=False, ephemeral=False
+):
     """A child pytest run of one guarded test that holds `kind` of listener (or none), with the REAL bind probe and the
-    REAL owner lookup: nothing is faked, so what the run returns is what the guard does."""
-    port = _free_port()
-    monkeypatch.setenv("P1_LISTEN_PORT", str(port))
-    monkeypatch.setenv("P1_ADDRESSES", json.dumps([["127.0.0.1", port]]))
+    REAL owner lookup: nothing is faked, so what the run returns is what the guard does.
+
+    `ephemeral` (#789, for a run without an outside program): the child binds port 0 and reports the port it got, so no
+    port is chosen ahead and none can be taken in between. The collection-time decision then has no endpoint to probe
+    (its address list is empty) and the child hands the real endpoint to the guard's teardown check."""
+    if ephemeral:
+        assert not outside, "an outside program needs a port chosen ahead"
+        port_file = project.log / "own-port.txt"
+        monkeypatch.setenv("P1_LISTEN_PORT", "0")
+        monkeypatch.setenv("P1_ADDRESSES", "[]")
+        monkeypatch.setenv("P1_PORT_FILE", str(port_file))
+    else:
+        port = _free_port()
+        monkeypatch.setenv("P1_LISTEN_PORT", str(port))
+        monkeypatch.setenv("P1_ADDRESSES", json.dumps([["127.0.0.1", port]]))
     monkeypatch.setenv("P1_REAL_PROBE", "1")
     monkeypatch.setenv("P1_OWN_KIND", kind)
     go, bound, stop = (project.log / name for name in ("go.txt", "outside-bound.txt", "stop.txt"))
@@ -1917,8 +1940,11 @@ def _run_with_own_socket(project, monkeypatch, kind, *, outside, outside_host="1
     try:
         if recorded:
             result, journals = run_recorded(project, monkeypatch, workers=workers)
-            return result, port, journals
-        return run_inner(project, monkeypatch, workers=workers), port, None
+        else:
+            result, journals = run_inner(project, monkeypatch, workers=workers), None
+        if ephemeral:
+            port = int(port_file.read_text(encoding="utf-8")) if port_file.exists() else None
+        return result, port, journals
     finally:
         stop.write_text("stop", encoding="utf-8")
         if process is not None:
@@ -1956,11 +1982,13 @@ def test_a_leftover_listener_of_the_test_is_found_even_when_the_bind_probe_says_
     if kind == "dualstack" and not _ipv6_works():
         pytest.skip("no IPv6 here")
 
+    # #789: the child binds port 0 and reports the port it got; nothing picks a port ahead of the bind.
     result, port, journals = _run_with_own_socket(
-        project, monkeypatch, kind, outside=False, workers=workers, recorded=True
+        project, monkeypatch, kind, outside=False, workers=workers, recorded=True, ephemeral=True
     )
 
     output = result.stdout.str()
+    assert port is not None, "the child never bound its listener: " + output
     assert result.ret == 1, output
     left = [line for line in _guard_lines(output) if " left: " in line]
     assert len(left) == 1 and "test_own.py::test_guarded_a" in left[0] and f"127.0.0.1:{port}" in left[0], left
@@ -2013,9 +2041,13 @@ LAUNCHER_TESTS = (
 import subprocess
 import sys
 
-LISTENER = (
+LISTENER = (  # #859: it looks for its number file's name plus ".leave" and ends when asked, or after about 120 s
     "import os, socket, sys, time; s = socket.socket(); s.bind(('127.0.0.1', int(sys.argv[1]))); s.listen(1); "
-    "open(sys.argv[2], 'w').write(str(os.getpid())); time.sleep(120)"
+    "open(sys.argv[2], 'w').write(str(os.getpid()) + '\\\\n')\\n"
+    "for _ in range(1200):\\n"
+    "    if os.path.exists(sys.argv[2] + '.leave'):\\n"
+    "        break\\n"
+    "    time.sleep(0.1)\\n"
 )
 # The launcher starts the listener and ends at once (the shape of a runner that starts the provider and exits).
 LAUNCHER = "import subprocess, sys; subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2], sys.argv[3]])"
@@ -2032,9 +2064,9 @@ def test_guarded_a():
 
 
 def _stop_listener(pid_file):
-    if pid_file.exists():
-        with contextlib.suppress(OSError, ValueError):
-            os.kill(int(pid_file.read_text(encoding="utf-8")), signal.SIGTERM)
+    """Ask the listener to leave, wait for it, and report it if it has not (#859): it is known only by the number in
+    its file, so it is never stopped. On Windows the guard itself may already have ended it."""
+    ask_wait_report_for_pid_file(pid_file, pid_file.with_name(pid_file.name + ".leave"))
 
 
 def _port_is_listened_on(port):
@@ -2256,9 +2288,13 @@ def test_a_listener_handed_to_a_running_helper_is_not_the_senders_leftover(proje
 
 # -- round 13: a listener is the test's only if it was born during that test, from that test ---------------------------
 
-LISTENER_SOURCE = (
+LISTENER_SOURCE = (  # #859: like LISTENER above, it writes its whole number and leaves when asked, or after 120 s
     "import os, socket, sys, time; s = socket.socket(); s.bind(('127.0.0.1', int(sys.argv[1]))); s.listen(1); "
-    "open(sys.argv[2], 'w').write(str(os.getpid())); time.sleep(120)"
+    "open(sys.argv[2], 'w').write(str(os.getpid()) + '\\n')\n"
+    "for _ in range(1200):\n"
+    "    if os.path.exists(sys.argv[2] + '.leave'):\n"
+    "        break\n"
+    "    time.sleep(0.1)\n"
 )
 LAUNCHER_SOURCE = (
     "import subprocess, sys; subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2], sys.argv[3]])"
@@ -2278,6 +2314,25 @@ def _listener_env(project, monkeypatch):
     monkeypatch.setenv("P1_ADDRESSES", json.dumps([["127.0.0.1", port]]))
     monkeypatch.setenv("P1_REAL_PROBE", "1")
     return port, pid_file
+
+
+def test_the_round_13_listener_writes_its_whole_number_and_leaves_when_asked(tmp_path):
+    """Review round 2 (#859): its clean-up knows it only by the number in its file, so it must write that number with
+    its line ending and leave when asked. A number without its line ending is reported as unresolved at the end of the
+    wait, because the clean-up cannot tell whether the listener has left."""
+    pid_file = tmp_path / "listener.pid"
+    listener = subprocess.Popen([sys.executable, "-c", LISTENER_SOURCE, str(_free_port()), str(pid_file)])
+    try:
+        deadline = time.monotonic() + 30
+        while read_pid_file(pid_file) is None and listener.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert read_pid_file(pid_file) is not None  # on Windows a virtual environment's python.exe may start a child
+        _stop_listener(pid_file)
+        assert listener.wait(timeout=30) == 0
+    finally:
+        if listener.poll() is None:
+            listener.kill()  # this test's own process object, which the rule allows, and only after a failure
+            listener.wait(timeout=30)
 
 
 EARLIER_UNGUARDED_TESTS = (
@@ -3644,10 +3699,18 @@ def test_guarded_a():
     pass                                                         # a guarded warm-up
 
 
-def test_guarded_b():
+def test_guarded_b(request):
     wide = socket.socket()
     wide.bind((guard.ANY_ADDRESS, int(os.environ["P1_LISTEN_PORT"])))   # an ordinary wildcard listener, kept open
     wide.listen(1)
+    if os.environ.get("P1_PORT_FILE"):
+        # #789: the port was asked of the system at this bind (port 0), so no other process can have taken it between a
+        # check and the bind, and no other address had to be checked. The guard's teardown check is told the port this
+        # test really got, and the outer test reads it from the file.
+        port = wide.getsockname()[1]
+        request.config.pluginmanager.get_plugin(guard.PLUGIN_NAME).addresses = [("127.0.0.1", port)]
+        with open(os.environ["P1_PORT_FILE"], "w", encoding="utf-8") as handle:
+            handle.write(str(port))
     other = socket.socket()                                      # and a second ordinary socket, which cannot be read
     KEPT.extend([wide, other])
     with open(os.environ["P1_FAIL_FILE"], "w", encoding="utf-8") as handle:
@@ -3663,9 +3726,12 @@ def test_a_wildcard_listener_is_undecided_when_another_sockets_read_fails(projec
     and the table's claim for this process was dropped when the scan failed, so nothing was left to decide: OTHER, and
     an evidence run recorded 0 with the socket still open. The claim is kept to the final decision: undecided, named
     in an ordinary run and refused in an evidence run. Ordinary sockets only."""
-    port = _free_port()
-    monkeypatch.setenv("P1_LISTEN_PORT", str(port))
-    monkeypatch.setenv("P1_ADDRESSES", json.dumps([["127.0.0.1", port]]))
+    # #789: the child binds its wildcard listener on port 0 and hands the port it got to the guard; nothing picks a
+    # port ahead of the bind.
+    port_file = project.log / "wide-port.txt"
+    monkeypatch.setenv("P1_LISTEN_PORT", "0")
+    monkeypatch.setenv("P1_ADDRESSES", "[]")
+    monkeypatch.setenv("P1_PORT_FILE", str(port_file))
     monkeypatch.setenv("P1_REAL_PROBE", "1")
     monkeypatch.setenv("P1_FAIL_FILE", str(project.log / "failing-descriptor"))
     monkeypatch.setenv("P1_READ_FAILS", "end")
@@ -3675,7 +3741,44 @@ def test_a_wildcard_listener_is_undecided_when_another_sockets_read_fails(projec
     else:
         result, journals = run_inner(project, monkeypatch, workers=workers), None
 
+    assert port_file.exists(), "the child never bound its listener: " + result.stdout.str()
     _assert_undecided(result, journals, workers, evidence, passed=2)
+
+
+@contextlib.contextmanager
+def _port_taken_in_between(monkeypatch, kind="wildcard4"):
+    """#789: the race these tests lost on CI, made certain. `_free_port()` checks only 127.0.0.1, and its port can be
+    taken before a child binds it on a wider address: here it hands out a port another socket already holds on the
+    address the child will bind (the IPv4 wildcard, or a dual-stack `::`), as another process could have taken it."""
+    if kind == "dualstack":
+        hold = socket.socket(socket.AF_INET6)
+        hold.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        hold.bind(("::", 0))
+    else:
+        hold = socket.socket()
+        hold.bind((guard.ANY_ADDRESS, 0))  # the wildcard is the point; the socket lives only for this test
+    with hold:
+        hold.listen(1)
+        port = hold.getsockname()[1]
+        monkeypatch.setattr(sys.modules[__name__], "_free_port", lambda: port)
+        yield port
+
+
+@pytest.mark.parametrize("workers", [0, 2], ids=["serial", "parallel"])
+@pytest.mark.parametrize("kind", ["wildcard4", "dualstack"])
+def test_789_the_leftover_listener_test_does_not_depend_on_a_port_chosen_ahead(project, monkeypatch, kind, workers):
+    if kind == "dualstack" and not _ipv6_works():
+        pytest.skip("no IPv6 here")
+    with _port_taken_in_between(monkeypatch, kind):
+        test_a_leftover_listener_of_the_test_is_found_even_when_the_bind_probe_says_free(
+            project, monkeypatch, kind, workers
+        )
+
+
+@pytest.mark.parametrize("workers", [0, 2], ids=["serial", "parallel"])
+def test_789_the_wildcard_undecided_test_does_not_depend_on_a_port_chosen_ahead(project, monkeypatch, workers):
+    with _port_taken_in_between(monkeypatch):
+        test_a_wildcard_listener_is_undecided_when_another_sockets_read_fails(project, monkeypatch, workers, False)
 
 
 def test_a_windows_table_claim_for_this_process_is_kept_beside_an_outsider(monkeypatch):

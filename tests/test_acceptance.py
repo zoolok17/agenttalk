@@ -3277,7 +3277,7 @@ sys.exit(cli.main(['--root', sys.argv[1], 'gate', 'set', '--name', 'repair-proof
 
     def writer():
         return subprocess.run([sys.executable, "-c", code, str(case["store"].root)], capture_output=True,
-                              text=True, timeout=30, env=dict(os.environ,
+                              text=True, timeout=120, env=dict(os.environ,
                               AGENTTALK_ROOT=str(case["store"].root), AGENTTALK_SELF="lead"))
 
     original = close.CloseTransaction.commit

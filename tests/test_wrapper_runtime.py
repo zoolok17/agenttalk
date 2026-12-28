@@ -1424,8 +1424,10 @@ def test_directory_fsync_failure_is_not_reported_as_durable(
 
     monkeypatch.setattr(wr, "_fsync_directory", fail_directory_fsync)
 
-    with pytest.raises(wr.RuntimeWriteError):
-        _writer(tmp_path).idle()
+    transitions = []
+    writer = wr.WrapperRuntimeWriter(tmp_path, "worker", "g1", on_transition=lambda *args: transitions.append(args))
+    assert writer.idle() == {}
+    assert transitions == []
     assert list(tmp_path.glob("*.tmp")) == []
 
 

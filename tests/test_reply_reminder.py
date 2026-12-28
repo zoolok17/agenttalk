@@ -1,4 +1,4 @@
-"""A reply reminds its sender about answers still marked unread (#990)."""
+"""A reply reminds its sender about answers still unread (#990)."""
 
 import json
 import os
@@ -53,7 +53,7 @@ def test_unread_answer_adds_only_one_stderr_line(store, tmp_path, capsysbinary, 
     assert warned_output.out == baseline_output.out
     assert baseline_output.err == b""
     assert warned_output.err == (
-        b"agenttalk reply: the answer to your question q-own is still marked unread; "
+        b"agenttalk reply: a message on your question q-own is still unread; "
         b"if wrapped, let the wrapper deliver it.\n"
     )
     assert (store.cursor("alpha"), store.cursor("beta"), store.read_threadstate("beta")) == before
@@ -67,7 +67,7 @@ def test_scoped_wait_shows_answer_but_reminder_still_describes_unread_mark(store
     before = (store.cursor("beta"), store.read_threadstate("beta"))
     assert reply(store.root, anchor) == 0
     err = capsys.readouterr().err
-    assert "q-own is still marked unread" in err
+    assert "q-own is still unread" in err
     assert "missed" not in err and "did not read" not in err
     assert (store.cursor("beta"), store.read_threadstate("beta")) == before
 
@@ -102,7 +102,7 @@ def test_many_answers_produce_one_reminder(store, capsys):
     assert reply(store.root, anchor) == 0
     err = capsys.readouterr().err
     assert err.count("\n") == 1
-    assert "still marked unread" in err
+    assert "still unread" in err
     assert "q-own" in err or "q-second" in err
 
 
@@ -123,7 +123,7 @@ def test_reply_json_remains_an_unknown_option(store, capsys):
     output = capsys.readouterr()
     assert output.out == ""
     assert "unrecognized arguments: --json" in output.err
-    assert "still marked unread" not in output.err
+    assert "still unread" not in output.err
 
 
 @pytest.mark.parametrize("anchor_mode", ["id", "request", "latest"])
@@ -139,7 +139,7 @@ def test_reminder_reuses_anchor_history_read(store, monkeypatch, capsys, anchor_
     monkeypatch.setattr(Store, "_scan_messages_with_paths", counted_scan)
     anchors = {"id": ["--to-id", anchor.id], "request": ["--to-request", "q-own"], "latest": []}
     assert run(store.root, "reply", "--from", "beta", "-m", "Done.", *anchors[anchor_mode]) == 0
-    assert "still marked unread" in capsys.readouterr().err
+    assert "still unread" in capsys.readouterr().err
     # Routing reads once; Store.send already reads once for publication order.
     # The reminder must not add a third history read, with any anchor choice.
     assert scans == [store.root, store.root]
@@ -165,7 +165,7 @@ def test_no_reminder_for_unsent_reply_or_nonanswer(store, capsys, case):
         assert run(store.root, "reply", "--from", "beta", "--to-id", anchor.id, "-m", "") == 2
     else:
         assert reply(store.root, anchor, *(["--dry-run"] if case == "dry-run" else [])) == 0
-    assert "still marked unread" not in capsys.readouterr().err
+    assert "still unread" not in capsys.readouterr().err
 
 
 def test_broadcast_question_answer_is_also_reminded(store, capsys):
@@ -177,7 +177,7 @@ def test_broadcast_question_answer_is_also_reminded(store, capsys):
                meta={"request_id": question.meta["request_id"]})
     capsys.readouterr()
     assert reply(store.root, anchor) == 0
-    assert f"question {question.meta['request_id']} is still marked unread" in capsys.readouterr().err
+    assert f"question {question.meta['request_id']} is still unread" in capsys.readouterr().err
 
 
 def test_wrapped_call_receives_reminder_on_stderr_without_moving_cursor(store):
@@ -192,6 +192,6 @@ def test_wrapped_call_receives_reminder_on_stderr_without_moving_cursor(store):
     )
     assert result.returncode == 0
     assert b"AGENTTALK :: REPLY" in result.stdout
-    assert b"q-own is still marked unread; if wrapped, let the wrapper deliver it." in result.stderr
+    assert b"q-own is still unread; if wrapped, let the wrapper deliver it." in result.stderr
     assert b"drain" not in result.stderr and b"wait --" not in result.stderr
     assert (store.cursor("alpha"), store.cursor("beta"), store.read_threadstate("beta")) == before

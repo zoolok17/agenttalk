@@ -41,6 +41,7 @@ from datetime import datetime, timedelta, timezone
 from functools import partial, wraps
 from pathlib import Path
 
+from agenttalk import barrier_advice
 from agenttalk import health as _health
 from agenttalk import printed_commands as pc
 from agenttalk import gates as _gates
@@ -57,6 +58,16 @@ else:
 
 _id_boundary = threading.local()
 logger = logging.getLogger(__name__)
+
+
+def write_observation(name, write, *args) -> bool:
+    """A missing status update must not interrupt a turn or its answer."""
+    try:
+        write(*args)
+        return True
+    except OSError as exc:
+        print(f"agenttalk: could not save {name}. {exc}", file=sys.stderr)
+        return False
 
 
 def _write_waiting_warning(text):
@@ -1291,8 +1302,9 @@ CONTROL_KINDS = frozenset({"composing", "progress"})
 # imports store), so the constant lives here and threads re-exports it.
 OPENER_KINDS = frozenset({"review-request", "question", "proposal", "task"})
 
-# Kinds that never answer a question: a new request sent back leaves its asker waiting (#1165).
-NOT_ANSWER_KINDS = CONTROL_KINDS | OPENER_KINDS
+# Kinds that never answer a question: a new request sent back leaves its asker waiting (#1165),
+# and wake, release and end are lifecycle signals, not answers (#1168).
+NOT_ANSWER_KINDS = CONTROL_KINDS | OPENER_KINDS | frozenset({"wake", "release", "end"})
 
 # Reply-in-flight marker entries older than this are ignored by readers.
 # Deliberately equal to the wait loop's cumulative composing-extension cap
@@ -1316,6 +1328,26 @@ _AGENT_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
 # (YYYYMMDDTHHMMSSZ) and the new format (YYYYMMDDTHHMMSS-XXXXZ with
 # a random suffix) so old configs from 0.3.x still validate.
 _SESSION_ID_RE = re.compile(r"\A[0-9]{8}T[0-9]{6}(-[A-Za-z0-9]{4})?Z\Z")
+
+
+def _reset_request_key(rid: object) -> bool:
+    """#1215: a request number the reset index holds; the writer and the shape check use this one rule."""
+    return isinstance(rid, str) and bool(rid.strip())
+
+
+def _reset_index_shape(index: object) -> bool:
+    """#1215: exactly the shape `reset --archive` writes: {session id: {request id: [message ids]}}, each list not
+    empty and each id once in its session. This says what is allowed; anything else is damage (12 ms for 24,000 ids)."""
+    if not isinstance(index, dict):
+        return False
+    for session, rids in index.items():
+        if not (isinstance(session, str) and _SESSION_ID_RE.match(session) and isinstance(rids, dict)
+                and all(_reset_request_key(k) and isinstance(v, list) and v for k, v in rids.items())):
+            return False
+        ids = [i for v in rids.values() for i in v]
+        if not (set(map(type, ids)) <= {str} and all(map(_ID_RE.match, ids)) and len(set(ids)) == len(ids)):
+            return False
+    return True
 
 # Sidecars that share the dead-letter sink alongside the <stem>.json payloads. They also
 # end in .json, so every payload scan (list_dead_letters / dead_lettered_count) MUST exclude
@@ -1357,6 +1389,7 @@ def report_line(value: object) -> str:
 
 class PreparedMessageRefused(ValueError):
     """The prepared payload no longer belongs to this send."""
+    same_send_can_work = True
 
 
 _fresh_request_ids: set[str] = set()
@@ -1402,6 +1435,10 @@ class CancelledBroadcastRefused(RescindedResponseRefused):
 
 class RescindedTaskRefused(RescindedResponseRefused):
     """A direct task under a rescinded request id, or any request prepared before the rescind (#1104)."""
+
+
+class AnsweredGroupQuestionRefused(RescindedResponseRefused):
+    """A direct question hidden behind an already answered group question."""
 
 
 class RequeueRefused(ValueError):
@@ -1900,10 +1937,11 @@ def _damaged_advice(names, idless, *, warning=False, broadcast=False):
     invalid = ""
     if set(names) - idless:  # prune moves EVERY damaged file, so another request's withdrawal would be lost too (#1354)
         invalid = (" Each damaged file may be a withdrawal (rescind), of this request or of another one: "
-                   "agenttalk prune --invalid --dry-run lists them; look into each, or ask the senders.")
-        if not warning:
-            invalid += " If one is a withdrawal, leave the files and send work that is still wanted as a new request."
-        invalid += " Only when none is, set them aside with agenttalk prune --invalid."
+                   "look into each, or ask the senders. ")
+        follow_up = "leave new requests to the lead" if warning else "use a new request id for work still wanted"
+        invalid += barrier_advice.damaged_barrier_steps(follow_up).replace("\n", " ")
+        if not warning and not idless.intersection(names):  # a valid rescind would refuse the same send again
+            invalid += " If the repair was enough, send it again."
     valid = ""
     if idless.intersection(names):
         valid = " A valid rescind (cancellation) has no request id; "
@@ -1911,7 +1949,8 @@ def _damaged_advice(names, idless, *, warning=False, broadcast=False):
                   "check whether you meant to cancel the request.")
         if not warning:
             valid += " If not, use a new request id and omit supersedes."
-    return f"{prefix}inspect message files {files}.{invalid}{valid}" + (" Then send it again." if not warning else "")
+    retry = "" if warning or invalid else " Then send it again."
+    return f"{prefix}inspect message files {files}.{invalid}{valid}{retry}"
 
 
 class CompactMoveError(OSError):
@@ -1942,11 +1981,21 @@ class Store:
     def initialized(self) -> bool:
         return self.config_path.exists()
 
+    def _init_config_exists(self) -> bool:
+        try:
+            self.config_path.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError as exc:
+            raise OSError(f"cannot inspect {exc.filename or self.config_path}; "
+                          "the system returned an error; nothing was changed; check rights first") from exc
+        return True
+
     def init(self, agents: list[str], *, force: bool = False) -> dict:
         # Initialization is also a supported new-project operation. Create only
         # its root before acquiring the writer marker; all state stays locked.
         validate_agent_roster(agents)
-        if not self.initialized() or force:
+        if not self._init_config_exists() or force:
             for agent in agents:
                 refuse_reserved_new_agent_name(agent)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -1955,8 +2004,12 @@ class Store:
     @_acceptance_mutation
     def _initialize(self, agents: list[str], *, force: bool = False) -> dict:
         validate_agent_roster(agents)
-        if self.initialized() and not force:
-            return self.load_config()
+        if self._init_config_exists() and not force:
+            try:
+                return self.load_config()
+            except OSError as exc:
+                raise OSError(f"cannot read {exc.filename or self.config_path}; "
+                              "the system returned an error; nothing was changed; check rights first") from exc
         # #19: retired tombstones are PERMANENT and non-rebindable (FR-002) —
         # by EVERY registry operation, including `init --force`. Preserve the
         # existing `retired` list across a force re-init and refuse a new roster
@@ -1974,10 +2027,13 @@ class Store:
         # nothing recoverable to carry.
         retired_carry: list = []
         external_carry: set[str] = set()
-        if self.initialized():
+        if self._init_config_exists():
             try:
                 raw = json.loads(self.config_path.read_text(encoding="utf-8"))
-            except (ValueError, OSError, RecursionError):
+            except OSError as exc:
+                raise OSError(f"cannot read {exc.filename or self.config_path}; "
+                              "the system returned an error; nothing was changed; check rights first") from exc
+            except (ValueError, RecursionError):
                 raw = None
             raw_list = raw.get("retired") if isinstance(raw, dict) else None
             if isinstance(raw_list, list):
@@ -2084,7 +2140,7 @@ class Store:
         return cfg
 
     @_acceptance_mutation
-    def reset(self, *, archive: bool = False) -> tuple[dict, Path | None]:
+    def reset(self, *, archive: bool = False, seen=None, msgs=None) -> tuple[dict, Path | None]:
         """Clear active bus state (messages, cursors, heartbeats);
         start a new session.
 
@@ -2092,27 +2148,29 @@ class Store:
         state. When the user really wants a clean slate they call
         this explicitly.
 
-        Default behavior:
-        - **deletes** ``messages/``, ``state/``, and ``checkpoints/``
-          (active bus and context-resume state)
-        - **preserves** ``sessions/`` (historical transcript exports
-          — those are user-visible artifacts, not active bus state)
-        - bumps ``session_id``
-
-        With ``archive=True``:
-        - **moves** ``messages/``, ``state/``, ``checkpoints/``, AND
-          ``sessions/`` into
-          ``.agenttalk/archived/<old_session_id>/`` so the full prior
-          session is recoverable.
+        #1215: it deletes nothing. It **moves** ``messages/``, ``state/``
+        and ``checkpoints/`` into ``.agenttalk/archived/<old_session_id>/``,
+        which keeps the prior session until a person removes that folder,
+        and bumps ``session_id``. ``sessions/`` (exported transcripts) stays
+        where it is; with ``archive=True`` it moves too.
 
         Returns ``(new_config, archive_path_or_None)``.
+
+        #1215: ``msgs`` are read before any lock. ``seen`` is called under the lock, where the reset commits: when it
+        says the open work is not what the person confirmed, nothing moves and the result is ``({}, None)``;
+        otherwise ``msgs`` are the messages the index is written from.
         """
         # Acceptance (110) is already held. Keep retry recovery and publication
         # (160) out until the new session and its cursors have been written.
         with self._message_publication_lock():
-            return self._reset_locked(archive=archive)
+            return self._reset_locked(archive=archive, msgs=msgs) if seen is None or seen() else ({}, None)
 
-    def _reset_locked(self, *, archive: bool) -> tuple[dict, Path | None]:
+    def _reset_names(self) -> set[str]:
+        """#1215: the files the open work is read from (messages, saved states, reply drafts), by path in the store."""
+        cut, read = len(str(self.dir)) + 1, ("messages", "checkpoints", "state/reply-drafts")
+        return {str(p)[cut:] for d in read for p in (self.dir / d).rglob("*")}
+
+    def _reset_locked(self, *, archive: bool, msgs=None) -> tuple[dict, Path]:
         if not self.initialized():
             raise FileNotFoundError(
                 f"agenttalk not initialized in {self.root}. Nothing to reset."
@@ -2121,14 +2179,64 @@ class Store:
         cfg = self.load_config()  # validates session_id format
         old_session_id = cfg.get("session_id") or _new_session_id()
         validate_session_id(old_session_id)  # it becomes part of folder names: fail closed against traversal
-        self._reset_set_aside(old_session_id, keep=archive)    # all of them or none
+        archive_path = self.dir / "archived" / old_session_id
+        archive_path.mkdir(parents=True, exist_ok=True)  # #1215: before anything changes; a file in the way stops here
+        index = self.dir / "reset-index.json"
+        before = index.read_bytes() if index.exists() else None  # as bytes: a damaged list gets its own message
+        self._write_reset_index(old_session_id, self.valid_messages() if msgs is None else msgs)  # #1215: first
+        # A computer switched off between writing the list and putting the folders back leaves the entry (accepted).
+        try:
+            self._reset_set_aside(old_session_id, keep=archive)    # all of them or none
+        except ResetRefused as exc:
+            if not exc.left:  # every folder is back in its place, so the list is as it was before, too
+                if before is None:
+                    index.unlink()
+                else:  # latin-1 turns each byte into one character and back: the old list byte for byte
+                    _atomic_write_text(index, before.decode("latin-1"), encoding="latin-1")
+            raise
         cfg = self._reset_new_session({**cfg, "session_id": old_session_id})    # from here on it is over
-        archive_path = None
-        if archive:
-            archive_path = self.dir / "archived" / old_session_id
-            archive_path.mkdir(parents=True, exist_ok=True)
         self._reset_dispose()
         return cfg, archive_path
+
+    def _reset_index(self) -> dict:
+        """#1215: {archived session: {request id: [the ids of its messages]}}, written by every reset. Any other
+        shape, also an empty list, is damage: then every send that carries a request number is refused, whatever its
+        kind, and so is the next archive reset; nobody can know which numbers are missing. A send without a number
+        still goes out."""
+        with contextlib.suppress(OSError, ValueError, RecursionError):  # cannot be read: damaged, as a wrong shape
+            index = json.loads(p.read_text(encoding="utf-8")) if (p := self.dir / "reset-index.json").exists() else {}
+            if _reset_index_shape(index):  # the whole shape, before anything is read from it
+                return index
+        raise PreparedMessageRefused(f"Cannot read {pc.line(str(p))}; nothing was sent or moved. To go on, restore it "
+                                     "or move it out: then agenttalk no longer knows the archived request numbers.")
+
+    def _write_reset_index(self, session_id: str, msgs) -> None:
+        """#1215: before a reset moves messages/, note the files of each request and of the replies linked to it."""
+        from agenttalk.tagged_reask import grouped_history
+
+        index, msgs, names = self._reset_index(), sorted(msgs, key=lambda m: m.id), {}
+        owner = {m.id: rid for rid, group in grouped_history(msgs).items() if _reset_request_key(rid) for m in group}
+        for m in msgs:  # a note linked only by in_reply_to belongs to the request of what it answers
+            if owner.setdefault(m.id, owner.get(str(m.meta.get("in_reply_to")))):
+                names.setdefault(owner[m.id], []).append(m.id)
+        _atomic_write_text(self.dir / "reset-index.json", json.dumps({**index, session_id: names}))
+
+    def _with_archived(self, history, rid, cfg: dict, before: frozenset[str] | set[str] = frozenset(), index=None):
+        """#1215: what a reset archived under ``rid`` joins the history the checks read, so they decide as they did
+        before the reset. Returns it and ``before`` with the archived names (they existed before any send); a file
+        that is missing or cannot be read refuses this request id only."""
+        index = self._reset_index() if index is None and isinstance(rid, str) and rid else index or {}
+        paths = [self.dir / "archived" / s / "messages" / f"{n}.json" for s, rids in index.items()
+                 if s != cfg.get("session_id") for n in rids.get(rid, ())]
+        if not paths:
+            return history, before
+        found, problems, *_ = self._validated_message_snapshot(paths=paths, collect_problems=True)
+        if problems or len(found) != len(paths):
+            raise PreparedMessageRefused(f"Cannot read the archived files of request {pc.meta_text(rid)} (see "
+                                         "reset-index.json); nothing was published. Restore them or use a new id.")
+        known = _copy.copy(history)  # keeps what the scan could not read
+        known[:] = sorted({m.id: m for m in [*found, *history]}.values(), key=lambda m: m.id)
+        return known, before | {f"{m.id}.json" for m in found}
 
     def _reset_asides(self) -> list[tuple[Path, str, str, str]]:
         """Folders a reset renamed and has not dealt with yet: (path, folder, keep|drop, session)."""
@@ -2178,18 +2286,14 @@ class Store:
         current = self.load_config().get("session_id")
         return [path for path, _, _, of in self._reset_asides() if of != current]
 
-    def _reset_dispose(self, *, keep_all: bool = False) -> list[Path]:
-        """Delete only what the saved session says it replaced; archive everything else. Returns what was archived."""
-        cfg = self.load_config()
-        current, replaced = cfg.get("session_id"), cfg.get("replaced_session_id")
+    def _reset_dispose(self) -> list[Path]:
+        """Move what lies aside into archived/<session id>/; delete nothing (#1215). Returns what was archived."""
+        current = self.load_config().get("session_id")
         kept: list[Path] = []
-        for path, folder, tag, of in self._reset_asides():
+        for path, folder, _tag, of in self._reset_asides():
             if of == current:
                 continue
             try:
-                if tag == "drop" and of == replaced and not keep_all:
-                    shutil.rmtree(path)
-                    continue
                 target = self.dir / "archived" / of
                 target.mkdir(parents=True, exist_ok=True)
                 dst = target / folder
@@ -2226,7 +2330,7 @@ class Store:
                     except OSError as exc:
                         raise self._reset_refused(exc, _held_file(path), session_id) from exc
             self._reset_new_session(cfg)
-        kept = self._reset_dispose(keep_all=keep)
+        kept = self._reset_dispose()    # nothing is deleted, also what an older version marked "drop" (#1215)
         if kept and not self.reset_leftovers():
             sys.stderr.write("agenttalk: a stopped reset is now finished; kept under: "
                              f"{', '.join(pc.line(str(p)) for p in kept)}\n")
@@ -4551,6 +4655,7 @@ class Store:
                                  "copy not sent.")
             if self.signing_enforced():
                 history[:] = self._hook_snapshot(history, {}, None, raw_scan=history.raw_scan, strict=True)[0]
+            history = self._with_archived(history, rid, self.load_config())[0]
             group = [m for m in history if m.meta.get("request_id") == rid]
             first = min((m for m in group if m.kind == kind and m.sender == sender
                          and m.meta.get("broadcast_id") == bid), key=lambda m: m.id, default=None)
@@ -4610,6 +4715,15 @@ class Store:
                 view, agent=task.recipient, cursor="", closed_rids=set())]
             at = next((row.rescind_at for row in rows if row.rescind_at), None)
         if at is None:
+            if task.kind == "question" and not broadcast_copy and rid and rid not in _fresh_request_ids:
+                group = [m for m in history if m.meta.get("request_id") == rid]
+                if any(m.kind == "question" and m.sender == task.sender and m.recipient == task.recipient
+                       and m.meta.get("broadcast_id") for m in group):
+                    rows = _threads.derive_threads([*group, task], agent=task.recipient, cursor="", closed_rids={})
+                    if not any(row.opener_sender == task.sender and row.state != "closed" for row in rows):
+                        raise AnsweredGroupQuestionRefused(
+                            f"request {pc.meta_text(rid)} was already answered by {pc.meta_text(task.recipient)}; "
+                            "nothing was published. Send the question with a new request id")
             return
         raise (CancelledBroadcastRefused if broadcast_copy else RescindedTaskRefused)(
             f"request {pc.meta_text(rid)} was rescinded by {pc.meta_text(task.sender)} at "
@@ -4654,18 +4768,20 @@ class Store:
         rid, meta = msg.meta.get("request_id"), msg.meta
         if not checked:
             self._refuse_rescinded_task(history, msg, before, broadcast_copy)
-        if rid not in _fresh_request_ids:
+        damaged, idless = _damaged_after_opener(
+            history, meta.get("supersedes") or rid, original_request.sender if original_request else msg.sender,
+            opener_id=original_request.id if original_request else None,
+            kind=msg.kind, broadcast_id=meta.get("broadcast_id"))
+        if rid not in _fresh_request_ids and not idless.intersection(damaged):  # a known withdrawal decides (#1287)
             self._refuse_unread(
                 history, msg.kind, msg.sender, msg.recipient, rid,
                 lambda messages: self._refuse_rescinded_task(messages, msg, before, broadcast_copy),
                 batch=meta.get("broadcast_id"),
             )
-        damaged, idless = _damaged_after_opener(
-            history, meta.get("supersedes") or rid, original_request.sender if original_request else msg.sender,
-            opener_id=original_request.id if original_request else None,
-            kind=msg.kind, broadcast_id=meta.get("broadcast_id"))
         if damaged:
-            raise PreparedMessageRefused(_damaged_advice(damaged, idless))
+            refusal = PreparedMessageRefused(_damaged_advice(damaged, idless))
+            refusal.same_send_can_work = not idless.intersection(damaged)  # a valid rescind stays
+            raise refusal
 
     def send(
         self,
@@ -4895,7 +5011,7 @@ class Store:
             if _requeue_source is not None and kind in OPENER_KINDS:  # ...and the checks of its history (#706, #1354)
                 from agenttalk import tagged_reask
 
-                history = self.valid_messages()
+                history = self._with_archived(self.valid_messages(), msg.meta.get("request_id"), cfg)[0]
                 if kind == "task":
                     tagged_reask.refuse(self, cfg, sender, {recipient}, meta, history=history)
                 self._refuse_withdrawn(_with_dead_letter(history, msg, _requeue_source), msg,
@@ -5031,6 +5147,8 @@ class Store:
                     recipient=recipient,
                     allow_reserved_sender=_allow_reserved_sender,
                 )
+                # #1215: a damaged reset index refuses every send with a request number; the checks below reuse it
+                idx = self._reset_index() if meta.get("request_id") else None
                 refreshed = None
                 if kind in OPENER_KINDS:
                     refreshed = self._hook_snapshot(prelock, prelock_fingerprints, None, strict=True)
@@ -5038,19 +5156,20 @@ class Store:
                         refreshed[0] if refreshed is not None and (kind != "task" or self._known_roster(cfg))
                         else self._live_history(prelock, prelock_names, cfg)
                     )
+                    checked, before = self._with_archived(opener_history, msg.meta.get("request_id"), cfg, before, idx)
                 if kind in ("task-response", "review-result", "proposal-response"):
                     from agenttalk import threads as _threads
 
                     history = self.valid_messages()
                     anchor = next((m for m in history if m.id == meta.get("in_reply_to")), None)
                     response_rid = work_tags.answer_request(meta, anchor)
+                    history = self._with_archived(history, response_rid, cfg, index=idx)[0]
                     if kind == "task-response":
                         from agenttalk import tagged_reask
 
                         if tagged_reask.ambiguous(tagged_reask.grouped_history(history).get(response_rid, [])):
                             raise tagged_reask.TaggedReaskRefused(tagged_reask.WARNING)
-                    opener_kind = {"task-response": "task", "review-result": "review-request",
-                                   "proposal-response": "proposal"}[kind]
+                    opener_kind = _threads.RESPONSE_TO_OPENER[kind]
 
                     def refuse_cancelled(messages: list[Message]) -> None:
                         cancelled = _threads.cancelled_request(messages, opener_kind, recipient, sender, response_rid)
@@ -5128,7 +5247,7 @@ class Store:
                         "The prepared message is missing or has changed while waiting to be published; "
                         f"nothing was published. {cause}; send it again."
                     )
-                known = _with_dead_letter(opener_history, msg, _requeue_source) if kind in OPENER_KINDS else None
+                known = _with_dead_letter(checked, msg, _requeue_source) if kind in OPENER_KINDS else None
                 if kind in work_tags.OPENERS:
                     from agenttalk import tagged_reask
 
@@ -5139,9 +5258,9 @@ class Store:
                     audience = {recipient, *(_reask_audience or ())}
                     try:
                         if kind == "task":
-                            tagged_reask.refuse(self, cfg, sender, audience, meta, history=opener_history)
+                            tagged_reask.refuse(self, cfg, sender, audience, meta, history=checked)
                         # #1102: a broadcast's first copy answers for its whole audience
-                        work_tags.refuse_ambiguous(opener_history, [replace(msg, recipient=r) for r in audience])
+                        work_tags.refuse_ambiguous(checked, [replace(msg, recipient=r) for r in audience])
                         self._refuse_rescinded_task(known, msg, before, _broadcast_copy)
                     except (
                         tagged_reask.TaggedReaskRefused, work_tags.AmbiguousOpenersRefused, RescindedResponseRefused,
@@ -7099,6 +7218,7 @@ class Store:
         self,
         *,
         since_id: str | None = None,
+        locked: bool = True,
     ) -> tuple[list[Message], list[dict[str, str | None]]]:
         """Return one full-validation snapshot as ``(valid, problems)``.
 
@@ -7118,7 +7238,10 @@ class Store:
         # prevents that legitimate interval from looking like deleted history.
         # Retirement uses the same outer lock ordering, so roster removal cannot
         # race the gate and manufacture a mixed-roster snapshot.
-        with self._retirement_lock(), self._message_publication_lock():
+        # Unlocked readers can observe an in-progress publication as a missing ordered message.
+        with (self._retirement_lock() if locked else contextlib.nullcontext()), (
+            self._message_publication_lock() if locked else contextlib.nullcontext()
+        ):
             valid, problems, present_stems, _scanned, _scan_failures = self._validated_message_snapshot(
                 since_id=since_id,
                 collect_problems=True,
@@ -7346,31 +7469,24 @@ class Store:
         _atomic.write_text.)
         """
         p = self.state_dir / f"{agent}.heartbeat"
-        _atomic_write_text(p, _now_iso())
+        write_observation(p.name, _atomic_write_text, p, _now_iso())
 
     def read_heartbeat(self, agent: str) -> datetime | None:
         """Return the parsed heartbeat timestamp, or None if absent/unreadable."""
+        return self.read_heartbeat_status(agent)[0]
+
+    def read_heartbeat_status(self, agent: str) -> tuple[datetime | None, bool]:
+        """Return the timestamp and whether reading failed. A wrapper can deliberately remove its file."""
         p = self.state_dir / f"{agent}.heartbeat"
-        if not p.exists():
-            return None
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError):  # bytes that are not text are a damaged file too (#1207)
-            return None
-        if not raw:
-            return None
-        # Accept either trailing Z or +00:00 form
-        normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
-        try:
+            normalized = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
             dt = datetime.fromisoformat(normalized)
-        except ValueError:
-            return None
-        # Heartbeat is observability only — reject any timezone-less file
-        # so a malformed write can't crash `status` via naive vs aware
-        # datetime subtraction.
-        if dt.tzinfo is None:
-            return None
-        return dt
+        except FileNotFoundError:
+            return None, False
+        except (OSError, ValueError):
+            return None, True
+        return (dt, False) if dt.tzinfo is not None else (None, True)
 
     @staticmethod
     def _bounded_heartbeat_age_seconds(
@@ -9615,10 +9731,14 @@ class Store:
                             parse_error = "intent_id does not match active filename"
                 except FileNotFoundError:
                     continue
-                except OSError:
+                except OSError as e:
                     if not invalid:
-                        sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(p))} may be in use "
-                                         "by another program; agenttalk will try again on its next pass.\n")
+                        why = ("may be in use by another program" if getattr(e, "winerror", None) in (32, 33)
+                               else "could not be read (access denied: another program may hold it open, "
+                                    "or agenttalk may not have the right to read it)" if isinstance(e, PermissionError)
+                               else f"could not be read: {pc.line(e.strerror or type(e).__name__)}")
+                        sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(p))} {why}; "
+                                         "agenttalk will try again on its next pass.\n")
                         unreadable.append(p.name)
                         continue
                 if invalid:
@@ -9732,6 +9852,7 @@ class Store:
         from agenttalk.health import parse_iso as _parse_iso_dt
         now = now_epoch if now_epoch is not None else time.time()
         moved = dropped = quarantined_invalid = 0
+        failed = []
         quarantined_at = datetime.fromtimestamp(
             now, timezone.utc).isoformat(
                 timespec="microseconds").replace("+00:00", "Z")
@@ -9762,6 +9883,7 @@ class Store:
                         p.unlink()
                         moved += 1
                     except OSError:
+                        failed.append(p.name)
                         continue
         # Retention on the audit sink (outside the config lock: audit-only).
         audit = self.control_audit_dir / "intents"
@@ -9787,8 +9909,8 @@ class Store:
                         total -= size
                     except OSError:
                         pass
-        return {"rotated": moved, "audit_dropped": dropped,
-                "quarantined_invalid": quarantined_invalid}
+        return {"rotated": moved, "audit_dropped": dropped, "quarantined_invalid": quarantined_invalid,
+                **({"failed_count": len(failed), "failed_files": failed} if failed else {})}
 
     # ---------------------------------- supervisor kill-switch + instance lock
 

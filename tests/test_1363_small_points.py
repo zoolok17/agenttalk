@@ -41,6 +41,7 @@ def test_a_refused_restart_shows_the_whole_command_with_the_reason(tmp_path, cap
     capsys.readouterr()
     assert _run(tmp_path, "request-restart", "--for", "chief", "--from", "lead", "--reason", reason) == 2
     err = capsys.readouterr().err.strip()
+    assert "While it still runs, the operator-facing agent also adds --acknowledge-live-protected-kill." in err
     argv = shlex.split(err.split("Run: agenttalk ")[1])
     assert _run(tmp_path, *argv) == 0
     assert store.read_restart_request("chief")["reason"] == reason
@@ -121,6 +122,7 @@ def test_the_printed_answer_command_says_who_answers_and_where_the_text_goes(tmp
 def test_a_backup_with_nothing_to_leave_out_prints_no_such_line(tmp_path, capsys, monkeypatch):
     for name in ("LOCALAPPDATA", "XDG_CONFIG_HOME"):  # where a backup goes by default: Windows, Linux
         monkeypatch.setenv(name, str(tmp_path / "local"))
+    monkeypatch.delenv("AGENTTALK_RECOVERY_DIR", raising=False)  # set outside, it would win
     Store(tmp_path / "project").init(["lead", "beta"])
     capsys.readouterr()
     assert cli.main(["--root", str(tmp_path / "project"), "backup"]) == 0

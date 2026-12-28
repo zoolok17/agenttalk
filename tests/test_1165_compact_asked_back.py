@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from agenttalk import cli, threads
+from agenttalk import store as store_module
 from agenttalk.store import Store
 
 RID = "R"
@@ -73,6 +74,22 @@ def _ask_back(store: Store, *, linked: bool = True) -> str:
     return answer
 
 
+def _ask_again(store: Store, kind: str, *, group: bool) -> None:
+    """lead asks alpha a second thing under the same number."""
+    def send() -> None:
+        store.send(sender="lead", recipient="alpha", kind=kind, body="And the colour?", meta={"request_id": RID})
+
+    if not group:
+        send()
+        return
+    # #1132 refuses this send now. A record written by an older version can still hold such a question.
+    with pytest.raises(store_module.AnsweredGroupQuestionRefused):
+        send()
+    with pytest.MonkeyPatch.context() as older:
+        older.setattr(store_module, "_fresh_request_ids", {RID})
+        send()
+
+
 def play(store: Store, kind: str, story: str) -> str:
     """Make the conversation of one row and return the id of its first message."""
     store.init(list(AGENTS))
@@ -97,7 +114,7 @@ def play(store: Store, kind: str, story: str) -> str:
     _read(store)
     if story == "a second request is not answered":
         again = "question" if kind == "group question" else kind
-        store.send(sender="lead", recipient="alpha", kind=again, body="And the colour?", meta={"request_id": RID})
+        _ask_again(store, again, group=kind == "group question")
         _read(store)
     return first
 

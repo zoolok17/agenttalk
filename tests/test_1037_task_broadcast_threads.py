@@ -303,7 +303,7 @@ def test_a_dead_letter_notice_of_the_later_member_reads_the_sender_row(team, mon
 def test_a_later_member_reply_gets_no_unread_question_reminder(team, capsys):
     assert run(team.root, "reply", "--from", "beta", "--to-request", RID, "--kind", "task-response",
                "--meta", "status=done", "-m", "done", "--quiet") == 0
-    assert "still marked unread" not in capsys.readouterr().err
+    assert "still unread" not in capsys.readouterr().err
 
 
 # --- three members, delivery by group and by role, and a fan-out that stops after some copies (#1037 fix round)

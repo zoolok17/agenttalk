@@ -25,7 +25,8 @@ def _store(tmp_path) -> Store:
 
 
 def _reply_inbox(s: Store, requester: str) -> list:
-    return [m for m in s.messages_for(requester) if m.sender == "beta"]
+    return [m for m in s.messages_for(requester)
+            if m.sender == "beta" and not (m.meta or {}).get("missing_answer_request_id")]
 
 
 # ------------------------------------------------- correlation echo parity
@@ -656,10 +657,14 @@ def test_message_on_review_thread_gets_no_draft_channel(tmp_path) -> None:
     assert seen and "reply_draft" not in seen[0]
 
 
+def _wait_out_busy_file(s, drive):
+    elapsed = []
+    loop.run_loop(s, "beta", drive, clock=lambda: sum(elapsed), sleep=elapsed.append, max_turns=1)
+    assert sum(elapsed) >= 300
+
+
 def test_publish_exception_preserves_the_draft(tmp_path, monkeypatch) -> None:
-    # PR #127 connector P2: a valid draft whose publication fails on an
-    # operational error (lock timeout, I/O) must not vanish silently while
-    # the turn commits — it is preserved as an observable .refused.md.
+    # A valid draft survives even when no lead can receive the notice.
     s = _store(tmp_path)
     q = s.send(sender="alpha", recipient="beta", kind="question", body="q?",
                meta={"request_id": "q-lockfail"})
@@ -673,12 +678,10 @@ def test_publish_exception_preserves_the_draft(tmp_path, monkeypatch) -> None:
         Path(rec["reply_draft"]["path"]).write_text("good answer", encoding="utf-8")
         return True
 
-    loop.run_loop(s, "beta", drive, clock=lambda: 0.0, sleep=lambda d: None,
-                  max_turns=1)
+    _wait_out_busy_file(s, drive)
     assert _reply_inbox(s, "alpha") == []
-    refused = reply_transport.reply_draft_path(s, "beta", q.id).with_suffix(".refused.md")
-    assert refused.exists()
-    assert refused.read_text(encoding="utf-8") == "good answer"
+    saved = reply_transport.reply_draft_path(s, "beta", q.id).with_suffix(".earlier.md")
+    assert saved.read_text(encoding="utf-8") == "good answer"
 
 
 # ---------------------------------------- #162: the refusal REASON is no longer discarded
@@ -689,11 +692,7 @@ def _reason_path_for(s, agent, inbound_id) -> Path:
         ".refused.reason.txt")
 
 
-def test_refusal_reason_sidecar_for_operational_exception(tmp_path, monkeypatch) -> None:
-    # #162 class (a)/(b): an operational failure inside send_operation (lock
-    # timeout, I/O) must leave a diagnosable reason beside the preserved draft,
-    # not just the bytes - reply_transport.py's own except-Exception no longer
-    # discards the exception.
+def test_refusal_reason_sidecar_for_operational_exception(tmp_path, monkeypatch, capsys) -> None:
     s = _store(tmp_path)
     q = s.send(sender="alpha", recipient="beta", kind="question", body="q?")
 
@@ -706,13 +705,11 @@ def test_refusal_reason_sidecar_for_operational_exception(tmp_path, monkeypatch)
         Path(rec["reply_draft"]["path"]).write_text("good answer", encoding="utf-8")
         return True
 
-    loop.run_loop(s, "beta", drive, clock=lambda: 0.0, sleep=lambda d: None,
-                  max_turns=1)
-    reason = _reason_path_for(s, "beta", q.id)
-    assert reason.exists()
-    text = reason.read_text(encoding="utf-8")
+    _wait_out_busy_file(s, drive)
+    text = _reason_path_for(s, "beta", q.id).read_text(encoding="utf-8")
     assert "TimeoutError" in text
     assert "lock timed out" in text
+    assert "lock timed out" in capsys.readouterr().err
 
 
 def test_refusal_reason_sidecar_for_validation_error(tmp_path, monkeypatch) -> None:
@@ -801,7 +798,7 @@ def test_successful_publish_leaves_no_reason_sidecar(tmp_path) -> None:
     assert not _reason_path_for(s, "beta", q.id).exists()
 
 
-def test_lock_timeout_during_publish_leaves_no_partial_message(tmp_path, monkeypatch) -> None:
+def test_lock_timeout_during_publish_leaves_no_partial_message(tmp_path, monkeypatch, capsys) -> None:
     # #162 review ask: a TimeoutError raised inside send_operation must not
     # produce a "total failure" notice while a PARTIAL artifact (an actually-
     # published message) exists on disk. Traced send_operation's own body
@@ -831,15 +828,14 @@ def test_lock_timeout_during_publish_leaves_no_partial_message(tmp_path, monkeyp
         Path(rec["reply_draft"]["path"]).write_text("good answer", encoding="utf-8")
         return True
 
-    loop.run_loop(s, "beta", drive, clock=lambda: 0.0, sleep=lambda d: None,
-                  max_turns=1)
+    _wait_out_busy_file(s, drive)
     # No message was published at all - not a partial artifact, not a full one.
     assert _reply_inbox(s, "alpha") == []
     assert list(s.messages_dir.glob("*.json")) == [
         p for p in s.messages_dir.glob("*.json") if p.stem == q.id
     ]
-    text = _reason_path_for(s, "beta", q.id).read_text(encoding="utf-8")
-    assert "TimeoutError" in text
+    assert "TimeoutError" in _reason_path_for(s, "beta", q.id).read_text(encoding="utf-8")
+    assert "operation-publication.lock" in capsys.readouterr().err
 
 
 # ---------------------------------------- #202 D5: preserve the interrupted draft

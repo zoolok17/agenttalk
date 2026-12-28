@@ -6,6 +6,7 @@ import argparse
 from bisect import bisect_left
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import io
 import json
@@ -446,6 +447,33 @@ def _after_durable_write(written: bool, id_value: str | None = None,
     return id_value
 
 
+def _replacement_notice(store: Store, kind: str, meta: dict) -> str | None:
+    """The one not-cancelled sentence that task and broadcast print once a replacement task is stored (#1036).
+
+    Its command runs as printed from any folder: it names the store folder and the old request's own sender, the
+    only seat that may rescind it (a lead can replace another seat's request). The folder is quoted as the
+    dead-letter retry command quotes it, in single quotes that bash and PowerShell read alike; a folder outside
+    that set of characters, or a value that is not a plain word, becomes a placeholder with a note."""
+    from agenttalk import work_tags
+
+    rid = meta.get("supersedes")
+    if kind != "task" or not rid:
+        return None
+    try:
+        requester = work_tags._opener(store.valid_messages(), rid)[0].sender
+    except (TypeError, ValueError):
+        requester = None
+    root = str(store.root)
+    ready = not root.startswith("-") and re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", root)
+    command = pc.cmd("agenttalk --root " + (shlex.quote(root) if ready else "<root>")
+                     + " rescind --from {requester} --to-request {r}", requester=requester, r=rid,
+                     lookup="the requester is the sender of the old request")
+    if not ready:
+        command += (f"  (not a ready command: <root> is "
+                    f"{pc.shown(root, pc.PATH_SHOWN_MAX_CHARACTERS, source='is the store folder this command used')})")
+    return f"Replacing a request does not cancel it. If the old work must stop, its requester should run `{command}`.\n"
+
+
 def _warn_missing_request_id(kind: str, meta: dict) -> None:
     """Soft stderr warning when a response carries no request_id.
 
@@ -635,28 +663,41 @@ def _replacement_notes(messages, agent):
             openers.setdefault(rid, []).append(message)
         target = message.meta.get("supersedes")
         if isinstance(target, str):
-            children.setdefault(target, []).append(message)
+            children.setdefault(target, set()).add(rid if isinstance(rid, str) else None)
     rows_by_recipient = {}
 
+    def dispatch(rid):
+        try:
+            return work_tags._opener(openers.get(rid, []), rid)
+        except (TypeError, ValueError):
+            return []
+
     def is_open(opener):
-        recipient = opener.recipient
-        if recipient not in rows_by_recipient:
-            rows_by_recipient[recipient] = {
+        recipient, rid = opener.recipient, opener.meta.get("request_id")
+        copies = openers.get(rid, [])
+        key = (recipient, rid if len(copies) > 1 else None)
+        if key not in rows_by_recipient:
+            view = ([m for m in messages if m not in copies or m.id == opener.id]
+                    if len(copies) > 1 else messages)
+            rows_by_recipient[key] = {
                 row.request_id: row for row in th.derive_threads(
-                    messages, agent=recipient, cursor="\uffff", closed_rids=set())
+                    view, agent=recipient, cursor="\uffff", closed_rids=set())
             }
-        row = rows_by_recipient[recipient].get(opener.meta.get("request_id"))
+        row = rows_by_recipient[key].get(rid)
         return row is not None and row.state in ("owed-inbound", "open-outbound")
 
     notes = {}
-    for rid, copies in openers.items():
-        if (rid not in children or len(copies) != 1
-                or agent not in (copies[0].sender, copies[0].recipient) or not is_open(copies[0])):
+    for rid in openers:
+        copies = dispatch(rid)
+        if not copies or rid not in children:
+            continue
+        visible = copies if agent == copies[0].sender else [m for m in copies if m.recipient == agent]
+        if not any(is_open(m) for m in visible):
             continue
         ancestor, ancestors = copies[0], {rid}
         while ancestor.meta.get("supersedes") is not None:
             parent = ancestor.meta["supersedes"]
-            if (not isinstance(parent, str) or parent in ancestors or len(openers.get(parent, [])) != 1
+            if (not isinstance(parent, str) or parent in ancestors or not dispatch(parent)
                     or len(children.get(parent, [])) != 1):
                 break
             try:
@@ -674,10 +715,11 @@ def _replacement_notes(messages, agent):
             successors = children[node]
             if len(successors) != 1:
                 break
-            next_opener = successors[0]
-            next_id = next_opener.meta.get("request_id")
-            if not isinstance(next_id, str) or next_id in seen or len(openers.get(next_id, [])) != 1:
+            next_id = next(iter(successors))
+            next_copies = dispatch(next_id) if isinstance(next_id, str) else []
+            if not next_copies or next_id in seen:
                 break
+            next_opener = next_copies[0]
             try:
                 work_tags.replacement_target(next_opener.meta, openers.get(node, []))
             except (TypeError, ValueError):
@@ -685,16 +727,18 @@ def _replacement_notes(messages, agent):
             node = next_id
             seen.add(node)
         else:
-            if node != rid and is_open(openers[node][0]):
-                end = openers[node][0]
+            ends = [m for m in dispatch(node) if is_open(m)]
+            if node != rid and ends:
+                end = next((m for m in ends if m.recipient == agent), ends[0])
+                recipients = pc.line(", ".join(sorted(m.recipient for m in ends)))
                 if copies[0].sender == agent:
-                    notes[rid] = (f"replaced by {pc.meta_text(node)} for {pc.line(end.recipient)} "
+                    notes[rid] = (f"replaced by {pc.meta_text(node)} for {recipients} "
                                   "(not cancelled; rescind it if the old work must stop)")
                 elif end.recipient == agent:
                     notes[rid] = (f"replaced by {pc.meta_text(node)} "
                                   "(not cancelled; ask the requester or answer the new request)")
                 else:
-                    notes[rid] = (f"replaced by {pc.meta_text(node)} for {pc.line(end.recipient)} "
+                    notes[rid] = (f"replaced by {pc.meta_text(node)} for {recipients} "
                                   "(not cancelled; ask the requester)")
     return notes
 
@@ -792,7 +836,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     # each other. Refuse to create a nested store unless --force says the
     # nesting is deliberate. A store at the target itself keeps the
     # existing re-init behavior (idempotent without --force).
-    if not store.initialized() and not args.force:
+    if not store._init_config_exists() and not args.force:
         found = find_stores_upward(root.parent)
         if found:
             stores = "\n".join(f"    {p / '.agenttalk'}" for p in found)
@@ -805,7 +849,7 @@ def cmd_init(args: argparse.Namespace) -> int:
             return 2
     # store.init() validates the roster (safe names + uniqueness) and
     # raises ValueError on bad input; main() converts that to exit 2.
-    created = not store.initialized()
+    created = not store._init_config_exists()
     cfg = store.init(agents, force=args.force)
     print(f"agenttalk initialized at {store.dir}")
     print(f"  agents:     {', '.join(cfg['agents'])}")
@@ -1193,10 +1237,12 @@ def _gather_status(store: Store) -> dict:
     }
     if os.name == "nt" and (
         (store.dir / psh.SELECTION_FILENAME).exists()
-        or (store.dir / "supervisor.ps1").exists()
+        or any((store.dir / name).exists() for name in ("supervisor.json", *_sup.ARTIFACT_RELATIVE_PATHS))
+        or dr._wrapper_loop_evidence(store)[0]
     ):
         try:
-            host = supervisor_lifecycle.read_selected_host(store)
+            with store._powershell_selection_lock(timeout=1.0):
+                host = supervisor_lifecycle.read_selected_host_locked(store)
             payload["powershell_host"] = {
                 **psh.selection_public_view(host),
                 "status": "warn" if host.get("_warning") else "ok",
@@ -1204,10 +1250,10 @@ def _gather_status(store: Store) -> dict:
                 "age_seconds": host.get("_age_seconds"),
             }
         except (OSError, supervisor_lifecycle.SupervisorLifecycleError) as exc:
-            payload["powershell_host"] = {
-                "status": "error",
-                "warning": str(exc),
-            }
+            warning = str(exc) if isinstance(exc, TimeoutError) else f"{psh.HANG_EFFECT} because {exc}"
+            if isinstance(exc, store_mod.LockContention):
+                warning = "The PowerShell selection lock was busy. Run agenttalk status again."
+            payload["powershell_host"] = {"status": "error", "warning": warning}
     if coordination_items:
         payload["coordination_stalls"] = coordination_items
     if quarantined:
@@ -1709,7 +1755,7 @@ def _compute_keep_floor(store: Store, cfg: dict, *, keep_count: int,
                  if isinstance(m.meta.get("request_id"), str) and m.meta["request_id"] in unfinished}
         owner.update({m.id: rid for rid in withdrawn for m in groups[rid]})
         newest = {m.recipient: m.id for m in sorted(msgs, key=lambda m: m.id)}
-        details.update(ids=ids, active=active, cursors=dict(zip(active, cursors, strict=False)),
+        details.update(ids=ids, active=active, cursors=dict(zip(active, cursors, strict=False)), groups=groups,
                        owner=owner, newest=newest, withdrawn=withdrawn, unfinished=unfinished, links=links)
     return keep_floor, capped_by, components
 
@@ -1726,6 +1772,15 @@ def _held_request(floor: str, details: dict) -> dict:
     rid = owner[pending[0]]
     name, more = pc.meta_text(rid), " Later requests may hold messages too."
     if rid in details["withdrawn"]:
+        group = details["groups"][rid]
+        older = next((pair for m in group if m.kind in OPENER_KINDS
+                      and (pair := th.cancelled_request(group, m.kind, m.sender, m.recipient, rid))
+                      and any(n.kind in OPENER_KINDS and n.id > pair[0].id and not
+                              th.cancelled_request(group, n.kind, n.sender, n.recipient, rid) for n in group)), None)
+        if older and any(state != "closed-superseded" for state in details["unfinished"].get(rid, {})):
+            return {"kind": "withdrawn", "request": rid,
+                    "text": f"request {name} kept because an older request under the same number was withdrawn "
+                            f"(message {pc.meta_text(older[0].id)}).{more}"}
         return {"kind": "withdrawn", "request": rid,
                 "text": f"request {name} has a withdrawal; its messages are kept on purpose.{more}"}
     states = details["unfinished"][rid]
@@ -2164,9 +2219,10 @@ def cmd_threads(args: argparse.Namespace) -> int:
     cfg = store.load_config()
     agent = _resolve_self(args.agent, roster=cfg.get("agents") or [])
     messages = store.valid_messages()
+    closed_rids = _closed_rids(store, agent)
     all_rows = th.derive_threads(
         messages, agent=agent, cursor=store.cursor(agent),
-        closed_rids=_closed_rids(store, agent),
+        closed_rids=closed_rids,
         retired=set(store.retired_agents()),
     )
     cnts = th.counts(all_rows)
@@ -2194,7 +2250,11 @@ def cmd_threads(args: argparse.Namespace) -> int:
 
     summary = " ".join(f"{k}={v}" for k, v in cnts.items())
     print(f"threads for {agent}:  ({summary})")
-    if not shown:
+    replacement_notes = _replacement_notes(messages, agent)
+    visible_rids = {t.request_id for t in all_rows}
+    missing_notes = {rid: note for rid, note in replacement_notes.items()
+                     if rid not in closed_rids and rid not in visible_rids}
+    if not shown and not missing_notes:
         scope = "threads" if args.all else "actionable threads"
         print(f"  (no {scope})")
         return 0
@@ -2205,7 +2265,6 @@ def cmd_threads(args: argparse.Namespace) -> int:
         "closed": "closed       ",
         "closed-superseded": "SUPERSEDED   ",
     }
-    replacement_notes = _replacement_notes(messages, agent)
     for t in shown:
         age = _format_age(t.age_seconds) if t.age_seconds is not None else "?"
         flag = " (unread)" if t.unread else ""
@@ -2236,6 +2295,8 @@ def cmd_threads(args: argparse.Namespace) -> int:
             f"  [{label.get(t.state, t.state)}] {pc.meta_text(t.request_id):<16} "
             f"{t.opener_kind:<15} peer={pc.line(t.peer):<10} age={age:<8}{subj}{flag}{bcast}{extra}"
         )
+    for rid, note in missing_notes.items():
+        print(f"  {pc.meta_text(rid)}  {note}")
     return 0
 
 
@@ -2431,7 +2492,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"dead-letter: {payload['dead_lettered_count']} poison message(s) "
               "(see `agenttalk dead-letter list`; recoverable via requeue)")
     if payload.get("reply_refused_count"):
-        print(f"reply-refused: {payload['reply_refused_count']} refused reply draft(s) "
+        print(f"reply-refused: {payload['reply_refused_count']} answer(s) not confirmed as sent "
               "(see `agenttalk reply-refusal list`; draft bytes preserved, resolvable)")
     for a in payload["agents"]:
         cursor = a["cursor"] or "(none)"
@@ -2801,7 +2862,13 @@ def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor
         if kind != "task-response":
             raise
         rid = meta.get("request_id")
-        requester = anchor.sender if anchor is not None and anchor.meta.get("request_id") == rid else recipient
+        if anchor is None and meta.get("in_reply_to") and store is not None:  # a send correlated by message id (#1040)
+            messages = store.valid_messages() if messages is None else messages
+            anchor = next((m for m in messages if m.id == meta["in_reply_to"]), None)
+            rid = rid or (anchor.meta.get("request_id") if anchor is not None else None)
+        # send: the seat it really goes to (an in_reply_to anchor gives only the request id); reply: the anchor's sender
+        requester = recipient if recipient is not None else (
+            anchor.sender if anchor is not None and anchor.meta.get("request_id") == rid else None)
         if requester is not None:
             from agenttalk import work_tags
 
@@ -2811,8 +2878,14 @@ def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor
                 copies = work_tags._opener(messages, rid) if rid else [anchor]
             except (TypeError, ValueError):
                 copies = []
-            if any(m.kind == "review-request" and m.recipient == sender and m.sender == requester
-                   for m in copies if m is not None):
+            review = next((m for m in copies if m is not None and m.kind == "review-request"
+                           and m.recipient == sender and m.sender == requester), None)
+            if review is not None:
+                # a rescinded request refuses every typed answer (exit 3): offer only the plain reply (#1040)
+                group = [m for m in messages or [] if m.meta.get("request_id") == review.meta.get("request_id")]
+                rescind = th._find_superseding_rescind(group, review.sender, review.id)
+                if rescind is not None:
+                    raise ValueError(f"{exc}\n{_rescinded_hint('review request', rescind.sender, review)}") from None
                 raise ValueError(f"{exc}\n{_review_request_hint()}") from None
         raise ValueError(
             f"{exc}\nA task reply takes status accepted, declined or done. For a review task, "
@@ -2820,6 +2893,28 @@ def _validate_response_status_with_guidance(kind, meta, *, messages=None, anchor
             "for design, build or fix, verdict=done."
         ) from None
 
+
+def _rescinded_hint(what: str, by: str, opener) -> str:
+    """Advice for a typed answer to a rescinded request (#1040): it is refused (exit 3), a plain reply is not. The
+    reply names the withdrawn request itself, so it reaches its sender even when others ask under the same number."""
+    refused = next(kind for kind, work in th.RESPONSE_TO_OPENER.items() if work == opener.kind).replace("-", " ")
+    return (
+        f"This {what} was rescinded by {pc.meta_text(by)}: a {refused} to it is refused "
+        "(exit 3), so there is no work to answer. A plain reply still goes through, for example to say you saw "
+        f"the withdrawal: `{pc.cmd('agenttalk reply --to-id {m} --file <message-file>', m=opener.id)}`."
+    )
+
+def _validate_review_evidence(store, kind, meta, sender, recipient):
+    try:
+        gate_mod.validate_review_result_evidence(kind, meta)
+    except ValueError:
+        from agenttalk import work_tags
+        history = store.valid_messages()
+        rid = work_tags.answer_request(meta, next((m for m in history if m.id == meta.get("in_reply_to")), None))
+        if cancelled := th.cancelled_request(history, "review-request", recipient, sender, rid):
+            raise store_mod.RescindedResponseRefused(f"request {pc.meta_text(rid)} was rescinded by "
+            f"{pc.meta_text(cancelled[1].sender)} at {pc.meta_text(cancelled[1].ts)}; nothing was published") from None
+        raise
 
 def _review_request_hint() -> str:
     from agenttalk import work_tags
@@ -2901,7 +2996,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     )
     _warn_missing_request_id(args.kind, meta)
     _validate_response_status_with_guidance(args.kind, meta, store=store, recipient=recipient, sender=sender)
-    gate_mod.validate_review_result_evidence(args.kind, meta)
+    _validate_review_evidence(store, args.kind, meta, sender, recipient)
     owed_notices: list[str | None] = []
     msg = store.send(
         sender=sender,
@@ -3326,6 +3421,9 @@ def cmd_check(args: argparse.Namespace) -> int:
         else:
             shown_rid = rid if pc.is_plain(rid) else pc.shown(rid, source=pc.SUPPLIED_SOURCE)
             print(f"unknown     {shown_rid}")
+            note = _replacement_notes(messages, agent).get(rid)
+            if note:
+                print(f"  {note}")
             sys.stderr.write(
                 f"agenttalk check: no thread {rid!r} is visible to {agent} — "
                 f"check the id (`{pc.cmd('agenttalk threads --for {n} --all', n=agent)}`) and "
@@ -3969,6 +4067,10 @@ def _allowed_git_write(argv: list[str]) -> bool:
     return False
 
 
+class _GuardRefusal(str):
+    """A removal refused because of what stands in the folder: no caller adds advice that would remove it (#790)."""
+
+
 def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, str, str]:
     """Run a narrowly allowlisted mutating git command.
 
@@ -3997,6 +4099,12 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
             if not present and not absolute:
                 raise ValueError("missing relative worktree path")
             if present:
+                entry = _removal_target_entry(target)  # #790: the entry itself, never what it points to
+                if _entry_names_another_place(entry):
+                    return 1, "", _GuardRefusal(
+                        f"the worktree folder {pc.line(str(target))} is a link or junction, so it was not followed and "
+                        "nothing was removed; look at where it points, remove the link itself (not what it points "
+                        "to), then run the cleanup again")
                 rc, toplevel = _git(target, ["rev-parse", "--show-toplevel"])
                 toplevel = toplevel.strip()
                 if (
@@ -4024,9 +4132,20 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
             try:
                 hazard = _lane_checkout_hazard(str(target))
             except OSError:
-                return 1, "", "could not look inside the worktree for a store or a link; the worktree was not removed"
+                return 1, "", _GuardRefusal(
+                    "could not look inside the worktree for a store or a link; the worktree was not removed")
             if hazard is not None:
-                return 1, "", _lane_checkout_hazard_text(hazard)
+                return 1, "", _GuardRefusal(_lane_checkout_hazard_text(hazard))
+            # #790: the checks above take time; just before Git runs, the folder must still be the one they read.
+            try:
+                again = _removal_target_entry(target)
+            except OSError:
+                again = None
+            if (again is None or _entry_names_another_place(again)
+                    or (again.st_dev, again.st_ino) != (entry.st_dev, entry.st_ino)):
+                return 1, "", _GuardRefusal(
+                    f"the worktree folder {pc.line(str(target))} changed while it was being checked (it was replaced, "
+                    "or it is now a link or junction); nothing was removed; run the cleanup again")
         # Git gets its own final untracked-file check; callers still submit only the narrow allowed shape.
         execution_argv = ["-c", "status.showUntrackedFiles=all", *argv[:3], str(target)]
     env = dict(os.environ)
@@ -5881,6 +6000,14 @@ def _cleanup_failed_provision(
             + base_note
         )
 
+    def which_branch(kept=""):
+        save = "; once the folder can be looked into, save or move any work in it"
+        name = f"; setup asked for the branch {pc.line(lane_mod.lane_branch(lane_id))}"
+        name += ", and this cleanup did not delete it"
+        return name + (save if "it is, or holds, a folder that could not be looked into:" in kept else "")
+
+    if add_timed_out and (kept := _lane_by_hand(str(created_path), "")):
+        return "branch kept: setup timed out; automatic folder cleanup was skipped; " + kept + which_branch(kept)
     if add_timed_out:
         # Killing Git does not establish that a hook stopped or that checkout finished its index.
         commands, command_note = pc.cmds(
@@ -5947,6 +6074,7 @@ def _cleanup_failed_provision(
     worktree_removed = created_path is None
     removal_succeeded = False
     checkout_locked = False
+    guard_refused = False
     ownership_uncertain = False
     branch_elsewhere: list[str] = []
     if created_path is not None:
@@ -5983,6 +6111,7 @@ def _cleanup_failed_provision(
                 worktree_removed = removal_succeeded
                 if rc != 0:
                     removal_error = err.strip() or str(rc)
+                    guard_refused = isinstance(err, _GuardRefusal)
                     not_a_worktree = not out.strip() and err.strip() in {
                         f"fatal: '{created_path}' is not a working tree",
                         f"fatal: '{created_path.as_posix()}' is not a working tree",
@@ -6048,6 +6177,11 @@ def _cleanup_failed_provision(
             + branch_advice(commands)
             + (f"; {command_note}" if command_note else "")
         )
+    elif cleanup_branch and guard_refused:
+        notes.append("branch kept: the worktree was not removed" + which_branch())  # no step beyond the reason (#790)
+    elif cleanup_branch and not worktree_removed and (kept := _lane_by_hand(str(created_path), "")):
+        notes.append("branch kept: the worktree was not removed; " + kept + which_branch(kept)
+                     + ("; Git still has a locked record of this checkout" if checkout_locked else ""))
     elif cleanup_branch and not worktree_removed:
         steps = [
             "git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}",
@@ -6295,8 +6429,8 @@ def _lane_checkout_outside_store(store, *folders: str) -> str | None:
 def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
     """What inside a checkout would make removing it delete something that is not the checkout's own, as
     `(kind, path)`, or None. Two kinds, found in one walk (links are not descended into; only the checkout root's own
-    `.git` entry is skipped, by its exact place: any other folder named `.git`, such as a nested repository's, is
-    walked like every other folder, because it can hold anything, a store included, and the removal deletes it):
+    `.git` FILE is skipped, by its exact place; anything else there raises OSError. Any other folder named `.git`, as
+    a nested repository has, is walked like every folder: it can hold a store, and the removal deletes it):
 
     - "store": an `.agenttalk` folder (any letter case) at the checkout's root or anywhere below it. A store made inside
       a lane checkout (agenttalk was initialised there, by hand or by a hook) is store data, which Git ignores, so the
@@ -6308,7 +6442,8 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
       ignored junction is invisible to `git status`. On other systems Git removes a symbolic link without following it,
       so only the store-named link counts there.
 
-    A folder that cannot be read raises OSError: it is not known to be free of either."""
+    A folder that cannot be read raises OSError: it is not known to be free of either. So does, without being
+    listed, a folder that Windows marks as special and that is not a link (a cloud folder, for example)."""
     root_real = _strict_real(folder).rstrip(os.sep) + os.sep  # fails (OSError) when the checkout cannot be resolved
     pending = [folder]
     while pending:
@@ -6316,9 +6451,19 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
         with os.scandir(current) as entries:
             for entry in entries:
                 if current == folder and os.path.normcase(entry.name) == os.path.normcase(".git"):
+                    if not entry.is_file(follow_symlinks=False):  # a folder or a link there can hide anything
+                        raise OSError(f"{entry.path} is not an ordinary file, so it was not looked into")
                     continue  # the checkout's own Git metadata only (a file in a linked checkout), see the docstring
                 info = entry.stat(follow_symlinks=False)
                 attributes = getattr(info, "st_file_attributes", 0)
+                # A cloud folder can hide a store. Even listing it can ask for more names or return too few.
+                # Windows can hide the reparse bit (0x400) but still report recall on data access (0x400000).
+                # 0x40000 is not checked: Windows gives that one value two names, "recall on open" (only in
+                # listings) and "has extended attributes", so the bit alone does not tell which is meant.
+                if (attributes & (0x400 | 0x400000) and stat.S_ISDIR(info.st_mode)
+                        and not _entry_names_another_place(info)):
+                    raise OSError(f"{entry.path} is a cloud folder or another special folder and was therefore "
+                                  "not looked into")
                 is_link = stat.S_ISLNK(info.st_mode) or bool(attributes & 0x400)  # 0x400: a reparse point
                 if is_link:
                     if _is_store_folder_name(entry.name):
@@ -6339,6 +6484,19 @@ def _lane_checkout_hazard(folder: str) -> tuple[str, str] | None:
     return None
 
 
+def _lane_by_hand(folder: str, advice: str) -> str:
+    """`advice` to remove `folder` by hand, only if a look now finds nothing that would be lost with it (#790)."""
+    try:
+        if not _lane_entry_present(Path(folder)):
+            return advice
+        link = _entry_names_another_place(_removal_target_entry(Path(folder)))
+        found = ("link", folder) if link else _lane_checkout_hazard(folder)
+    except (OSError, ValueError):
+        found = ("folder that could not be looked into", folder)
+    return advice if found is None else (
+        f"do not remove {pc.line(folder)} by hand: it is, or holds, a {found[0]}: {pc.line(found[1])}")
+
+
 def _lane_checkout_holds_a_store(folder: str) -> str | None:
     """The first `.agenttalk` folder (a real one, not a link) at the checkout's root or anywhere below it, or None."""
     hazard = _lane_checkout_hazard(folder)
@@ -6352,26 +6510,25 @@ def _lane_checkout_hazard_text(hazard: tuple[str, str]) -> str:
     return (
         f"this checkout holds a directory link, {pc.line(found)}, that points out of it (or cannot be followed) and "
         "that removing the checkout can follow, deleting what it points at, so it was left alone. If the checkout is "
-        "no longer needed: inspect where the link leads, remove the link itself (not what it points at), remove the "
-        "checkout with `git worktree remove` (naming that folder), then retire the lane with "
-        "`lane abandon --acknowledge-missing-worktree`")
+        "no longer needed: inspect where the link leads, remove the link itself (not what it points at), then "
+        "run the cleanup again")
 
 
 def _lane_checkout_holds_a_store_text(found: str) -> str:
     return (
         f"this checkout holds a store of its own, {pc.line(found)}, which Git ignores and which would be deleted with "
         "the checkout, so it was left alone. If the checkout is no longer needed: inspect that store, save what you "
-        "need, remove the store folder yourself, remove the checkout with `git worktree remove` (naming that "
-        "folder), then retire the lane with `lane abandon --acknowledge-missing-worktree`")
+        "need, remove the store folder yourself, then run the cleanup again")
 
 
 def _lane_checkout_not_ours_text(store, folder: str) -> str:
     return (
         f"this checkout, {pc.line(folder)}, is not inside this store's folder {pc.line(str(store.root))}, so this "
         "store cannot show that it made it (a lane checkout is always made inside its own store's folder; this one "
-        "may belong to another store that shares the repository), and it was left alone. If it really is this lane's: "
-        "inspect it, save any ignored files, remove it yourself with `git worktree remove` (naming that folder), then "
-        "retire the lane with `lane abandon --acknowledge-missing-worktree`")
+        "may belong to another store that shares the repository), and it was left alone; " + _lane_by_hand(
+            folder, "if it really is this lane's: inspect it, save any ignored files, remove it yourself with `git "
+            "worktree remove` (naming that folder), then retire the lane with "
+            "`lane abandon --acknowledge-missing-worktree`"))
 
 
 def _lane_checkout_unexamined_text(store, folder: str, detail: str) -> str:
@@ -6542,8 +6699,8 @@ def _verify_lane_worktree(
             hazard = _lane_checkout_hazard(toplevel)
         except OSError as exc:
             raise lane_mod.LaneError(
-                f"the inside of this checkout could not be read ({pc.line(str(exc))}), so it is not known that it "
-                "holds no store of its own and no link out of it; it was left alone") from exc
+                f"the inside of this checkout could not be fully checked ({pc.line(str(exc))}), so it is not known "
+                "that it holds no store of its own and no link out of it; it was left alone") from exc
         if hazard is not None:
             raise lane_mod.LaneError(_lane_checkout_hazard_text(hazard))
     stored_c = lane.get("worktree_toplevel_canonical")
@@ -6744,6 +6901,20 @@ def _lane_path_present(path: Path) -> bool:
     except FileNotFoundError:
         return False
     raise OSError(f"{path.name}: a link whose target is missing")
+
+
+def _removal_target_entry(path: Path):
+    """The removal target's own entry (a link is never followed). Kept apart as a seam for tests (#790)."""
+    return os.lstat(path)
+
+
+def _entry_names_another_place(info) -> bool:
+    """A symbolic link, or a Windows reparse point whose tag is a name surrogate (bit 0x20000000: junctions and
+    symbolic links). Other reparse points, such as a cloud-storage placeholder, are ordinary folders here (#790)."""
+    if stat.S_ISLNK(getattr(info, "st_mode", 0)):
+        return True
+    reparse = getattr(info, "st_file_attributes", 0) & 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+    return bool(reparse and getattr(info, "st_reparse_tag", 0) & 0x20000000)
 
 
 def _lane_entry_present(path: Path) -> bool:
@@ -7156,10 +7327,12 @@ def _same_folder(a: str, b: str) -> bool:
 def _other_checkouts_text(paths: list[str]) -> str:
     """Why a branch is kept while another registered worktree has it checked out."""
     where = ", ".join(repr(path) for path in paths)
+    blocked = next(filter(None, (_lane_by_hand(path, "") for path in paths)), "")
+    step = "Check out another branch in each folder named here" if blocked else (
+        "For each folder named here, remove the worktree (`git worktree remove`) or check out another branch there")
     return (
         f"branch is also checked out in another registered worktree ({where}); deleting it would leave that checkout "
-        "without a branch. Remove that worktree (`git worktree remove`) or check out another branch there, then run "
-        "`lane gc --delete` again")
+        f"without a branch. {step}, then run `lane gc --delete` again" + (f"; {blocked}" if blocked else ""))
 
 
 def _lane_changed(store, lane_id: str, seen: dict | None) -> bool:
@@ -7184,8 +7357,8 @@ def _lane_unlisted_checkout_evidence(store, lane_id: str, lane: dict | None) -> 
         if _lane_entry_present(Path(stored)):
             return (f"the lane's stored worktree folder {stored!r} still exists, but Git does not list it as a "
                     "worktree of this branch (its Git record was pruned or the folder was moved). Check the folder "
-                    "by hand; once it is finished with, remove it yourself, and `lane gc --delete` can then delete "
-                    "the branch")
+                    "by hand; " + _lane_by_hand(stored, "once it is finished with, remove it yourself, and "
+                    "`lane gc --delete` can then delete the branch"))
     except OSError:
         return (f"the lane's stored worktree folder {stored!r} cannot be checked, so it is not known whether a "
                 "checkout of this branch is still there; check it by hand")
@@ -7446,6 +7619,8 @@ def _lane_absolute_canonical(store, lane: dict) -> str | None:
 
 
 _LANE_CANNOT_COMPLETE_REPORT = "this version cannot complete this delivery; the evidence is kept; report it"
+# What `lane status` found in THIS run; a stored field of the same name is never printed as one (#778, #793).
+_LANE_FINDING_FIELDS = ("checkout_path_error", "record_key", "identity_problem")
 
 
 def _lane_row_delivery_unlocatable(store, row) -> bool:
@@ -7612,7 +7787,16 @@ def _lane_checkpoint_publication(store, lane_id: str, pending: dict, artifact: P
 
 
 def _lane_checkpoint_cleanup(store, lane_id: str, pending: dict, *,
-                             success: bool, error: str | None = None) -> None:
+                             success: bool, error: str | None = None, folder: str | None = None, branch=None) -> bool:
+    """Save how the cleanup ended; returns True while it is still pending."""
+    if folder is not None:  # #787: done only when the folder is gone and Git no longer lists it
+        listed = _worktree_records(store.root)
+        if listed is None or os.path.lexists(folder) or any(
+                _same_folder(r.get("worktree", ""), folder) or r.get("branch", "") == branch for r in listed):
+            success, error = False, (f"could not confirm that the checkout {pc.line(folder)} is gone and unlisted; see "
+                                     "`git worktree list` and `git worktree prune`, then deliver again")
+            sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: "
+                             f"{error}.\n")
     with store._config_lock():
         data = lane_mod.load_lanes(store)
         lane = (data.get("lanes") or {}).get(lane_id)
@@ -7628,6 +7812,7 @@ def _lane_checkpoint_cleanup(store, lane_id: str, pending: dict, *,
         else:
             lane.pop("worktree_cleanup_error", None)
         lane_mod.save_lanes(store, data)
+    return not success
 
 
 def _lane_remove_prepared(store, pending: dict) -> None:
@@ -8301,6 +8486,12 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
     if not isinstance(wt_raw, str) or not wt_raw:
         _lane_checkpoint_cleanup(store, lane_id, pending, success=True)
         return artifact, False, delivered_head
+    unsure_branch = None  # #787: the lane's branch, when no full path is saved
+    if not lane_mod.path_is_absolute(wt_raw):  # never read from the folder the command was typed in
+        full = _lane_absolute_canonical(store, cleanup_lane)
+        unsure_branch = None if full else lane_mod.lane_ref(lane_id)
+        wt_raw = full or (wt_raw if Path(wt_raw).anchor else str(store.root.absolute() / wt_raw))
+    read_lane = {**cleanup_lane, "worktree_path": wt_raw}
     try:
         # One absolute folder for the look, the verification and the removal below: the original spelling is never
         # read again against another folder.
@@ -8320,15 +8511,15 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
             "removed.\n")
         return artifact, True, delivered_head
     if not wt_there:
-        _lane_checkpoint_cleanup(store, lane_id, pending, success=True)
-        return artifact, False, delivered_head
-    in_use = _lane_worktree_launch_use(store, cleanup_lane)
+        left = _lane_checkpoint_cleanup(store, lane_id, pending, success=True, folder=wt_raw, branch=unsure_branch)
+        return artifact, left, delivered_head
+    in_use = _lane_worktree_launch_use(store, read_lane)
     if in_use is not None:
         sys.stderr.write(
             f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {in_use}.\n")
         return artifact, True, delivered_head
     try:
-        provenance = _verify_lane_worktree(store, cleanup_lane, lane_id=lane_id, store_owned=True, for_removal=True)
+        provenance = _verify_lane_worktree(store, read_lane, lane_id=lane_id, store_owned=True, for_removal=True)
         if provenance.get("head") != pending.get("head_sha"):
             raise lane_mod.LaneError("worktree HEAD changed before teardown")
         with store._config_lock():  # every lane writer takes this lock: none gets in between the look and the removal
@@ -8342,12 +8533,16 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
                 store, lane_id, pending, success=False,
                 error=err.strip() or f"git worktree remove rc={rc}",
             )
+            sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: "
+                             f"{err.strip()}.\n")
             return artifact, True, delivered_head
     except (lane_mod.LaneError, GitWriteError) as exc:
         _lane_checkpoint_cleanup(store, lane_id, pending, success=False, error=str(exc))
+        sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: "
+                         f"{str(exc).rstrip('.')}.\n")
         return artifact, True, delivered_head
-    _lane_checkpoint_cleanup(store, lane_id, pending, success=True)
-    return artifact, False, delivered_head
+    left = _lane_checkpoint_cleanup(store, lane_id, pending, success=True, folder=wt_raw, branch=unsure_branch)
+    return artifact, left, delivered_head
 
 
 def _store_repository_refusal(command: str, root) -> int | None:
@@ -8743,6 +8938,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 with store._exclusive_lock(
                         _lane_transaction_lock_path(store, args.id),
                         what=f"lane {args.id} delivery transaction lock"):
+                    lane_mod.require_writable_checkout(lane_snapshot, lane_id=args.id)  # every save below would fail
                     if lane_mod.checkout_issue(lane_snapshot, root=store.root):
                         pending = lane_snapshot.get("publish_pending")
                         if (not isinstance(pending, dict)
@@ -9258,8 +9454,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                                 marker = next((k for k in ("prunable", "locked") if k in record), "registered")
                                 raise lane_mod.LaneError(
                                     f"Git registers its checkout at {pc.line(record['worktree'])!r} ({marker}); "
-                                    "inspect and save its work, then repair worktree_path or remove its registration "
-                                    "with git worktree remove or git worktree prune if gone; nothing was acknowledged")
+                                    "inspect and save its work; " + _lane_by_hand(record["worktree"],
+                                        "then repair worktree_path or remove its registration with git worktree remove "
+                                        "or git worktree prune if gone") + "; nothing was acknowledged")
                     # Launches are matched by the registry key just validated, never by a `lane_id` written inside
                     # the (possibly damaged) record, which can name another lane or none.
                     keyed = {**lane, "lane_id": lane_id}
@@ -9366,7 +9563,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         if kept_reason is not None:
             sys.stderr.write(
                 f"agenttalk lane abandon: lane {lane_id} is abandoned, but its worktree cleanup is not finished: "
-                f"{_lane_kept_text(kept_reason)}.\n")
+                f"{_lane_kept_text(kept_reason)}.\n" + ("" if os.path.lexists(str(lane.get("worktree_path"))) else
+                f"If the folder is gone: `lane abandon --id {lane_id} --acknowledge-missing-worktree`.\n"))
         print(f"abandoned lane {lane_id}" + ("; branch deleted" if deleted else ""))
         return 0
 
@@ -9446,7 +9644,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 safe, reason = False, wt_reason
             # A registered worktree that gc did not remove keeps the branch, whether or not its folder exists: a missing
             # folder can also mean it was moved or redirected, and Git then still lists the old path.
-            kept_reason = (
+            hand_advice = kept_reason = (
                 "branch is checked out in a registered worktree that was kept. If its folder was moved, "
                 "`git worktree repair <new folder>` only mends Git's record; it does not change the path stored in the "
                 "lane, so gc will keep it still. Check the checkout by hand; once it is finished with, remove it "
@@ -9495,6 +9693,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                         item["worktree_removed"] = rc1 == 0
                         if rc1 != 0:
                             item["remove_error"] = err1.strip()
+                            if isinstance(err1, _GuardRefusal):  # #790: the guard's words, no advice to remove by hand
+                                kept_reason = f"the worktree was not removed: {item['remove_error']}"
                     except GitWriteError as e:
                         item["worktree_removed"] = False
                         item["remove_error"] = str(e)
@@ -9541,6 +9741,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                                 "whether the branch still exists could not be established after Git did not delete it; "
                                 "check the branch with `git show-ref` in the store before trying again"
                             )
+            if item["reason"] is hand_advice:  # only the text above tells a person to remove the folder
+                item["reason"] = _lane_by_hand(wt_path, item["reason"])
             items.append(item)
         claims.close()
         if getattr(args, "json", False):
@@ -9587,6 +9789,10 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     lane_mod.require_checkout_paths(row, lane_id=lane_id, root=store.root)
                 except lane_mod.LaneError as exc:
                     found[id(row)] = str(exc)
+                    if lane_mod.row_identity_reason(lane_id, row):  # #793: refused by every command, so no step
+                        field, reason, _ = lane_mod.checkout_issue_advice(row, lane_id=lane_id, root=store.root)
+                        found[id(row)] = (f"lanes.json lane {lane_id!r}: checkout path {field} {reason}; no step until "
+                                          "the record's lane id matches the name it is stored under")
                     damaged.append(row)
 
         # Decided on the record BEFORE text or JSON is chosen, so both say the same thing. A valid committed final
@@ -9602,9 +9808,12 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     unfinishable[id(lane)] = (state, f"{state_detail} ({_LANE_CANNOT_COMPLETE_REPORT})")
 
         def shown(row: dict) -> dict:
-            view = {name: value for name, value in row.items() if name != "checkout_path_error"}
+            view = {name: value for name, value in row.items() if name not in _LANE_FINDING_FIELDS}
             if id(row) in found and id(row) not in unfinishable:
                 view["checkout_path_error"] = found[id(row)]
+            key = next((key for key, stored in (data.get("lanes") or {}).items() if stored is row), None)
+            if key is not None and (why := lane_mod.row_identity_reason(key, row)) is not None:  # #793: JSON too
+                view["record_key"], view["identity_problem"] = key, why
             return view
 
         # #834: the text names each lane by its registry key, and marks a record whose inside id is not that key.
@@ -9691,16 +9900,21 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             print(f"recovery lanes ({len(recovery)}):")
             for lane, key in zip(recovery, recovery_keys, strict=True):
                 # `lane recover` refuses a lane whose publication is complete (only its cleanup is pending), so the
-                # step named there is `lane deliver` alone. If the cleanup marker is not an explicit true or false
-                # (null, missing, 0, ""), `lane deliver` reads it as "nothing pending", exits 0 and leaves it as it
-                # is, and no other command changes it: the only step that works is to set the field in the lane's
-                # record, so that is what is printed.
-                if recovery_found.get(key):
+                # step named there is `lane deliver` alone. `lane deliver` reads a cleanup marker that is no explicit
+                # true or false as yes or no. Read as no (null, missing, 0, ""), it exits 0 and leaves the marker as it
+                # is, and no other command changes it: the only step that works is to set the field by hand.
+                if recovery_found.get(key) or key in identity:
                     # `lane deliver` refuses on a damaged row: its damage message carries the step. A committed final
                     # that cannot be completed has no step at all: its recovery detail is the report.
                     step = None
                 elif lane_mod.delivery_recovery_required(lane):
-                    step = "run `lane deliver` or `lane recover`"
+                    # A delivered lane with no saved publication record cannot be delivered again, only recovered.
+                    lost = (lane.get("status") == lane_mod.STATUS_DELIVERED
+                            and not isinstance(lane.get("publish_pending"), dict))
+                    step = "run `lane recover`" if lost else "run `lane deliver` or `lane recover`"
+                elif not isinstance(lane.get("cleanup_pending"), bool) and lane.get("cleanup_pending"):
+                    step = (f"run `lane deliver` to remove the checkout; to keep it, first set cleanup_pending to "
+                            f"`false` in lanes.json lane {key!r} (`lane deliver` reads this value as yes)")
                 elif lane.get("cleanup_pending") is not True and lane.get("cleanup_pending") is not False:
                     step = (
                         f"no command repairs this: edit lanes.json lane {key!r} and set cleanup_pending to `true` if "
@@ -9719,7 +9933,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 # for a row the shared damage check does not find damaged.
                 hint = (
                     ""
-                    if id(lane) in found
+                    if id(lane) in found or lane_id in identity
                     else f" (if the worktree is gone: `lane abandon --id {lane_id} --acknowledge-missing-worktree`)"
                 )
                 print(f"  {lane_id}: {state} - {lane.get('worktree_cleanup_error') or 'no reason saved'}{hint}")
@@ -11020,6 +11234,9 @@ def cmd_escalate(args: argparse.Namespace) -> int:
                 meta=meta,
             )
             published = True
+    except store_mod.AnsweredGroupQuestionRefused as exc:
+        sys.stderr.write(f"agenttalk escalate: {exc}.\n")
+        return 3
     except ValueError as exc:
         sys.stderr.write(f"agenttalk escalate: {exc}.\n")
         return 2
@@ -11093,7 +11310,7 @@ def _collect_attention_items(store: Store, *, for_agent: str | None, roster: lis
     try:
         holds = [h for a in roster if (h := store.read_config_blocked_hold(a))]
         items += A.config_blocked_items(holds, store.protected_agents(),
-                                        store.operator_facing() or store.sole_lead())
+                                        store.operator_facing() or store.sole_lead(), store.operator_facing())
     except Exception as e:  # noqa: BLE001
         items.append(A.source_error_item("config_blocked", str(e)))
     # questions an agent is stopped at (#1314)
@@ -12016,10 +12233,20 @@ def cmd_task(args: argparse.Namespace) -> int:
         not_started = _never_started(store, recipient)
         if not getattr(args, "force", False):
             if not_started:
+                # #1245: name both ways in full, each with what to check before the same task is sent again.
                 sys.stderr.write(
                     f"agenttalk task: refusing — {recipient} has not started yet "
-                    "with no heartbeat and no health record; start it first, or use --force "
-                    f"to queue the task for when it starts with agenttalk {floor} or later.\n")
+                    "(no heartbeat and no health record), so it is not known whether it runs "
+                    f"agenttalk {floor} or later, which a task needs. Two ways on:\n"
+                    "  - if agenttalk runs this agent for you (agenttalk wrap): start it, then check with "
+                    f"`agenttalk status --json` that its health shows agenttalk_version {floor} or later, and send "
+                    "the same task again. An older version: upgrade agenttalk there and restart the agent. Do not use "
+                    "--force for it. No health record: restart the agent, so that its wrapper writes a fresh one, and "
+                    "check again; still none (the wrapper does not say why): check with `agenttalk --version`, where "
+                    f"the wrapper runs, that it shows {floor} or later, then send the same task again with --force;\n"
+                    "  - if you start this agent by hand: check there with `agenttalk --version` that "
+                    f"it shows {floor} or later, then send the same task again with --force "
+                    "(it waits until the agent reads it).\n")
                 return 2
             if problem:
                 sys.stderr.write(
@@ -12065,11 +12292,7 @@ def cmd_task(args: argparse.Namespace) -> int:
         subject=args.subject or "",
         meta=meta,
     )
-    replacement_notice = (
-        f"Replacing a request does not cancel it. If the old work must stop, its requester should run "
-        f"rescind --to-request {pc.meta_text(meta['supersedes'])}.\n"
-        if meta.get("supersedes") else None
-    )
+    replacement_notice = _replacement_notice(store, "task", meta)
     minted_id = _after_durable_write(True, minted_id, force_notice, replacement_notice)
     _print_autogen_request_id("task", minted_id, quiet=args.quiet)
     if not args.quiet:
@@ -12386,6 +12609,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
     # recast) - it is deferred through `_after_durable_write`, below, once
     # the fan-out this notice describes has actually written at least one copy.
     force_notice = check_task_dispatch(args.kind, audience=recipients)
+    replacement_notice = _replacement_notice(store, args.kind, meta_base)
     # broadcast OWNS the correlation id: request_id and broadcast_id are
     # always the SAME value, so the id we print is exactly what recipients
     # echo with `reply --to-request`. Pop any user-supplied keys (a stale
@@ -12505,7 +12729,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         # refused/failed fan-out (delivered empty) must not carry a freshly
         # minted id that reads as proof of an existing, resumable request.
         # Partial delivery keeps its id (it IS resumable with `--resume`).
-        manifest_id = _after_durable_write(bool(delivered), bid, force_notice)
+        manifest_id = _after_durable_write(bool(delivered), bid, force_notice, replacement_notice)
         if getattr(args, "json", False):
             print(json.dumps({"batch_id": manifest_id, "delivered": delivered,
                               "missed": missed}, indent=2))
@@ -12533,7 +12757,7 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 f"broadcast.\n"
             )
         return 5
-    bid = _after_durable_write(True, bid, force_notice)
+    bid = _after_durable_write(True, bid, force_notice, replacement_notice)
     if not args.quiet:
         print(
             f"(broadcast {bid} [{args.kind}] {sender} -> @{audience_label}: "
@@ -13891,10 +14115,15 @@ def cmd_ack(args: argparse.Namespace) -> int:
             from agenttalk.wrapper.obligations import LedgerContended, LedgerUnreadable, damaged_records
 
             where = f"agenttalk ack: could not record the close of thread[{agent}:{pc.meta_text(rid)}]"
-            if isinstance(e, LedgerUnreadable) and not isinstance(e, LedgerContended):  # #1165: again never helps
+            # #1351: the system refused the read (the error's cause); the file is free again soon
+            if isinstance(e, LedgerUnreadable) and isinstance(e.__cause__, PermissionError):
+                sys.stderr.write(f"{where}: {pc.line(damaged_records(store, e, busy=True))}; nothing was closed. "
+                                 "Run the same command again.\n")
+            elif isinstance(e, LedgerUnreadable) and not isinstance(e, LedgerContended):  # #1165: again never helps
                 sys.stderr.write(f"{where}: {pc.line(damaged_records(store, e))} ({pc.line(str(e))}); nothing was "
-                                 "closed. Running the command again does not help until that is repaired; "
-                                 "`agenttalk doctor` names the file.\n")
+                                 "closed, on purpose: a close is recorded only in whole record files. Running the "
+                                 "command again does not help until a good copy is back, for example from a backup "
+                                 "made with `agenttalk backup`; `agenttalk doctor` names the file.\n")
             else:
                 sys.stderr.write(f"{where} ({pc.line(str(e))}); nothing was closed. Run the same command again.\n")
             return 2
@@ -14226,7 +14455,7 @@ def cmd_transcript(args: argparse.Namespace) -> int:
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Health check: did the user wire everything up correctly?"""
     root = Path(args.root).resolve() if getattr(args, "root", None) else None
-    report = dr.run(root)
+    report = dr.run(root) if args.settings_file is None else dr.run(root, settings_file=Path(args.settings_file))
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:
@@ -14903,7 +15132,7 @@ def cmd_janitor(args: argparse.Namespace) -> int:
     store_mod.check_store_fence(root)          # before its config is read
     if (code := _store_repository_refusal("janitor", root)) is not None:  # the store's own repository (#946)
         return code
-    cfg = janitormod.JanitorConfig.load(root)
+    cfg = janitormod.JanitorConfig.load(root, check_roots=True)
     releasing = getattr(args, "release", None) is not None or getattr(args, "release_report", False)
     origin = "origin"
     listing = None
@@ -15164,10 +15393,20 @@ def _resolve_reply_anchor(
             kinds = [m.kind for m in inbox if (m.meta or {}).get("request_id") == to_request]
             sent = next((k for k in reversed(kinds) if k in th.RESPONSE_TO_OPENER.values()), None)
             fits = next((r for r, o in th.RESPONSE_TO_OPENER.items() if o == sent), None)
-            hint = _review_request_hint() if sent == "review-request" else f"This {sent} needs --kind {fits}."
+            # a rescinded request refuses every typed answer (exit 3): name no kind, only the plain reply (#1040)
+            opener = next((m for m in reversed(inbox) if m.kind == sent
+                           and (m.meta or {}).get("request_id") == to_request), None)
+            group = [m for m in history if (m.meta or {}).get("request_id") == to_request]
+            rescind = th._find_superseding_rescind(group, opener.sender, opener.id) if opener else None
+            hint = (
+                _rescinded_hint(sent.replace("-", " "), rescind.sender, opener) if rescind is not None
+                else _review_request_hint() if sent == "review-request" else f"This {sent} needs --kind {fits}."
+            )
             asked = "".join(f"\n  from {pc.line(who)}:\n  {pc.cmd(command, m=m.id)}"
                             for who, m in waiting.items())
             asked = "To answer a question, leave out --kind" + (":" + asked if asked else ".")
+            if rescind is not None and not waiting:  # the hint already names the plain reply
+                asked = ""
             tail = " ".join(filter(None, [hint if fits else "", asked]))
             if not any(k in OPENER_KINDS for k in kinds):  # e.g. its opener was archived by hand: no advice
                 tail = "No matching work in the live history; ask for a new request."
@@ -15339,7 +15578,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
         print(f"(dry-run) reply {sender} -> {anchor.sender}  thread={rid}  kind={kind}; nothing sent.")
         return 0
     _validate_response_status_with_guidance(kind, meta, messages=messages, anchor=anchor, sender=sender)
-    gate_mod.validate_review_result_evidence(kind, meta)
+    _validate_review_evidence(store, kind, meta, sender, anchor.sender)
     try:
         if operation_nonce is not None:
             msg, published = store.send_operation(
@@ -15381,8 +15620,8 @@ def cmd_reply(args: argparse.Namespace) -> int:
     for row in rows:
         if row.role == "opener" and row.opener_kind == "question" and row.state == "reply-waiting":
             sys.stderr.write(
-                f"agenttalk reply: the answer to your question {pc.meta_text(row.request_id)} "
-                "is still marked unread; if wrapped, let the wrapper deliver it.\n"
+                f"agenttalk reply: a message on your question {pc.meta_text(row.request_id)} "
+                "is still unread; if wrapped, let the wrapper deliver it.\n"
             )
             break
     if kind == "task-response" and "status" not in meta and not str(meta.get("verdict") or "").strip():
@@ -15490,11 +15729,113 @@ def cmd_tail(args: argparse.Namespace) -> int:
         return 0
 
 
+def _reset_open_work(store: Store) -> tuple[list[str], list[str], list | None]:
+    """#1215: the work a reset takes out of every list, read before any lock; the complete records behind it, for the
+    mark: each file (open messages, unread messages, drafts, saved states, what cannot be read) by its name and a
+    checksum, each active lane by its whole stored record; and the messages read, for the index."""
+    words = {"owed-inbound": "owes the answer", "reply-waiting": "has a reply it has not read",
+             "open-outbound": "is waiting for the answer"}
+    try:
+        msgs, _, _, found, failures = store._validated_message_snapshot(collect_problems=True)
+    except (OSError, ValueError) as exc:
+        return [f"the message history cannot be read ({pc.line(str(exc))})"], [], None
+    lines, ids = [f"{len(failures)} message file(s) cannot be read or are not valid"] if failures else [], []
+    files = {m.id: p for m, p in found}
+    agents, retired = store.load_config().get("agents") or [], set(store.retired_agents())
+    gone, left = [set(), 0, 0, 0, 0], sorted(retired - set(agents))  # #1215: agents no longer on the team, together
+    for agent in agents + left:
+        ts = [t for t in th.derive_threads(msgs, agent=agent, cursor=store.cursor(agent),
+              closed_rids=_closed_rids(store, agent), retired=retired) if t.state in words]
+        unread, drafts = store.unread_for(agent), reply_transport.stray_reply_drafts(store, agent)
+        own = [m for rids in [{t.request_id for t in ts}] for m in msgs if m.meta.get("request_id") in rids]
+        ids += [_reset_sum(files.get(m.id, store.messages_dir / f"{m.id}.json")) for m in own + unread]
+        ids += [_reset_sum(p) for p in drafts]
+        if (saved := checkpoint_mod.checkpoint_path(store, agent)).exists():
+            ids.append(_reset_sum(saved))
+        if agent in left:  # counted for the one line below; their files count for the mark like everyone else's
+            gone = [gone[0] | {t.request_id for t in ts}, gone[1] + bool(ts or unread or drafts or saved.exists()),
+                    gone[2] + len(unread), gone[3] + len(drafts), gone[4] + saved.exists()]
+            continue
+        lines += [f"request {pc.meta_text(t.request_id)}: {pc.meta_text(agent)} {words[t.state]}" for t in ts]
+        lines += [f"{pc.meta_text(agent)} has {len(unread)} unread message(s)"] if unread else []
+        lines += [f"{pc.meta_text(agent)} has {len(drafts)} unsent reply draft(s)"] if drafts else []
+        lines += [f"{pc.meta_text(agent)} has a saved conversation state"] if saved.exists() else []
+    if gone[1]:
+        lines.append(f"{gone[1]} agent(s) no longer on the team also have open work: {len(gone[0])} request(s), "
+                     f"{gone[2]} unread message(s), {gone[3]} unsent reply draft(s), {gone[4]} saved conversation "
+                     "state(s)")
+    if aside := ", ".join(pc.line(p.name) for p, *_ in store._reset_asides()):  # cut short: power, window, held file
+        lines.append(f"a reset was interrupted ({aside} lie aside): starting an agent finishes it; so does this reset")
+    with contextlib.suppress(lane_mod.LaneError):  # a damaged lanes.json is refused later, under the lane lock
+        lane_lines, lane_records = _reset_lanes(lane_mod.load_lanes(store))
+        lines, ids = lines + lane_lines, ids + lane_records
+    return sorted(set(lines), key=lines.index), sorted(set(ids) | {_reset_sum(f[0]) for f in failures}), msgs
+
+
+def _reset_sum(path: Path) -> str:
+    """#1215: a file behind the list, for the mark: a checksum of its content (dashes when it cannot be read), then
+    its path, so that under the lock the reset can read the same file again."""
+    with contextlib.suppress(OSError):
+        return f"{hashlib.sha256(path.read_bytes()).hexdigest()} {path}"
+    return f"{'-' * 64} {path}"
+
+
+def _reset_unchanged(store: Store, names: set[str], ids: list[str]) -> bool:
+    """#1215: called under the lock, where the reset commits: the same file names, the same content in each listed file
+    and no active lane record new since the list, so what moves or is deleted is what the mark covered."""
+    try:
+        lanes = _reset_lanes(lane_mod.load_lanes(store))[1]
+    except lane_mod.LaneError:
+        return False  # read the list again: the lane check before the reset says what is wrong
+    return (
+        {n.rpartition(os.sep)[2] for n in store._reset_names()} == {n.rpartition(os.sep)[2] for n in names}
+        and set(lanes) <= set(ids)
+        and all(_reset_sum(Path(i[65:])) == i for i in ids if not i.startswith("lane "))
+    )
+
+
+def _reset_unlisted(store: Store, kept: Path, names: set[str], ids: list[str]) -> list[str]:
+    """#1215: what the reset moved that was not on the list the person confirmed: a file new since the list was read,
+    or a listed file with other content. Each by the place where it lies now, under ``kept``."""
+    sums = {str(Path(i[65:]).relative_to(store.dir)): i[:64] for i in ids if not i.startswith("lane ")}
+    places = [*kept.glob("messages*"), *kept.glob("checkpoints*"), *kept.glob("state*/reply-drafts")]
+    cut, late = len(str(kept)) + 1, []
+    for top, _, files in (step for place in places for step in os.walk(place)):
+        folder, sep, rest = top[cut:].partition(os.sep)
+        before = folder.split(".")[0] + sep + rest  # where it lay before the move, as in ``names``
+        for name in files:
+            was = before + os.sep + name
+            if was not in names or (was in sums and sums[was] != _reset_sum(Path(top, name))[:64]):
+                late.append(os.path.join(top, name))
+    return sorted(late)
+
+
+def _reset_lanes(lane_data: dict) -> tuple[list[str], list[str]]:
+    """#1215: active lanes are open work too; a reset ends them. The line says who has the lane; the mark covers its
+    whole stored record, so a lane assigned again under the same name, or a field changed or added later, is new."""
+    items = lane_mod.active_lane_items(lane_data)
+    return ([f"lane {pc.meta_text(key)} is active for {pc.meta_text(str(ln.get('assignee')))}" for key, ln in items],
+            [f"lane {key} {json.dumps(ln, sort_keys=True)}" for key, ln in items])
+
+
 def cmd_reset(args: argparse.Namespace) -> int:
     """Clear messages/cursors/heartbeats and start a fresh session."""
     store = _get_store(args)
-    # Incomplete delivery is a journal, so reset blocks it; ordinary ACTIVE
-    # coordination remains resettable with an operator-visible warning. The
+    names = store._reset_names()  # before the list: under the lock the reset looks at what is new since
+    open_work, ids, msgs = _reset_open_work(store)
+    if open_work and args.seen_list != (mark := hashlib.sha256("\n".join(open_work + ids).encode()).hexdigest()[:8]):
+        ready = re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", root := str(store.root)) and not root.startswith("-")
+        sys.stderr.write(
+            f"agenttalk reset: {'the list has changed since; ' if args.seen_list else ''}nothing was moved. "
+            "This open work would drop out of every list:\n"
+            + "".join(f"  - {line}\n" for line in open_work)
+            + "Finish it first, or send it again after the reset under a new request id. To reset anyway, run:\n  "
+            + f"agenttalk --root {shlex.quote(root) if ready else '<root>'} reset"
+            + f"{' --archive' if args.archive else ''} --seen-list {mark}\n"
+            + ("" if ready else f"  (<root> is {pc.shown(root, pc.PATH_SHOWN_MAX_CHARACTERS)})\n"))
+        return 2
+    # Incomplete delivery is a journal, so reset blocks it; an ACTIVE lane is
+    # in the list of open work above (#1215). The
     # dedicated lock serializes this check+teardown with the first pending save
     # without putting filesystem teardown under the global config lock.
     with store._exclusive_lock(_lane_reset_lock_path(store), what="lane delivery/reset lock"):
@@ -15515,26 +15856,24 @@ def cmd_reset(args: argparse.Namespace) -> int:
                 "for each lane first.\n"
             )
             return 2
-        active = lane_mod.active_lane_items(lane_data)
-        if active:
-            sys.stderr.write(
-                f"warning: reset will clear {len(active)} ACTIVE lane(s) "
-                f"({', '.join(key for key, _ln in active)}); lane "
-                "coordination state does not survive reset (delivery artifacts under "
-                ".agenttalk/lane-deliveries/ are NOT touched).\n")
         try:
-            cfg, archive_path = store.reset(archive=args.archive)
+            seen = functools.partial(_reset_unchanged, store, names, ids)  # #1215: the mark, checked under the lock
+            cfg, archive_path = store.reset(archive=args.archive, seen=seen, msgs=msgs)
         except store_mod.ResetRefused as exc:
             sys.stderr.write(f"agenttalk reset: {exc.explain()}\n")
             return 2
+    if not cfg:  # #1215: a file or an active lane is new since the list was read, nothing was moved: read it again
+        return cmd_reset(args)
     left = ", ".join(pc.line(str(p)) for p in store.reset_leftovers())
     if left:
-        how = f"archived to: {archive_path}" if archive_path is not None else "deleted"
-        print(f"previous session only partly {how}; still left: {left}. Starting an agent finishes this.")
-    elif archive_path is not None:
-        print(f"archived previous session to: {archive_path}")
+        print(
+            f"previous session only partly archived to: {archive_path}; still left: {left}. Starting an agent "
+            "finishes this; nothing was deleted."
+        )
     else:
-        print("previous session deleted (no archive — pass --archive to keep it)")
+        print(f"archived previous session to: {archive_path}; it takes disk space until you remove that folder.")
+    if late := _reset_unlisted(store, archive_path, names, ids):  # #1215: kept, and the person is told
+        print(f"not on the list you confirmed, kept in {archive_path}: {', '.join(map(pc.line, late))}")
     print(f"new session_id: {cfg['session_id']}")
     print(f"roster:         {', '.join(cfg.get('agents', []))}")
     return 0
@@ -16409,9 +16748,9 @@ def _dead_letter_notifier(store, agent: str):
                     f"from {info.get('from')} (kind={info.get('kind')}, "
                     f"attempts={info.get('attempts')}). Cursor is unchanged; the message "
                     "was NOT committed or disposed. "
-                    f"Command/error/remediation: {pc.line(summary)}. After repairing the child "
-                    "bus invocation/config, run: "
-                    + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=ag, f=target)
+                    f"Command/error/remediation: {pc.line(summary)}. "
+                    + _restart_advice(store, agent, target, parked=True)
+                    + _skip_advice(store, agent, mid)
                 )
                 store.send(sender=agent, recipient=target, kind="question",
                            subject="wrapper config-blocked", body=body, _single_wait=True,
@@ -16547,6 +16886,57 @@ def _supervisor_running(store) -> bool:
     return rec is not None and not _owner_identity_gone(rec.get("pid"), rec.get("pid_start"))
 
 
+def _restart_advice(store, agent: str, target: str, *, parked: bool) -> str:
+    """#1359: show the command only if the reader may ask and the supervisor manages restarts for this agent."""
+    from agenttalk import supervisor as sup
+
+    what = "cause of the block" if parked else "launch config"
+    stop, naming = "stop the parked copy (stop a running supervisor first, or it can start the copy again), ", ""
+    again = f"start {agent} again by hand, the way it was started (for example the same agenttalk wrap command)"
+    with contextlib.suppress(Exception):    # unsure who may act: words, and the notice still goes
+        manual = (f"repair the {what} as the remediation says, then {'stop the parked copy and ' if parked else ''}"
+                  f"start {agent} again the way it was started (for example the same agenttalk wrap command)")
+        if not _supervisor_running(store):
+            return "No supervisor is running, so agenttalk request-restart would do nothing: " + manual
+        entry = _load_supervisor_config(store).get("agents", {}).get(agent, {})
+        if not entry.get("auto_restart"):
+            return f"This supervisor does not restart {agent}. Please " + manual
+        if sup.resolve_restart_request_authority(store, target)["authority_result"] == "authorized":
+            if agent not in store.protected_agents():
+                return (f"After repairing the {what}, run: "
+                        + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=agent, f=target))
+            waits = (f"The request waits while the supervisor sees a recent report from {agent} (its heartbeat), and a "
+                     "blocked copy goes on reporting while it runs. Without a recent report, the supervisor may stop a "
+                     f"copy that still runs and start {agent} again. To skip that wait, also add "
+                     "--acknowledge-live-protected-kill.")
+            return (f"{agent} is protected, so restarting it is your decision. After repairing the {what}, see "
+                    "agenttalk request-restart --help. To ask for a restart, name yourself with --from and add "
+                    f"--force-protected. {waits}")
+        if not store.operator_facing():
+            naming = " Or the person names an operator-facing agent with the roster command, and that agent asks."
+    return (f"You may not be able to request this restart. Ask the person to repair the {what}, "
+            f"{stop if parked else ''}then {again}.{naming}")
+
+
+def _skip_advice(store, agent: str, mid) -> str:
+    """The way past a message that stays parked after a restart; not needed where a restart tries it again."""
+    with contextlib.suppress(Exception):
+        if isinstance(by := (store.attempt_record(agent, mid) or {}).get("promoted_by_generation"), str) and by:
+            return ""
+    held = True    # by the settings, not by the lease: a busy lease file reads like no owner. Unreadable counts as held
+    with contextlib.suppress(Exception):
+        held = store.is_managed_lead_loop(agent)
+    again, steps = " and have the work sent again", ""
+    if held:
+        again, steps = "", ("If a managed lead loop owns the mailbox, have the person stop its supervisor first if "
+                            "one is running, then stop the controller. Run the skip command once the controller has "
+                            "released the mailbox. Only after it succeeds, restart what you stopped and have the work "
+                            "sent again. ")
+    return (f"\nIf {agent} parks on the same message again, skip that message{again}. An agent in a wrapped turn is "
+            f"refused this command and asks the person to run it. {steps}To skip: "
+            + pc.cmd("agenttalk ack --for {n} --id {m}", n=agent, m=mid))
+
+
 def _launch_config_blocked_notifier(store, agent: str):
     """Operator escalation for a pre-loop wrapper launch preflight failure."""
     def emit(summary: str) -> bool:
@@ -16554,23 +16944,12 @@ def _launch_config_blocked_notifier(store, agent: str):
             target = store.stopped_agent_notice_recipient(agent)
             if not target or target == agent:
                 return False
-            # #508 item 2: request-restart only asks a supervisor to relaunch
-            # the agent, so without one it would do nothing.
-            if _supervisor_running(store):
-                next_step = ("After repairing the launch config, run: "
-                             + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=agent, f=target))
-            else:
-                next_step = (
-                    "No supervisor is running, so agenttalk request-restart would "
-                    "do nothing: repair the launch config as the remediation says, "
-                    f"then start {agent} again the way it was started (for example "
-                    "the same agenttalk wrap command)"
-                )
             body = (
                 f"[wrapper-launch-config-blocked] agent {agent} did not enter the "
                 "wrapper loop because launch/runtime preflight failed before any "
                 "message was consumed. Cursor, attempts, and dead-letter state are "
-                f"unchanged. Command/error/remediation: {summary}. {next_step}"
+                f"unchanged. Command/error/remediation: {summary}. "
+                + _restart_advice(store, agent, target, parked=False)
             )
             store.send(
                 sender=agent,
@@ -17388,6 +17767,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         )
 
     one_shot_busy: list[str] = []
+    one_shot_unsent: list[str] = []
 
     def _one_shot_contention(exc):
         one_shot_busy[:] = [f"{exc.what or 'store lock'}: {exc}"] if exc is not None else []
@@ -17460,6 +17840,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             on_health_parked=health_writer.parked,  # #58: config-blocked park is visible, not a frozen 'idle'
             on_health_contention=health_writer.lock_contention,  # #154
             on_one_shot_contention=_one_shot_contention if one_shot_request_id else None,
+            on_one_shot_unsent=one_shot_unsent.append,
             on_contention_persisting=_on_contention_persisting,  # #154
             on_runtime_idle=runtime_writer.idle,
             on_idle_poll=_apply_fresh_when_idle,
@@ -17496,6 +17877,8 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         if journal is not None:
             journal.close()  # bounded by one deadline; never raises
     if one_shot_request_id and turns < 1:
+        if one_shot_unsent:
+            return _wrapper_exit(1, one_shot_unsent[-1])
         # Distinguish a dead thread from a never-arriving request for the diagnostic
         # (read-only scoped poll; either way it is a nonzero one-shot exit).
         from .wrapper import recv_api as _recv_api
@@ -18186,16 +18569,24 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
             source=runtime_mode == "source",
             turn_events=_turn_events_wanted(args),
         )
+    from .wrapper import draft_proof
+
     try:
-        rc = wrapper_run.run_wrapper(
-            cli=args.cli,
-            agent=agent,
-            argv=argv,
-            store=store,
-            sender=sender,
-            min_interval=args.min_interval,
-            render=not args.no_render,
-        )
+        with draft_proof.registration(store, agent) as (mine, _, registered):
+            if not registered:
+                sys.stderr.write(
+                    f"agenttalk wrap: cannot register draft overlap in {pc.line(str(mine.parent))}; "
+                    "check folder access and disk space, then retry.\n")
+                return 2
+            rc = wrapper_run.run_wrapper(
+                cli=args.cli,
+                agent=agent,
+                argv=argv,
+                store=store,
+                sender=sender,
+                min_interval=args.min_interval,
+                render=not args.no_render,
+            )
     except ValueError as e:
         sys.stderr.write(f"agenttalk wrap: {e}\n")
         return 2
@@ -18838,8 +19229,12 @@ def cmd_dead_letter(args: argparse.Namespace) -> int:
                 _requeue_again=reason if again else None,
             )
         except PreparedMessageRefused as e:
+            if not e.same_send_can_work:  # no retry is offered that would be refused again (#1287)
+                sys.stderr.write(f"agenttalk dead-letter requeue: {pc.line(str(e))} {_requeue_route(args, orig)}\n")
+                return 2
             note, command = _requeue_retry_command(store, args, reason, reopen_event)
             route = (
+                "If files were damaged, use this retry only if repair ruled out withdrawal and no reset was needed. "
                 "Retry the same dead letter: run this command once in PowerShell "
                 "or a POSIX shell to keep the dead letter's original correlation.\n" + note + "  " + command
             )
@@ -19113,7 +19508,20 @@ def cmd_reply_refusal(args: argparse.Namespace) -> int:
         print(f"reason: {pc.line(record.get('reason'))}")
         print(f"draft path: {pc.line(record.get('draft_path'))}")
         print("---- re-publish recipe (run as the affected seat) ----")
-        print(pc.cmd("agenttalk reply --from {a} --to-id {m} --file {f}", a=args.agent,
+        rid = isinstance(c := record.get("correlation"), dict) and isinstance(n := c.get("request_id"), str) and n
+        sender = pc.meta_text(record["original_from"]) if record.get("original_from") else "the sender"
+        print(f"First look at request {pc.meta_text(rid)}: " + pc.cmd("agenttalk threads --for {a} --all", a=args.agent)
+              if rid else f"This saved record has no usable request number. Ask {sender} whether "
+              f"message {pc.meta_text(record.get('original_message_id'))} still needs an answer.")
+        print("Send this text only when the request has no answer yet and still wants one.")
+        if rid:
+            print("A file that another program holds can hide an answer from this list. "
+                  f"If delivery was not confirmed, ask {sender} before you send.")
+        task = record.get("intended_kind") == "task-response"
+        if task:
+            print("Change the status when the work is not finished.")
+        kind = " --kind task-response --meta status=done" if task else ""
+        print(pc.cmd("agenttalk reply --from {a} --to-id {m}" + kind + " --file {f}", a=args.agent,
                      m=record.get("original_message_id"), f=record.get("draft_path"),
                      lookup="the whole path is on the draft path: line above",
                      source="is on the draft path: line above", shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS))
@@ -19358,6 +19766,10 @@ def cmd_supervise(args: argparse.Namespace) -> int:
         print("task action matches selected PowerShell host and checkout")
         return 0
     if args.install_activity_hook:
+        if args.settings_file is not None and args.codex_only:
+            sys.stderr.write("agenttalk supervise --install-activity-hook: --settings-file "
+                             "cannot be combined with --codex-only\n")
+            return 2
         interactive_for = getattr(args, "interactive_for", None)
         if interactive_for and (args.codex or args.codex_only):
             sys.stderr.write(
@@ -19378,15 +19790,25 @@ def cmd_supervise(args: argparse.Namespace) -> int:
             claude=True if interactive_for else not args.codex_only,
             codex=False if interactive_for else args.codex or args.codex_only,
             interactive_for=interactive_for,
+            settings_file=Path(args.settings_file) if args.settings_file is not None else None,
         )
         for path, event_statuses in res.items():
             for event, status in event_statuses.items():
                 print(f"  {status}: {path} [{event}]")
-        print("install-activity-hook: PROJECT config only (never global, never "
-              "clobbered); the per-hook results above are authoritative. "
+        scope = ("selected Claude settings file; unrelated settings preserved"
+                 if args.settings_file is not None else "PROJECT config only (never global, never clobbered)")
+        print(f"install-activity-hook: {scope}; the per-hook results above are authoritative. "
               "Now set activity_hook=true for the instrumented agents in "
               "supervisor.json to enable stuck-recovery.")
-        return 0
+        unread = ("skipped (unreadable", "skipped (malformed settings root")
+        damaged = [path for path, events in res.items() if any(s.startswith(unread) for s in events.values())]
+        for path in damaged:
+            # --settings-file names a Claude file, so it is no way round a damaged Codex file
+            other = ("," if path == str(store.root / ".codex" / "hooks.json")
+                     else ", or name another file with --settings-file;")
+            sys.stderr.write(f"agenttalk supervise --install-activity-hook: repair {path}, which cannot be read as "
+                             f"settings{other} then run the command again (exit 1).\n")
+        return 1 if damaged else 0
     if args.seed_codex_config:
         # Overlay the unattended-auto-mode keys onto a (already-COPIED) config.toml
         # in the isolated CODEX_HOME. --home is the isolated home; the repo abs
@@ -20550,7 +20972,8 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("--force", action="store_true",
                     help="Overwrite existing config.json (roster, session_id). "
                          "Does NOT clear messages/cursors/heartbeats — use "
-                         "`agenttalk reset` for a clean slate.")
+                         "`agenttalk reset` for a clean slate. Stops without changes if "
+                         "the file or its folder cannot be looked at.")
     pi.set_defaults(func=cmd_init)
 
     ps = sub.add_parser("status", help="Show roster, message count, per-agent cursor + unread.")
@@ -20592,7 +21015,7 @@ def build_parser() -> argparse.ArgumentParser:
         "threads",
         help="Show open request/reply threads from an agent's perspective — "
              "the 'did the reviewer ever respond?' answer. Each thread gets "
-             "one state: reply-waiting (unconsumed response in your inbox), "
+             "one state: reply-waiting (unread message on your question; it may be a signal, not an answer), "
              "owed-inbound (peer is waiting on you), open-outbound (you're "
              "waiting on the peer), or closed. Run it before declaring work "
              "done or going idle.",
@@ -22216,10 +22639,10 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("--to-request", dest="to_request",
                     help="Explicitly CLOSE this request thread for the agent "
                          "(manual closure / escape hatch). Does not touch the "
-                         "global cursor. Permanent: a later message on the same "
-                         "request_id won't re-open the thread in `threads` (it's "
-                         "still delivered by drain/wait/sync) — a fresh exchange "
-                         "needs a new request_id. Must not be empty.")
+                         "global cursor. Covers the messages up to now: a later question on the same "
+                         "request_id can reopen the thread; other later messages do not (they are "
+                         "still delivered by drain/wait/sync). Use a new request_id for a fresh "
+                         "exchange. Must not be empty.")
     pa.set_defaults(func=cmd_ack)
 
     psync = sub.add_parser(
@@ -22377,7 +22800,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Queue a MANUAL restart of an agent (the external supervisor "
              "relaunches it and clears the request). A protected "
              "(operator_facing/lead) agent requires --force-protected; a fresh "
-             "protected heartbeat also requires --acknowledge-live-protected-kill.",
+             "protected heartbeat also requires --acknowledge-live-protected-kill. Without that the "
+             "request stays queued and can take effect once the heartbeat grows old.",
     )
     prr.add_argument("--for", dest="agent", required=True, help="Agent to restart.")
     prr.add_argument("--from", dest="sender",
@@ -22462,6 +22886,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     pwrap = sub.add_parser(
         "wrap",
+        description=("Run an agent CLI under the progress-adapter wrapper. "
+                     "A plain wrap refuses to start if it cannot register draft overlap under "
+                     ".agenttalk/state/draft-proofs/; check write access and free space there and retry. "
+                     "Unverified drafts from overlapping looping turns go to the lead."),
         help="Run an agent CLI under the progress-adapter wrapper: launch it in "
              "structured-stream mode, stamp heartbeat on real progress events "
              "(throttled), render readable output, and detect degraded output. "
@@ -22539,8 +22967,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     prr = sub.add_parser(
         "reply-refusal",
-        help="Inspect + resolve wrapper-refused reply drafts (#162): the child wrote "
-             "an answer, but the wrapper's own publish step refused it. SEPARATE from "
+        help="Inspect + resolve answers whose delivery is not confirmed (#162): the child wrote "
+             "an answer, and the wrapper refused it or could not confirm it was sent. SEPARATE from "
              "`dead-letter` (that path is for a POISON INBOUND message; a refused "
              "reply is an OUTBOUND publish failure - nothing is moved here).",
     )
@@ -22790,13 +23218,18 @@ def build_parser() -> argparse.ArgumentParser:
                       action="store_true",
                       help="MERGE the activity heartbeat hook and Claude checkpoint "
                            "hooks into project config (plus the heartbeat in "
-                           ".codex/hooks.json with --codex). Never global, never "
-                           "clobbers. Unlocks stuck-recovery once you set "
+                           ".codex/hooks.json with --codex). Another Claude file only if named with "
+                           "--settings-file. Never clobbers. Unlocks stuck-recovery once you set "
                            "activity_hook=true.")
     psup.add_argument("--codex", action="store_true",
                       help="(--install-activity-hook) ALSO install the Codex hook.")
     psup.add_argument("--codex-only", dest="codex_only", action="store_true",
                       help="(--install-activity-hook) install ONLY the Codex hook.")
+    psup.add_argument("--settings-file", metavar="PATH",
+                      help="(--install-activity-hook) use this Claude settings file; relative to the current folder. "
+                           "It writes exactly the file you name (a link, or a file with a second name, is skipped); "
+                           "choosing your user-level settings file runs the hooks "
+                           "in every Claude project on this machine.")
     psup.add_argument("--interactive-for", dest="interactive_for",
                       help="(--install-activity-hook) install a Claude hook "
                            "bound to the operator-facing liaison identity.")
@@ -22988,22 +23421,24 @@ def build_parser() -> argparse.ArgumentParser:
     # Deliberately NO --host: the alias binds 127.0.0.1, period (NFR-002a).
     pdb.set_defaults(func=cmd_serve, landing="/dashboard")
 
+    reset_about = ("Start a fresh session. Moves messages, state/ (read positions, closures, unsent reply drafts, "
+                   "waits, owed actions) and checkpoints/ (saved conversation states) to archived/<session_id>/ and "
+                   "deletes nothing; that folder takes disk space until you remove it. A plain reset leaves "
+                   "sessions/ (exported transcripts) where it is; --archive moves it there too. Keeps roster, "
+                   "settings, signing, lessons, dead letters, lane deliveries. Warning: open requests and unread "
+                   "messages drop out of every list; reset lists them first and stops (--seen-list).")
     prst = sub.add_parser(
         "reset",
-        description="Stop the agents first: while reset holds publication, "
+        description=reset_about + " Stop the agents first: while reset holds publication, "
                     "a send waiting there fails after 10 seconds. "
                     "Before that, a send may wait for retirement for up to 60 seconds while other turns finish, "
                     "or stop after two quiet 10-second waits; a send already holding a store lock keeps one wait.",
-        help="Clear active bus state (messages + cursors + heartbeats); "
-             "preserves historical transcripts in .agenttalk/sessions/. "
-             "Preserves config (roster). Use --archive to move EVERYTHING "
-             "(messages + state + sessions) under "
-             ".agenttalk/archived/<session_id>/ instead.",
+        help=reset_about,
     )
     prst.add_argument("--archive", action="store_true",
-                      help="Move old messages/state/sessions to "
-                           ".agenttalk/archived/<session_id>/ instead of "
-                           "deleting active state.")
+                      help="Also move sessions/ (exported transcripts) to .agenttalk/archived/<session_id>/; every "
+                           "reset moves the rest there.")
+    prst.add_argument("--seen-list", metavar="MARK", help="Go on despite the open work listed with this mark.")
     prst.set_defaults(func=cmd_reset)
 
     pd = sub.add_parser(
@@ -23012,6 +23447,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pd.add_argument("--json", action="store_true",
                     help="Emit structured JSON instead of human-readable text.")
+    pd.add_argument("--settings-file", metavar="PATH",
+                    help="Check this Claude settings file for the activity hook; relative to the current folder.")
     pd.set_defaults(func=cmd_doctor)
 
     pgw = sub.add_parser(

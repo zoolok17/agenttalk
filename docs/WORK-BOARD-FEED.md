@@ -25,7 +25,8 @@ labelled `local checks not tracked`.
 A work-tagged task with a terminal answer must not be asked again of the same member
 with the same request id. A terminal answer has status `done` or `declined`, or a
 nonempty verdict with no status. Send a new task with a fresh request id for the
-same work item. The send-time check only reads live messages: if the task and its
+same work item. The send-time check reads live messages and what a reset moved
+aside (see below), not compacted history: if the task and its
 terminal answer have been compacted away, it can allow a same-id re-ask. A terminal answer whose reply
 chain leads into compacted history is treated as absent at send time. If a live terminal
 answer's reply chain cannot be traced to the task, the send is refused for a
@@ -36,6 +37,18 @@ these settings can be changed, and automatic compaction is off by default. The
 board reads compacted history and marks ambiguous tagged re-asks Unknown with their
 messages as evidence when its coverage is complete.
 
+A reset is different from compaction. From the first reset with this version,
+sends also check the messages that a reset moved aside:
+
+- A refusal that applied before still applies, even when `check` says unknown.
+  Use a fresh request id for work you want.
+- If one of those messages is missing or damaged, a new request or an answer
+  under its request number is refused; a plain message or note still goes out.
+  Restore the file or use a fresh number.
+- If `.agenttalk/reset-index.json` is damaged, every send with a number and the
+  next reset are blocked. Restore the file. Moving it away loses the checks on
+  old numbers. Messages without a number still go out.
+
 All live tasks and review requests that share a request id must be copies of one
 dispatch. That means the same sender, the same kind (task or review request) and the
 same message metadata, such as the work tags, the epoch and the recorded model
@@ -45,8 +58,8 @@ to work-tagged requests are refused otherwise. A send that would break this is r
 with exit `2` and publishes nothing, if the new message or a live one under that id
 has a `work_item`. This includes a send after a rescind, because the rescinded
 message stays live. Send the work with a fresh request id; `supersedes` cannot
-replace a request that is already ambiguous. The check reads live messages only, so
-compacted or unreadable ones are not counted. Older ambiguous requests stay Unknown
+replace a request that is already ambiguous. The check reads live messages and what
+a reset moved aside; compacted and unreadable live ones are not counted. Older ambiguous requests stay Unknown
 on the board, with their messages as evidence, and `agenttalk threads` warns about them.
 
 There are at most 100 tagged cards and 256 KiB of UTF-8 JSON, including groups and
@@ -61,6 +74,10 @@ and 128 MiB source bytes. At 60% it warns to schedule archive indexing. Overflow
 retains last-known placement with `capacity_exceeded`; it cannot certify a partial
 reduction. Coverage also reports scan times, valid-until, generation and discovery
 statistics. Freshness expires 15 seconds after scan start. (`/api/state` is different since #361: it serves older data with a `freshness` entry instead of an error.)
+
+A HOLD stays with the commit the reviewer named, or else the commit the request
+named. If neither named one, it shows under "no commit named" (`null`) and still
+blocks. Another reviewer's commit does not fill it in.
 
 Local checks use `wb.<item>.c<cycle>.<check>` with check keys matching
 `[a-z0-9-]{1,24}`, scope `<project-id>/<item>/c<cycle>`, and the exact full candidate

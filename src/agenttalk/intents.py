@@ -1197,9 +1197,12 @@ def drain_intents(store: Store, *, pid: int, pid_start: object = None,
         try:
             claimed = store.claim_intent(rec["intent_id"], pid=pid,
                                          pid_start=pid_start, now_epoch=now)
-        except PermissionError:
+        except PermissionError as e:
+            why = ("may be in use by another program" if getattr(e, "winerror", None) in (32, 33)
+                   else "could not be accessed (access denied: another program may hold it open, "
+                        "or agenttalk may not have the right to access it)")
             sys.stderr.write(f"agenttalk supervise: request file {pc.line(str(store._intent_path(rec['intent_id'])))} "
-                             "may be in use by another program; agenttalk will try again on its next pass.\n")
+                             f"{why}; agenttalk will try again on its next pass.\n")
             summary["skipped"] += 1
             continue
         except (TypeError, ValueError, OverflowError) as e:

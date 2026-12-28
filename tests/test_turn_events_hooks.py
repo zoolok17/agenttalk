@@ -654,17 +654,24 @@ def test_d3d_a_failed_start_runs_the_first_message_on_time_and_says_start_failed
         raise OSError("SENTINEL-EXC-REGISTER")
 
     monkeypatch.setattr(te.JournalFiles, "append_line", fail)
-    handled: list[float] = []
+    order, asked, real_start = [], [], te.TurnEventSink.start
+    def start(sink):
+        # Wait for the writer's answer for up to 60 s, not 2, so a slow machine cannot turn its failure into a timeout.
+        real_wait = sink._ack.wait  # noqa: SLF001
+        sink._ack.wait = lambda timeout: asked.extend((timeout, real_wait(60))) or asked[-1]  # noqa: SLF001
+        started = real_start(sink)
+        order.append("start returned")
+        return started
+
+    monkeypatch.setattr(te.TurnEventSink, "start", start)
     lifecycle_stream = io.StringIO()
     lifecycle = WrapperLifecycleLog("beta", stream=lifecycle_stream, enabled=True)
 
     def fake_run_loop(store, agent, drive, **kw):
-        begin = time.monotonic()
+        order.append("first message")
         assert drive(_record()).ok is True
-        handled.append(time.monotonic() - begin)
         return 1
 
-    begin = time.monotonic()
     store, rc = _wrap(
         tmp_path,
         monkeypatch,
@@ -673,7 +680,8 @@ def test_d3d_a_failed_start_runs_the_first_message_on_time_and_says_start_failed
         run_loop=fake_run_loop,
         lifecycle=lifecycle,
     )
-    assert rc == 0 and handled and time.monotonic() - begin < te.TURN_EVENTS_START_SECONDS + 5
+    assert rc == 0 and order == ["start returned", "first message"]
+    assert asked == [te.TURN_EVENTS_START_SECONDS, True]  # one wait, the program's own limit, and the writer answered
     assert te.list_segments(_journal_dir(store)) == []
     status = next(Path(_journal_dir(store)).glob("status-*.json"))
     data = json.loads(status.read_text(encoding="ascii"))
