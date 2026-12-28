@@ -166,32 +166,6 @@ def test_r2_a_damaged_index_stops_the_reset_before_it_finishes_a_stopped_one(tmp
     assert not [p for p in (store.dir / "archived").rglob("*") if p.is_file()]  # nothing moved yet
 
 
-@pytest.mark.parametrize("number", ["missing", "null"])
-def test_no_session_number_a_half_undone_reset_is_finished_and_the_number_can_be_used_again(
-        tmp_path, capsys, monkeypatch, number):
-    """Settings without a session number: the reset saves the one it makes before anything moves, so the next start of
-    an agent finishes the half undone reset under that number and a new question under r-1 goes out."""
-    store = _team(tmp_path)
-    cfg = store.load_config()
-    if number == "missing":
-        del cfg["session_id"]
-    else:
-        cfg["session_id"] = None
-    store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
-    _ask(store)
-    (store.dir / "checkpoints").mkdir()
-    mark = _mark(_run(capsys, store, "reset")[2])
-    with monkeypatch.context() as patch:
-        _refuse(patch, lambda source, target: source.name == "checkpoints" or target.name == "state")
-        rc, _, err = _run(capsys, store, "reset", "--seen-list", mark)
-    assert rc == 2 and "could not be put back" in err, err
-    saved = store.load_config()["session_id"]
-    assert saved and [p.name for p in store.dir.glob("*.reset-*")] == [f"state.reset-drop.{saved}"]
-    store.finish_stopped_reset()  # what `agenttalk wrap` does when it starts
-    assert not list(store.dir.glob("*.reset-*")) and store.load_config()["session_id"] != saved
-    _ask(store, "again")  # accepted: no PreparedMessageRefused
-
-
 def test_old_mark_a_mark_of_the_older_form_does_not_claim_that_the_list_changed(tmp_path, capsys):
     store = _team(tmp_path)
     _ask(store)
@@ -225,12 +199,9 @@ def test_no_session_number_a_refusal_that_changes_nothing_leaves_the_settings_as
 
 
 @pytest.mark.parametrize("earlier", [False, True], ids=["first-reset", "after-a-reset"])
-@pytest.mark.parametrize(("number", "name"), [
-    ("missing", "config.json"), ("null", "config.json"),
-    ("missing", "reset-index.json"), ("null", "reset-index.json"), ("saved", "reset-index.json"),
-])
-def test_a_file_that_cannot_be_saved_leaves_the_list_and_the_settings_as_they_were(
-        tmp_path, capsys, monkeypatch, number, name, earlier):
+@pytest.mark.parametrize("number", ["missing", "null", "saved"])
+def test_a_list_that_cannot_be_saved_leaves_the_list_and_the_settings_as_they_were(
+        tmp_path, capsys, monkeypatch, number, earlier):
     """A list that names requests which never moved makes agenttalk look for them in the archive: then a live task
     cannot be answered and a question under a listed number is refused."""
     store = _team(tmp_path)
@@ -251,14 +222,14 @@ def test_a_file_that_cannot_be_saved_leaves_the_list_and_the_settings_as_they_we
     real = store_mod._atomic_write_text
 
     def write(path, *args, **kwargs):
-        if Path(path).name == name:
+        if Path(path) == index:
             raise PermissionError(13, "Access is denied", str(path))
         return real(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(store_mod, "_atomic_write_text", write)
         rc, _, err = _run(capsys, store, "reset", "--seen-list", mark)
-    assert rc == 2 and name in err, err
+    assert rc == 2 and index.name in err, err
     assert json.loads(store.config_path.read_text(encoding="utf-8")) == cfg
     assert (index.read_bytes() if index.exists() else None) == before
     assert not store._reset_asides() and [m.id for m in store.valid_messages()] == [question.id, task.id]
@@ -269,23 +240,18 @@ def test_a_file_that_cannot_be_saved_leaves_the_list_and_the_settings_as_they_we
 
 
 @pytest.mark.parametrize("earlier", [False, True], ids=["first-reset", "after-a-reset"])
-@pytest.mark.parametrize("number", ["saved", "missing"])
 @pytest.mark.parametrize("fault", [
     "while-naming-the-held-file",
     pytest.param("while-looking-at-the-next-folder", marks=pytest.mark.skipif(
         sys.version_info >= (3, 14), reason="Path.exists hides a read error there")),
 ])
 def test_a_read_error_after_the_first_move_keeps_the_entry_of_what_lies_aside(
-        tmp_path, capsys, monkeypatch, fault, number, earlier):
+        tmp_path, capsys, monkeypatch, fault, earlier):
     """messages/ is aside then and goes into the archive later. Without its entry in the list, a task that was
     withdrawn before the reset would be accepted again under its number."""
     store = _team(tmp_path)
     if earlier:
         store.reset()
-    if number == "missing":
-        cfg = store.load_config()
-        del cfg["session_id"]
-        store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
     _withdrawn(store)
     expected = _outcome(store, _task())
     assert expected.startswith("RescindedTaskRefused"), expected

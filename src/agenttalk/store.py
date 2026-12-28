@@ -2192,23 +2192,16 @@ class Store:
         archive_path.mkdir(parents=True, exist_ok=True)  # #1215: before anything changes; a file in the way stops here
         index = self.dir / "reset-index.json"
         before = index.read_bytes() if index.exists() else None  # as bytes: a damaged list gets its own message
-        fresh, moving = not cfg.get("session_id"), False
+        self._write_reset_index(old_session_id, self.valid_messages() if msgs is None else msgs)  # #1215: first
+        # A computer switched off between writing the list and putting the folders back leaves the entry (accepted).
         try:
-            self._write_reset_index(old_session_id, self.valid_messages() if msgs is None else msgs)  # #1215: first
-            # A computer switched off between writing the list and putting the folders back leaves the entry (accepted).
-            if fresh:  # #1381: saved before a move: a half undone reset is finished under it
-                _atomic_write_text(self.config_path, json.dumps({**cfg, "session_id": old_session_id}, indent=2))
-            moving = True
             self._reset_set_aside(old_session_id, keep=archive)    # all of them or none
-        except OSError as exc:  # a file could not be saved, or a folder could not be moved (ResetRefused) or read
-            # A folder still aside goes into the archive later and needs its entry: in doubt, the list stays.
-            if not getattr(exc, "left", moving):  # nothing moved, or all is put back: list and settings as before
+        except ResetRefused as exc:
+            if not exc.left:  # every folder is back in its place, so the list is as it was before, too
                 if before is None:
-                    index.unlink(missing_ok=True)
-                elif index.read_bytes() != before:  # latin-1: each byte is one character, so the old list byte for byte
+                    index.unlink()
+                else:  # latin-1 turns each byte into one character and back: the old list byte for byte
                     _atomic_write_text(index, before.decode("latin-1"), encoding="latin-1")
-                if fresh:  # a new number would make finished work look like another session's
-                    _atomic_write_text(self.config_path, json.dumps(cfg, indent=2))
             raise
         cfg = self._reset_new_session({**cfg, "session_id": old_session_id})    # from here on it is over
         self._reset_dispose()

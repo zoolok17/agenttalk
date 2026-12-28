@@ -13,5 +13,4 @@
   message that nothing moved is true; before, it finished the stopped reset first and then said so. The manual
   explains the extra archive folder that a reset leaves when it goes on after a stopped reset: it can hold saved
   conversations and new messages, so look in both. A mark that 0.112.0 printed is shorter; the refusal now says that
-  it has the older form or that the list has changed. In a project whose settings hold no session number, a reset now
-  saves one before it moves anything, so a stopped reset is finished and its request numbers can be used again.
+  it has the older form or that the list has changed.
