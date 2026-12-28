@@ -1039,6 +1039,63 @@ def _project_waiver(root, expires="2099-01-01"):
     gates.waive_gate(root, name="probe", operator="lead", reason="exception", scope="part-1", expires=expires)
 
 
+@pytest.mark.parametrize("status", ["red", "unknown", "skipped", "waived"])
+@pytest.mark.parametrize("args", [
+    ["set", "--from", "lead", "--status", "green", "--evidence-source", "automation_ci", "--evidence", "run:2"],
+    ["set", "--from", "lead", "--status", "red", "--optional"],
+    ["waive", "--operator", "lead", "--reason", "exception", "--expires", "2099-01-01"],
+], ids=["set", "make-optional", "waive"])
+def test_required_check_cannot_move_to_another_part_before_passing(tmp_path, status, args, capsys):
+    Store(tmp_path).init(["lead"])
+    _project_gate(tmp_path, status="red" if status == "waived" else status, severity="warn")
+    if status == "waived":
+        _project_waiver(tmp_path)
+    before = gates.gates_path(tmp_path).read_bytes()
+    assert _run(["gate", *args, "--name", "probe", "--scope", "part-2"], tmp_path) == 2
+    error = capsys.readouterr().err
+    assert all(word in error for word in ("probe", "part-1", status, "another name", "first record"))
+    assert gates.gates_path(tmp_path).read_bytes() == before
+
+
+@pytest.mark.parametrize(("status", "required", "scope"), [
+    ("red", True, "part-1"), ("red", True, "global"), ("green", True, "part-2"), ("red", False, "part-2"),
+])
+@pytest.mark.parametrize("action", ["set", "waive"])
+def test_allowed_check_updates(tmp_path, status, required, scope, action):
+    Store(tmp_path).init(["lead"])
+    _project_gate(tmp_path, status=status, required=required)
+    if action == "set":
+        _project_gate(tmp_path, scope=scope, required=required)
+    else:
+        gates.waive_gate(tmp_path, name="probe", operator="lead", reason="exception", scope=scope, expires="2099-01-01")
+    saved = gates.load_gate_state(tmp_path)["gates"]["probe"]
+    assert saved["scope"] == scope
+    assert saved["status"] == ("green" if action == "set" else "waived")
+
+
+@pytest.mark.parametrize("severity", ["warn", "blocker"])
+def test_all_gate_scopes_needs_at_least_one_required_check(tmp_path, capsys, severity):
+    root = _init(tmp_path)
+    assert _open(root, "--all-gate-scopes") == _accept(root) == 0
+    _project_gate(root, required=False, severity=severity, status="red")
+    assert _run(["close", "check", "--id", "rel"], root) == 3
+    output = capsys.readouterr().out
+    assert "no required check is recorded in any part" in output
+    if severity == "blocker":
+        assert "probe" in output
+
+
+def test_all_gate_scopes_rejects_board_name_alongside_passing_required_check(tmp_path):
+    Store(tmp_path).init(["lead"])
+    _project_gate(tmp_path)
+    state = gates.load_gate_state(tmp_path)
+    state["required_gates"].append("wb.extra")
+    gates.gates_path(tmp_path).write_text(json.dumps(state), encoding="utf-8")
+    result = close.check_remediation_gates(tmp_path, record={"schema_version": 3, "revision": SHA})
+    assert result["verdict"] == "HOLD"
+    assert [g["name"] for g in result["blockers"]] == ["__gate_state__"]
+
+
 @pytest.mark.parametrize("severity", sorted(gates.VALID_SEVERITIES))
 @pytest.mark.parametrize(("status", "expected"), [
     ("green", "GO"), ("red", "HOLD"), ("unknown", "HOLD"), ("skipped", "HOLD"),
@@ -1137,7 +1194,11 @@ def test_all_gate_scopes_publishes_one_locked_snapshot(tmp_path, monkeypatch, ca
     assert summary["waived"] == ["probe"]
     _project_gate(root, "late", "part-3", status="red", required=False)
     assert _run(publish, root) == 3
-    assert "late" in capsys.readouterr().out
+    refused = capsys.readouterr().out
+    assert "late" in refused
+    assert "Last stated for another version: old" in refused
+    assert "No version stated: unbound" in refused
+    assert "Waived: probe" in refused
     assert close.load_close(Store(root), "rel")["status"] == close.OPEN
     _project_gate(root, "late", "part-3", required=False, revision=OTHER_SHA)
     assert _run(check, root) == 0

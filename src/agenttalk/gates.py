@@ -168,7 +168,7 @@ def set_gate(
         except (TypeError, ValueError) as exc:
             raise ValueError("evidence_details must contain finite JSON values") from exc
     state = load_gate_state(root)
-    _refuse_on_load_error(state)
+    _check_gate_write(state, name, scope)
     gate = dict(state["gates"].get(name, {}))
     now = _next_gate_time(gate)
     gate.update({
@@ -235,7 +235,7 @@ def waive_gate(
     except OverflowError as exc:
         raise ValueError(str(exc)) from None
     state = load_gate_state(root)
-    _refuse_on_load_error(state)
+    _check_gate_write(state, name, scope)
     gate = dict(state["gates"].get(name, {"name": name}))
     now = _next_gate_time(gate)
     gate.update({
@@ -276,8 +276,10 @@ def check_gates(root: Path, *, scope: str | None = None, now: datetime | None = 
     checked: list[dict] = []
     blockers: list[dict] = []
     mandatory = set(required) if whole_project else set()
-    if whole_project and (not gates and not required or len(mandatory) != len(state["required_gates"])):
-        state = _state_load_error("empty checks or invalid required list")
+    if whole_project and len(mandatory) != len(state["required_gates"]):
+        state = _state_load_error("invalid required list")
+    elif whole_project and not mandatory and not state.get("load_error"):
+        state = {**state, "load_error": "no required check is recorded in any part"}
     if state.get("load_error"):
         item = {
             "name": "__gate_state__",
@@ -467,7 +469,7 @@ def _gate_verdict(gate: dict, *, now: datetime) -> dict:
     }
 
 
-def _refuse_on_load_error(state: dict) -> None:
+def _check_gate_write(state: dict, name: str, scope: str) -> None:
     """Fail closed: never overwrite gate state we could not parse.
 
     A mutation (set/waive) that loaded a corrupt gates.json must NOT silently
@@ -481,6 +483,11 @@ def _refuse_on_load_error(state: dict) -> None:
             f"{state['load_error']} - refusing to overwrite gate state; "
             "repair or remove .agenttalk/gates.json before recording gates"
         )
+    old = state["gates"].get(name)
+    if old and name in state["required_gates"] and old["status"] != "green" and scope not in (old["scope"], "global"):
+        raise ValueError(
+            f"Required check {name!r} in {old['scope']!r} is {old['status']}. "
+            "Use another name for this part, or first record the result for the old part.")
 
 
 def _state_load_error(reason: str) -> dict:

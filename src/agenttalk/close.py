@@ -419,7 +419,8 @@ def compute_verdict(record: dict, gate_check: dict,
         hold(HOLD_REVISION, "revision is not a resolved full 40-char SHA")
 
     if gate_check.get("verdict") != VERDICT_GO:
-        names = ", ".join(b.get("name", "?") for b in gate_check.get("blockers", [])) or "?"
+        names = ", ".join(b["reason"] if "gate_summary" in gate_check and b.get("name") == "__gate_state__"
+                          else b.get("name", "?") for b in gate_check.get("blockers", [])) or "?"
         hold(HOLD_GATE, f"gate check for scope is HOLD (blockers: {names})")
 
     if str(record.get("scope") or "").lower() in RELEASE_CLASS_SCOPES:
