@@ -146,6 +146,17 @@ def test_acceptance_replaced_instance_rejects_bundle(case):
     assert rec["instance_id"] != data["instance_id"]
 
 
+@pytest.mark.parametrize("field,words", [
+    ("policy", "gating or informational"),
+    ("comparator", "exact-failure-set, exact-value, exit-code"),
+])
+def test_acceptance_lists_supported_row_choices(case, capsys, field, words):
+    case["plan"]["rows"][0][field] = "unknown"
+    write_json(case["inputs"] / "plan.json", case["plan"])
+    assert open_attempt(case) == 3
+    assert words in capsys.readouterr().err
+
+
 def test_acceptance_unsupported_comparator_holds(case, capsys):
     case["plan"]["rows"][0]["comparator"] = "run-arbitrary-script"
     write_json(case["inputs"] / "plan.json", case["plan"])

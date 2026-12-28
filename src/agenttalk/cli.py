@@ -11606,7 +11606,7 @@ def _print_attention(rows: list[dict], summary: dict, for_agent: str | None,
     for it in rows:
         prio = it.get("priority", "unknown")
         title = it.get("title") or it.get("decision") or it["item_id"]
-        line = f"  [{prio:<6}] {it['source']:<15} {pc.line(str(title))}"
+        line = f"  Priority [{prio:<6}] {it['source']:<15} {pc.line(str(title))}"
         if it.get("state") != "active":
             line += f"  ({it['state']})"
         dups = len(it.get("duplicates", []))
@@ -20976,9 +20976,13 @@ def build_parser() -> argparse.ArgumentParser:
                          "the file or its folder cannot be looked at.")
     pi.set_defaults(func=cmd_init)
 
-    ps = sub.add_parser("status", help="Show roster, message count, per-agent cursor + unread.")
+    ps = sub.add_parser(
+        "status", help="Show roster, message count, per-agent cursor + unread.",
+        description="Read team activity and unread counts without advancing cursors. "
+                    "On Windows, checking the PowerShell host may write lock files.")
     ps.add_argument("--json", action="store_true",
-                    help="Emit structured JSON instead of human-readable text.")
+                    help="Emit JSON. When present, lead_chat shows the operator, lead, chat request ID "
+                         "and lead availability based on recent activity.")
     ps.add_argument("--show-personal", action="store_true",
                     help="Show personal paths, project ID, operating-system login name and folder fingerprint.")
     ps.set_defaults(func=cmd_status)
@@ -21533,7 +21537,9 @@ def build_parser() -> argparse.ArgumentParser:
     copen.add_argument("--from", dest="actor", help="Agent opening the close.")
     copen.add_argument("--scope", required=True, help="Close scope, e.g. release.")
     copen.add_argument("--gate-scope", help="Gate scope to check (default: --scope).")
-    copen.add_argument("--revision", required=True, help="Ref or SHA; frozen to a full SHA via git.")
+    copen.add_argument("--revision", required=True,
+                       help="Git resolves a ref or short ID to a commit. Without an acceptance plan, "
+                            "a full 40-character commit ID can be recorded even if Git cannot verify it.")
     copen.add_argument("--acceptance-plan",
                        help="Freeze a strict acceptance plan; schema 3 supports verified cooperative GO.")
     copen.add_argument("--project-repo", help="Actual project checkout to verify for acceptance.")
@@ -21714,7 +21720,8 @@ def build_parser() -> argparse.ArgumentParser:
     creopen.add_argument("--successor", help="New ID for a published acceptance attempt; preserves the parent.")
     creopen.add_argument("--acceptance-plan")
     creopen.add_argument("--project-repo")
-    creopen.add_argument("--reason")
+    creopen.add_argument("--reason", help="Explain the amendment. --reason is required only with --successor "
+                                         "and is refused on an ordinary reopen.")
     creopen.add_argument("--scope-reduction")
     creopen.set_defaults(func=cmd_close)
 
@@ -22067,7 +22074,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Limit lesson pull to a scope.")
     knpull.add_argument("--tags", help="Comma-separated lesson applies_to tags.")
     knpull.add_argument("--limit", type=int, default=5, help="Limit lesson pull rows (default 5).")
-    knpull.add_argument("--include-stale", dest="include_stale", action="store_true")
+    knpull.add_argument("--include-stale", dest="include_stale", action="store_true",
+                        help="Show stale records. Includes retracted records, still marked as retracted.")
     knpull.add_argument("--include-uncurated", dest="include_uncurated", action="store_true")
     knpull.add_argument("--json", action="store_true")
     knpull.add_argument(
@@ -22211,7 +22219,9 @@ def build_parser() -> argparse.ArgumentParser:
     onb_show.add_argument("--json", action="store_true")
     onb_show.set_defaults(func=cmd_onboarding)
 
-    onb_state = onbsub.add_parser("state", help="Update onboarding run lifecycle state.")
+    onb_state = onbsub.add_parser(
+        "state", help="Update onboarding run lifecycle state.",
+        description="The state is advisory. You can still add or update records after closing the run.")
     onb_state.add_argument("--id", dest="run_id", required=True)
     onb_state.add_argument("--from", dest="actor", help="Agent recording the state.")
     onb_state.add_argument("--state", required=True, choices=sorted(ob.RUN_STATES))
@@ -22227,8 +22237,8 @@ def build_parser() -> argparse.ArgumentParser:
     onb_record.add_argument("--from", dest="actor", help="Agent recording this row.")
     onb_record.add_argument("--kind", required=True, choices=sorted(ob.ITEM_KINDS))
     onb_record.add_argument("--key", required=True, help="Stable row key; latest event wins.")
-    onb_record.add_argument("--status", required=True,
-                            help="Status for the kind (validated by kind).")
+    onb_record.add_argument("--status", required=True, help="Choose a status for the record kind. " + ". ".join(
+        f"{kind} ({', '.join(sorted(statuses))})" for kind, statuses in ob.STATUS_BY_KIND.items()) + ".")
     onb_record.add_argument("--summary", required=True,
                             help="Bounded finding summary; point to evidence with --ref/--path.")
     onb_record.add_argument("--segment", help="Segment key this row belongs to.")
@@ -22240,7 +22250,9 @@ def build_parser() -> argparse.ArgumentParser:
                             help="Where a claim/finding came from.")
     onb_record.add_argument("--confidence", choices=sorted(ob.CONFIDENCE_LEVELS))
     onb_record.add_argument("--blocking", action="store_true",
-                            help="Mark an open unknown as blocking further work.")
+                            help="Mark any kind of record as blocking. `onboarding show` displays the mark. "
+                                 "The dashboard's Onboarding page counts it under Human needed. "
+                                 "`attention` does not list it.")
     onb_record.add_argument("--json", action="store_true")
     onb_record.set_defaults(func=cmd_onboarding)
 
@@ -22392,7 +22404,10 @@ def build_parser() -> argparse.ArgumentParser:
     a_show.set_defaults(func=cmd_attention, attn_cmd="show")
 
     def _disp_parser(name: str, *, until: bool = False, evidence: bool = False):
-        p = attn_sub.add_parser(name, help=f"{name} an attention item (operator disposition).")
+        p = attn_sub.add_parser(
+            name, help=f"{name} an attention item (operator disposition).",
+            description=("This changes the attention item only. It does not answer the conversation."
+                         if evidence else None))
         p.add_argument("--item", required=True, help="item_id")
         p.add_argument("--reason", required=True, help="Required non-empty reason (audited).")
         p.add_argument("--from", dest="sender",
@@ -23444,6 +23459,10 @@ def build_parser() -> argparse.ArgumentParser:
     pd = sub.add_parser(
         "doctor",
         help="Run health checks (init state, skill install freshness, codex-config, heartbeats).",
+        description="Check project health without making repairs. Checks your home folder for installed "
+                    "skills and Codex settings and the temporary folder for leftover files and folders. "
+                    "In an existing store, doctor creates and removes test files to check hard links "
+                    "and may write lock files.",
     )
     pd.add_argument("--json", action="store_true",
                     help="Emit structured JSON instead of human-readable text.")

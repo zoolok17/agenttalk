@@ -248,9 +248,9 @@ def validate_plan(plan):
         if row["partition"] not in partitions:
             _fail("row partition does not exist")
         if row["policy"] not in ("gating", "informational"):
-            _fail("unsupported row policy")
+            _fail("unsupported row policy. Choose gating or informational.")
         if row["comparator"] not in COMPARATORS:
-            _fail("unsupported acceptance comparator")
+            _fail(f"unsupported acceptance comparator. Choose one of {', '.join(sorted(COMPARATORS))}.")
         _id(row["artifact"], "row.artifact")
         _text(row["field"], "field")
         if row["comparator"] == "exit-code":
