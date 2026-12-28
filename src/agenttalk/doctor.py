@@ -256,9 +256,8 @@ def run(project_root: Path | None = None, *, settings_file: Path | None = None) 
             report.checks.append(Check(
                 name="reset", status="warn",
                 details=f"a reset was cut short; folders it set aside still lie in {store.dir}",
-                fix="Start an agent with `agenttalk wrap` to finish the reset. Do that before the next `agenttalk "
-                    "reset`: a reset finishes it too, then resets once more and ends the session that runs now, and a "
-                    "new message under one of its request numbers can then be refused (#1381)."))
+                fix=f"{store_mod.RESET_CLOSE}{store_mod.RESET_FINISH} A new message under one of its request "
+                    "numbers can then be refused (#1381)."))
         ir_check = _check_invalid_requests(store)
         if ir_check is not None:  # additive: absent unless damaged dashboard requests were put aside
             report.checks.append(ir_check)

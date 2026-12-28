@@ -179,8 +179,9 @@ def test_a_wrapper_start_finishes_a_stopped_reset(tmp_path: Path, capsys: pytest
     old = store.load_config()["session_id"]
     assert _reset_and_die_at(store, 1, True) and _asides(store) == [f"messages.reset-keep.{old}"]
     advice = _checks(tmp_path, "reset")[0].fix
-    assert advice.startswith("Start an agent with `agenttalk wrap`") and "before the next `agenttalk reset`" in advice
-    with pytest.raises(ValueError, match="cut short.*`agenttalk wrap` retries it"):   # nothing gets in meanwhile
+    assert advice.startswith("Close the program") and "`agenttalk wrap`" in advice
+    assert "ends the session that runs now" in advice
+    with pytest.raises(ValueError, match="cut short.*`agenttalk wrap`: it finishes the reset"):   # nothing gets in
         store.send(sender="alpha", recipient="beta", kind="message", body="between")
 
     store.finish_stopped_reset()
@@ -358,7 +359,7 @@ def test_a_reset_that_cannot_clear_away_everything_says_partly(
     said = capsys.readouterr()
     assert "only partly archived" in said.out and "nothing was deleted" in said.out and _asides(store)[0] in said.out
     assert _asides(store) == [f"messages.reset-{'keep' if mode else 'drop'}.{old}"]
-    assert "Starting an agent with `agenttalk wrap` retries the move" in said.err
+    assert "start an agent with `agenttalk wrap`: it finishes the reset" in said.err
 
 
 def _refused_and_not_undone(store: Store, patch: pytest.MonkeyPatch, folder: str, archive: bool) -> bool:

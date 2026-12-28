@@ -15820,13 +15820,9 @@ def _reset_open_work(store: Store) -> tuple[list[str], list[str], list | None]:
     asides, current = store._reset_asides(), store.load_config().get("session_id")
     if aside := ", ".join(pc.line(p.name) for p, *_ in asides):  # cut short: power, window, held file
         now = any(of == current for *_, of in asides)  # #1381: going on finishes it and then resets once more
-        advice = (
-            "start an agent with `agenttalk wrap` before you go on, it finishes that reset alone; going on now finishes "
-            "it and resets once more, and a new message under one of its request numbers can then be refused"
-            if now
-            else "starting an agent with `agenttalk wrap` finishes it; so does this reset"
-        )
-        lines.append(f"a reset was interrupted ({aside} lie aside): {advice}")
+        advice = " Start the agent before you go on: a new message under one of its request numbers can be refused."
+        lines.append(f"a reset was interrupted ({aside} lie aside). {store_mod.RESET_CLOSE}{store_mod.RESET_FINISH}"
+                     + (advice if now else ""))
     with contextlib.suppress(lane_mod.LaneError):  # a damaged lanes.json is refused later, under the lane lock
         lane_lines, lane_records = _reset_lanes(lane_mod.load_lanes(store))
         lines, ids = lines + lane_lines, ids + lane_records
@@ -15894,7 +15890,10 @@ def cmd_reset(args: argparse.Namespace) -> int:
     if open_work and args.seen_list != (mark := _reset_mark(open_work, ids)):
         ready = re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", root := str(store.root)) and not root.startswith("-")
         changed = "the list has changed since; " if args.seen_list else ""
-        if args.seen_list and args.seen_list[8:] == mark[8:]:  # #1381: the same lines; what changed lies behind them
+        if len(args.seen_list or "") == 8:  # #1381: the form 0.112.0 printed; it cannot be compared
+            changed = ("that mark has the older, shorter form that an older agenttalk printed, or the list has "
+                       "changed since; ")
+        elif args.seen_list and args.seen_list[8:] == mark[8:]:  # #1381: the same lines; what changed lies behind them
             changed = (
                 "the list has changed since, but its lines look the same: a file behind them is new or has "
                 "other content, for example a second message under a listed request number, or an unsent "
@@ -15942,8 +15941,8 @@ def cmd_reset(args: argparse.Namespace) -> int:
     left = ", ".join(pc.line(str(p)) for p in store.reset_leftovers())
     if left:
         print(
-            f"previous session only partly archived to: {archive_path}; still left: {left}. Starting an agent "
-            "with `agenttalk wrap` retries the move (nothing was deleted). First close any program using files there."
+            f"previous session only partly archived to: {archive_path}; still left: {left} (nothing was deleted). "
+            f"{store_mod.RESET_CLOSE}{store_mod.RESET_FINISH}"
         )
     else:
         print(f"archived previous session to: {archive_path}; it takes disk space until you remove that folder.")

@@ -377,6 +377,14 @@ _RESET_FOLDERS = ("messages", "state", "checkpoints", "sessions")     # a plain 
 _RESET_ASIDE_RE = re.compile(r"(messages|state|checkpoints|sessions)\.reset-(keep|drop)\.(.+)")
 
 
+# #1215, #1381: what every reset message says to do next
+RESET_FINISH = ("start an agent with `agenttalk wrap`: it finishes the reset; an agent started by hand does not. If "
+                "a file is still held, `wrap` can stop and say why; when only the move into the archive is left, it "
+                "starts and warns. Either way, free the file and run `agenttalk wrap` again. `agenttalk reset` "
+                "finishes it too, but then resets once more and also ends the session that runs now.")
+RESET_CLOSE = "Close the program that holds the files, then "
+
+
 class ResetRefused(OSError):
     """Reset could not move something (#1312). ``left``: folders that could not be put back, usually none."""
 
@@ -394,10 +402,8 @@ class ResetRefused(OSError):
             return f"nothing was changed. {used} {remedy}, then run the same command again."
         aside = ", ".join(pc.line(str(p)) for p in self.left)
         return (f"refused. {used} These folders could not be put back and still lie aside: {aside}. Nothing was "
-                f"deleted. {remedy}, then start an agent with `agenttalk wrap`: it finishes the reset and keeps the old "
-                "session under archived/. Do that before the next `agenttalk reset`: a reset finishes it too, then "
-                "resets once more and also ends the new session, and a new message under one of its request numbers can "
-                "then be refused (#1381).")
+                f"deleted. {remedy}, then {RESET_FINISH} The old session ends up under archived/. A new message under "
+                "one of its request numbers can then be refused (#1381).")
 
 
 def _held_file(folder: Path) -> Path:
@@ -2188,10 +2194,14 @@ class Store:
         before = index.read_bytes() if index.exists() else None  # as bytes: a damaged list gets its own message
         self._write_reset_index(old_session_id, self.valid_messages() if msgs is None else msgs)  # #1215: first
         # A computer switched off between writing the list and putting the folders back leaves the entry (accepted).
+        if fresh := not cfg.get("session_id"):  # #1381: saved before a move: a half undone reset is finished under it
+            _atomic_write_text(self.config_path, json.dumps({**cfg, "session_id": old_session_id}, indent=2))
         try:
             self._reset_set_aside(old_session_id, keep=archive)    # all of them or none
         except ResetRefused as exc:
-            if not exc.left:  # every folder is back in its place, so the list is as it was before, too
+            if not exc.left:  # every folder is back in its place, so the list and the settings are as before, too
+                if fresh:  # a new number would make finished work look like another session's
+                    _atomic_write_text(self.config_path, json.dumps(cfg, indent=2))
                 if before is None:
                     index.unlink()
                 else:  # latin-1 turns each byte into one character and back: the old list byte for byte
@@ -2306,7 +2316,7 @@ class Store:
                 kept.append(dst)
             except OSError as exc:
                 sys.stderr.write(f"agenttalk reset: {pc.line(str(path))} is still there ({pc.line(str(exc))}). "
-                                 "Close programs using it. Starting an agent with `agenttalk wrap` retries the move.\n")
+                                 f"{RESET_CLOSE}{RESET_FINISH}\n")
         return kept
 
     def finish_stopped_reset(self) -> None:
@@ -5053,8 +5063,7 @@ class Store:
             if session_changed or not self.messages_dir.exists():
                 why = "The store was reset; send it again."
                 if not session_changed and self._reset_asides():
-                    why = ("A reset is under way or was cut short. If it stopped, starting an agent with "
-                           "`agenttalk wrap` retries it.")
+                    why = f"A reset is under way or was cut short. If it stopped: {RESET_CLOSE}{RESET_FINISH}"
                 raise PreparedMessageRefused(
                     "The prepared message is missing or has changed while waiting to be published; "
                     f"nothing was published. {why}"

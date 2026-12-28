@@ -8,6 +8,7 @@ finishes the stopped reset alone, so the list now says to do that before going o
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -82,7 +83,7 @@ def test_main_after_a_reset_left_state_aside_the_list_says_to_start_an_agent_fir
     rc, _, err = _run(capsys, store, "reset")
     text = " ".join(err.split())
     assert rc == 2 and aside in text, text
-    assert "start an agent with `agenttalk wrap` before you go on" in text and "refused" in text, text
+    assert "Start the agent before you go on" in text and "refused" in text, text
     store.finish_stopped_reset()  # what an agent does when it starts
     assert not list(store.dir.glob("*.reset-*")) and store.load_config()["session_id"] != session
     rc, out, err = _run(capsys, store, "reset")  # nothing open any more: it goes through
@@ -160,3 +161,61 @@ def test_r2_a_damaged_index_stops_the_reset_before_it_finishes_a_stopped_one(tmp
     assert "nothing was sent or moved" in text and "a stopped reset is now finished" not in text, text
     assert sorted(p.name for p in store.dir.glob("*.reset-*")) == aside and store.load_config()["session_id"] == session
     assert not [p for p in (store.dir / "archived").rglob("*") if p.is_file()]  # nothing moved yet
+
+
+@pytest.mark.parametrize("number", ["missing", "null"])
+def test_no_session_number_a_half_undone_reset_is_finished_and_the_number_can_be_used_again(
+        tmp_path, capsys, monkeypatch, number):
+    """Settings without a session number: the reset saves the one it makes before anything moves, so the next start of
+    an agent finishes the half undone reset under that number and a new question under r-1 goes out."""
+    store = _team(tmp_path)
+    cfg = store.load_config()
+    if number == "missing":
+        del cfg["session_id"]
+    else:
+        cfg["session_id"] = None
+    store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
+    _ask(store)
+    (store.dir / "checkpoints").mkdir()
+    mark = _mark(_run(capsys, store, "reset")[2])
+    with monkeypatch.context() as patch:
+        _refuse(patch, lambda source, target: source.name == "checkpoints" or target.name == "state")
+        rc, _, err = _run(capsys, store, "reset", "--seen-list", mark)
+    assert rc == 2 and "could not be put back" in err, err
+    saved = store.load_config()["session_id"]
+    assert saved and [p.name for p in store.dir.glob("*.reset-*")] == [f"state.reset-drop.{saved}"]
+    store.finish_stopped_reset()  # what `agenttalk wrap` does when it starts
+    assert not list(store.dir.glob("*.reset-*")) and store.load_config()["session_id"] != saved
+    _ask(store, "again")  # accepted: no PreparedMessageRefused
+
+
+def test_old_mark_a_mark_of_the_older_form_does_not_claim_that_the_list_changed(tmp_path, capsys):
+    store = _team(tmp_path)
+    _ask(store)
+    mark = _mark(_run(capsys, store, "reset")[2])
+    rc, _, err = _run(capsys, store, "reset", "--seen-list", mark[:8])  # 0.112.0 printed eight characters
+    text = " ".join(err.split())
+    assert rc == 2 and "older, shorter form" in text and "or the list has changed since" in text, text
+    assert _mark(err) == mark and "lines look the same" not in text
+
+
+@pytest.mark.parametrize("folder", ["messages", "state"], ids=["first-move", "second-move"])
+@pytest.mark.parametrize("number", ["missing", "null"])
+def test_no_session_number_a_refusal_that_changes_nothing_leaves_the_settings_as_they_were(
+        tmp_path, capsys, monkeypatch, number, folder):
+    """A number left behind would make work finished before it look like work of another session."""
+    store = _team(tmp_path)
+    cfg = store.load_config()
+    if number == "missing":
+        del cfg["session_id"]
+    else:
+        cfg["session_id"] = None
+    store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
+    _ask(store)
+    mark = _mark(_run(capsys, store, "reset")[2])
+    with monkeypatch.context() as patch:
+        _refuse(patch, lambda source, target: source.name == folder)
+        rc, _, err = _run(capsys, store, "reset", "--seen-list", mark)
+    assert rc == 2 and "nothing was changed" in err, err
+    assert not list(store.dir.glob("*.reset-*"))
+    assert json.loads(store.config_path.read_text(encoding="utf-8")) == cfg

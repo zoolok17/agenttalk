@@ -313,7 +313,7 @@ def test_after_a_reset_that_stopped_half_way_the_list_says_so_and_what_to_do(tmp
     rc, out, err = _run(capsys, store, "reset", *archive)
     assert rc == 2, (out, err)
     assert "a reset was interrupted" in err and aside[0] in err, err
-    assert "start an agent with `agenttalk wrap` before you go on" in err, err
+    assert "Start the agent before you go on" in err, err
     assert sorted(p.name for p in store.dir.glob("*.reset-*")) == aside  # nothing moved
     rc, out, err = _run(capsys, store, *_go_on(err)[0])
     assert rc == 0 and not list(store.dir.glob("*.reset-*")), (out, err)
