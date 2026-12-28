@@ -258,10 +258,9 @@ def count_parsed_supported_source_files(java_results: dict[str, Any]) -> int:
     return sum(rel.lower().endswith(tuple(_ADAPTER_EXTENSIONS)) for rel in java_results)
 
 
-def is_unsupported_code_bearing_problem(problem: WorkerProblem) -> bool:
-    """#496: a selected file that is code and that no adapter reads."""
-    return problem.reason_code == "unsupported_language" and (
-        problem.degrades_run or problem.relative_path.lower().endswith(_UNSUPPORTED_SOURCE_EXTENSIONS))
+def is_unsupported_code_path(relative_path: str) -> bool:
+    """#496: the name alone says code that no adapter reads, so this holds for a file that could not be read."""
+    return relative_path.lower().endswith(_UNSUPPORTED_SOURCE_EXTENSIONS + tuple(_DEGRADING_CODE_EXTENSIONS))
 
 
 def is_a_code_bearing_extension_worth_degrading_when_silently_excluded(
@@ -1126,10 +1125,9 @@ def process_paths(root: Path, relative_paths: list[str]) -> WorkerResult:
                 # the inverted allowlist's own win (never silently
                 # un-recorded) stands regardless of this tier.
                 degrades_run = False
-                detail = (
-                    "no bundled adapter recognizes this file's language - not on the "
-                    "recognized code-bearing list, so this run does not degrade over it"
-                )
+                detail = "no bundled adapter recognizes this file's language"
+                if not is_unsupported_code_path(rel):
+                    detail += " - not on the recognized code-bearing list, so this run does not degrade over it"
             problems.append(WorkerProblem(
                 reason_code="unsupported_language", relative_path=rel, detail=detail,
                 degrades_run=degrades_run,

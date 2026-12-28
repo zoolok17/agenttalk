@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -263,9 +264,7 @@ def test_other_unsupported_languages_are_degraded_too(tmp_path: Path, capsys, fi
 
 
 def _counts_as_code(name: str) -> bool:
-    warning = workermod.WorkerProblem(
-        reason_code="unsupported_language", relative_path=name, detail="", degrades_run=False)
-    return workermod.is_unsupported_code_bearing_problem(warning)
+    return workermod.is_unsupported_code_path(name)
 
 
 @pytest.mark.parametrize(
@@ -366,6 +365,40 @@ def test_a_java_file_that_cannot_be_read_keeps_its_own_reason(tmp_path: Path, ca
     assert status["status"] == "degraded"
     assert REASON not in status["degraded_by"] and status["degraded_by"]
     assert status["supported_source_files_parsed"] == 0
+
+
+@pytest.mark.parametrize("files", [PYTHON_ONLY, JAVA_PLUS_PY_HELPER], ids=["python-only", "with-java"])
+def test_a_python_file_warning_says_only_that_it_cannot_be_read(tmp_path: Path, capsys, files) -> None:
+    """Whether the run degrades is the run's answer: one file's warning must not contradict it."""
+    _repo(tmp_path, files)
+    _json(["comprehension", "scan", "--json"], tmp_path, capsys)
+    report = _json(["comprehension", "report"], tmp_path, capsys)
+    [warning] = [p for p in report["problems"] if p["reason_code"] == "unsupported_language"]
+    assert warning["detail"] == "no bundled adapter recognizes this file's language"
+
+
+@pytest.mark.parametrize("name", ["app.py", "page.jsp"])
+def test_a_code_file_that_cannot_be_read_still_explains_the_run(tmp_path: Path, capsys, monkeypatch, name) -> None:
+    """The read error replaces the language warning; the run still read none of the code."""
+    _repo(tmp_path, {name: "x = 1\n"})
+    read = Path.read_bytes
+
+    def refuse(path):
+        if path.name == name and sys._getframe(1).f_code.co_name == "process_paths":
+            raise PermissionError("denied")
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    status = _scan_then_status(tmp_path, capsys)
+    assert status["status"] == "degraded"
+    assert set(status["degraded_by"]) == {REASON, "parse_failed"}, status
+    assert NOTE_START in _text(["comprehension", "status"], tmp_path, capsys)
+
+
+def test_xml_that_is_code_by_its_content_counts(tmp_path: Path, capsys) -> None:
+    """No file name says so: the worker's finding about the XML root is what tells."""
+    _repo(tmp_path, {"beans.xml": '<?xml version="1.0"?><beans><bean id="a" class="x.Y"/></beans>'})
+    assert REASON in _scan_then_status(tmp_path, capsys)["degraded_by"]
 
 
 # ------------------------------------------------------- controls: must stay as they are

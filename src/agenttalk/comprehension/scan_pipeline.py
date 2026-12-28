@@ -1675,7 +1675,9 @@ def run_scan(
         no_supported_source_problems = (
             [_problem_record(NO_SUPPORTED_SOURCE_REASON, None, NO_SUPPORTED_SOURCE_NOTE)]
             if supported_source_files_parsed == 0
-            and any(worker.is_unsupported_code_bearing_problem(p) for p in worker_result.problems)
+            and (any(map(worker.is_unsupported_code_path, relative_paths))
+                 # an XML file is code by what is in it, not by its name
+                 or any(p.reason_code == "unsupported_language" and p.degrades_run for p in worker_result.problems))
             else []
         )
         forced_lock_recovery_problems = [
