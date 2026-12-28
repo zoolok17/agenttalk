@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from agenttalk._atomic import write_text as _atomic_write_text
+from agenttalk.coverage_contract import coverage_gate_name
 
 SCHEMA_VERSION = 1
 
@@ -132,6 +133,7 @@ def set_gate(
     revision: str | None = None,
     epoch: str | None = None,
     required: bool | None = None,
+    automatic_coverage: bool = False,
 ) -> dict:
     _validate_gate_name(name)
     if name.startswith("wb.") and required is True:
@@ -168,7 +170,7 @@ def set_gate(
         except (TypeError, ValueError) as exc:
             raise ValueError("evidence_details must contain finite JSON values") from exc
     state = load_gate_state(root)
-    _check_gate_write(state, name, scope)
+    _check_gate_write(state, name, scope, automatic_coverage=automatic_coverage)
     gate = dict(state["gates"].get(name, {}))
     now = _next_gate_time(gate)
     gate.update({
@@ -469,7 +471,7 @@ def _gate_verdict(gate: dict, *, now: datetime) -> dict:
     }
 
 
-def _check_gate_write(state: dict, name: str, scope: str) -> None:
+def _check_gate_write(state: dict, name: str, scope: str, *, automatic_coverage: bool = False) -> None:
     """Fail closed: never overwrite gate state we could not parse.
 
     A mutation (set/waive) that loaded a corrupt gates.json must NOT silently
@@ -483,6 +485,8 @@ def _check_gate_write(state: dict, name: str, scope: str) -> None:
             f"{state['load_error']} - refusing to overwrite gate state; "
             "repair or remove .agenttalk/gates.json before recording gates"
         )
+    if automatic_coverage and name == coverage_gate_name(scope):
+        return
     old = state["gates"].get(name)
     if old and name in state["required_gates"] and old["status"] != "green" and scope not in (old["scope"], "global"):
         raise ValueError(
