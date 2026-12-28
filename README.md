@@ -171,7 +171,8 @@ To do it yourself, follow the steps below.
 Give agenttalk its own Python environment, a folder that keeps its packages separate from your other software.
 Open a terminal in a folder outside your project's code and team folder. The following commands create a new
 `agenttalk-env` folder there, install a released version and install the instructions each assistant reads. If that
-folder already exists, choose another name and use it throughout.
+folder already exists, choose another name and use it throughout. The install downloads with Git, so check that
+`git --version` answers in that terminal.
 
 Windows (PowerShell):
 
@@ -244,6 +245,10 @@ To work on a project you already have, ask your assistant to run the project-set
 short map of how the project is organised, has a second reader check it, and asks you to confirm each row. For a new
 project it asks how you want the code arranged and, once you confirm, writes a small Java starter (it needs a JDK 17 or
 newer and Maven).
+
+Choose one route. If your assistant sets up the team from the brief, with the wizard or with its manual route, do
+not also follow Quick setup's steps for that team. Every route uses the installation above: tell your assistant
+that agenttalk is already installed, so it uses that installation instead of installing it again.
 
 To try agenttalk by hand instead, with two terminals and no wizard, see [Quick setup](#2-quick-setup).
 [Start one agent as a self-guiding lead](#start-one-agent-as-a-self-guiding-lead) and
@@ -510,6 +515,9 @@ updated skills would not arrive. Preview with
 want to keep, then run `agenttalk install-skills --force`.
 
 ### Initialize a project
+
+If your assistant sets up the team from the brief, skip this: the brief makes the team's store itself, in the
+team folder.
 
 Do this once per project, from the project's top folder. Name the agents
 you will run, one per terminal; use real names rather than the default

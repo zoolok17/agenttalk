@@ -21,8 +21,8 @@ or set `PYTHONPATH` to the checkout's `src` for a manual wrapper and omit `-I`.
 
 **Written for:** the AI assistant (Claude Code or Codex) that a person has told to
 "read this brief and set up agenttalk".
-**Covers:** agenttalk as the README installs it, on Windows, Linux and macOS. The steps were checked on
-**v0.101.1**, a released version; the last section lists what changed after it.
+**Covers:** agenttalk as the README installs it, on Windows, Linux and macOS. The
+historical record, **What this brief was checked against**, identifies the older release (v0.101.1) and platforms tested.
 **Leaves out on purpose:** the supervisor (it needs Windows today) and the managed
 model gateway.
 **How it relates to the lead guide:** this brief is for the first setup of a team, without the
@@ -48,19 +48,21 @@ item is explained in the step named after it.
 
 ## How to use this brief
 
-- Do the steps in order. Most steps say how to check that they worked.
-- The commands here come from the `--help` of v0.101.1. Which ones were also run, and
-  which were not, is listed in the last section, "What this brief was checked against". Run
-  `agenttalk --version` first. If it does not say `0.101.1`, run
-  `agenttalk <command> --help` before you trust a flag.
-- **Newer versions.** The README installs a release newer than v0.101.1, with the later fixes noted below.
-  This brief was checked against v0.101.1. Where something here changed later, a sentence that
-  starts "Since 0.101.1" says so. Those sentences come from reading the code and the changelog,
-  not from a new run.
+- **Take one route.** A new team on Windows with PowerShell 7 (`pwsh`): "Run the first-team wizard", the next
+  section. A new team on Linux or macOS: the manual route, from step 1 on. A team that already exists, to set up,
+  repair or change: the manual route's step 3.
+- Within your route, do the steps in order. Most steps say how to check that they worked.
+- Install the release tag in the README's install line, and check `agenttalk --version` against
+  it (W2 shows how to compare them); use the installed command's `--help` for its options. The historical record,
+  **What this brief was checked against**, states which older release and platforms were tested; later notes identify
+  changes checked from code or the changelog, not from a new run.
 - If your window is not inside the team folder, put `--root '<team>'` right after
   `agenttalk` (before the subcommand), as the examples do.
-- Put a filled-in value between single quotes, as the PowerShell examples do, and write each single quote inside it
-  twice (`'C:\Users\O''Brien\team'`). Never put it between double quotes: there PowerShell would run a `$(...)` in it.
+- Put a filled-in value between single quotes, as the examples do. In PowerShell, write each single quote inside it
+  twice (`'C:\Users\O''Brien\team'`). In sh, write each one as `'\''` (`'/home/O'\''Brien/team'`): there a doubled
+  quote is silently dropped. This spelling is only for a value between single quotes; between double quotes,
+  as in step 5c, write the apostrophe as it is. Never put a value between double quotes: there a `$(...)` in it
+  would run.
 - Wherever a person must act or decide, you will see **Tell your human:**. Say it in
   plain words, then wait for the answer.
 - **Ask before you install anything on the whole computer, spend money, or delete
@@ -254,7 +256,8 @@ Set-Location -LiteralPath '<team>'
 - `doctor` prints the `module path`: where this agenttalk runs from. Ask your human whether that is the environment
   they meant.
 - `whoami` prints the `root` of a store that already exists in or above that folder. "not initialized" means there
-  is none.
+  is none. It answers for another folder when `AGENTTALK_ROOT` is set, so before you run it, clear that in this
+  terminal: `Remove-Item Env:AGENTTALK_ROOT -ErrorAction SilentlyContinue`.
 - **An existing store:** show your human where it is. This wizard does not reuse a store, or any folder that holds
   something: choose a new or empty team folder that is not inside that store, or set the team up by hand with the
   manual route (step 3). Never move or delete a store, and never use `init --force`.
@@ -1463,6 +1466,9 @@ and 2 must be done inside that place, or they have to be done again.
 > account on this computer? I need to know before I install anything, because the
 > installs and sign-ins go into whichever one we choose. Step 10 explains why."
 
+If they choose a separate user account, do the shared-folder check in step 10 with them before you install
+anything there.
+
 Then, **inside the place they chose**, run each check and write down the result.
 
 | Need | Check | If it is missing |
@@ -1478,11 +1484,20 @@ What the checks mean:
 - **Both AI companies.** A review means most when it comes from another company's
   assistant. If only one of Claude Code or Codex is installed and signed in, tell your
   human that reviews will be less independent, and ask whether to add the other.
-- **"Not found" is not "not installed".** Claude Code's own installer puts the program in
-  `~/.local/bin` (on Windows, `%USERPROFILE%\.local\bin`), and a shell that does not read
-  your profile (yours, a script, a scheduled job) may not have that folder on its PATH.
-  Look there (`ls ~/.local/bin/claude`, or `Get-Command claude` on Windows) before you ask
-  your human to install it again, and write the full path into the start script (step 5).
+- **"Not found" is not "not installed".** A shell or script may not have the program's
+  folder on its PATH. Claude Code's own installer puts it in `~/.local/bin` (on Windows,
+  `%USERPROFILE%\.local\bin`). Ask your human where the installer or desktop app put the
+  program, and check its version and sign-in there before you install it again. Write its
+  full path into the start script (step 5): `$Claude` and `$Codex` in the Windows script,
+  `CLAUDE_BIN` and `CODEX_BIN` in the Linux and macOS script, or the first word after
+  `agenttalk wrap ... --` when you start a seat by hand. `--cli codex` names the kind of
+  assistant, not where it is. A set `AGENTTALK_CODEX` wins over the path you wrote: clear it
+  in that shell first. On Windows, if what you found is a shim in front of
+  `claude.exe` or `codex.exe`, W1a's bullets on `claude.exe` and `codex.exe` say when a seat cannot start through
+  it and where the program itself is.
+- **Git in each launch environment.** Git must be available to every terminal and start
+  script that runs agenttalk or a seat. Ask your human to install it if missing, and check
+  `git --version` in each launch environment.
 - **Signed in, not just installed.** A seat that is not signed in fails on its first
   message. `claude auth status` and `codex login status` tell you.
 - **PowerShell 7 is not needed on Linux or macOS.** There, a wrapped Codex seat needs
@@ -1543,6 +1558,11 @@ it, so memory follows how many seats are working at the same moment, not how man
 ## Step 2. Install agenttalk and create the team's store
 
 ### 2a. Put agenttalk in its own environment
+
+If the README's shared installation steps are already done in the chosen place, use
+that environment: check its version as "How to use this brief" says, keep its
+absolute `AGENTTALK_PY` path for the commands below, then go to step 2b; do not install
+it a second time.
 
 On Debian or Ubuntu, install the venv package first: `sudo apt install python3-venv` (on Python 3.14 this brings `python3.14-venv`).
 
@@ -1609,6 +1629,36 @@ its skills when it starts, so an open one does not see the new ones.
 The team folder is where everything about the team lives: its records, its start
 script, its logs. Make it a folder of its own. It does not need to be a git
 repository.
+
+**Before `init`, look on the disk for a store that is already there.** Fill in the team folder's full path. This
+looks for `.agenttalk` in that folder and in every folder above it, and changes nothing:
+
+```powershell
+# Windows
+for ($dir = '<team>'; $dir; $dir = [System.IO.Path]::GetDirectoryName($dir)) {
+    if (Test-Path -LiteralPath ([System.IO.Path]::Combine($dir, '.agenttalk'))) { "STORE FOUND in $dir" } else { "no store in $dir" }
+}
+```
+
+```sh
+# Linux and macOS
+dir='<team>'
+while :; do
+    if [ -e "$dir/.agenttalk" ]; then echo "STORE FOUND in $dir"; else echo "no store in $dir"; fi
+    [ "$dir" = "$(dirname "$dir")" ] && break
+    dir=$(dirname "$dir")
+done
+```
+
+Do not rely on `whoami` for this: an `AGENTTALK_ROOT` set in your shell, or `--root`, makes it answer about another
+folder. A successful `init` is no proof of a new store either: on a folder that already has one it succeeds too, and
+keeps the old names.
+
+If a store is found, do not run the `init` below: a second `init` does not add new names, and a store in a parent
+makes `init` refuse a new one below it. Go to the start of step 3, which says what to do with a team that already
+exists. If a folder cannot be read, or you are not sure which folder is meant, stop and ask your human and the
+store's owner. If `init` refuses or suggests `--force`, stop and ask your human: `--force` would nest a second store
+or overwrite the roster.
 
 ```powershell
 & $env:AGENTTALK_PY -I -m agenttalk init --path '<team>' --agents lead,builder-1,builder-2,reviewer
@@ -1692,6 +1742,20 @@ expected until the points below are dealt with:
 
 ## Step 3. Design the team
 
+**First, a team that already exists.** The README and the wizard send a team that already has a store
+here, to set it up, repair it or change it, and so does step 2c. If step 2c found no store and you made
+one there, go on to 3a. If the store is the team you want, join it; do not make another:
+
+- Use its root with an explicit `--root` on every command, and look at its roster (`roster`).
+- Then stop, and ask your human and the store's owner which of steps 3 to 5 apply.
+- Never change the existing lead, contact or roles. The commands in 3b that set roles, the contact
+  and vendors are for a new team only. Add only your own missing names with `roster add`.
+- Do not overwrite the team's existing scripts.
+- W3's rule for an existing store holds on this route too; read it before you touch the store. If
+  the store must move aside, ask its owner first; your human decides and keeps it.
+- If you need a separate team instead, choose a folder outside the existing store's tree and start
+  at step 2c.
+
 ### 3a. Roles
 
 Start small: **one lead (you), two builders and one reviewer**. More seats mean more
@@ -1711,6 +1775,9 @@ Roles are free labels, so you can add others later (tester, architect).
 Use short names that say the job: `lead`, `builder-1`, `builder-2`, `reviewer`.
 Letters, digits and hyphens work. A name can never be reused once retired, so pick
 names you are happy to keep.
+
+**For a new team only.** On a team that already exists, these commands would change its lead, contact
+and roles: skip them and follow the start of step 3.
 
 ```powershell
 & $env:AGENTTALK_PY -I -m agenttalk --root '<team>' roster set-role lead lead
@@ -1911,6 +1978,8 @@ A seat is one command: `agenttalk wrap --for <name> --cli claude|codex --loop --
 - Everything after `--` is the assistant's own command. The wrapper adds the rest.
 - The seat needs `AGENTTALK_ROOT` (the team folder) and `AGENTTALK_PY` (the environment's
   Python) in its environment. The wrapper sets the seat's own name for the assistant.
+- It must not have `AGENTTALK_CODEX`: that setting replaces the Codex path you put after `--`. The scripts below
+  clear it.
 - Give the seat its own working folder (its clone).
 - **Write the assistant's full path into the script.** A script does not read your
   profile, so `claude` or `codex` may be missing from its PATH (cron, a service, your own
@@ -1992,6 +2061,7 @@ New-Item -ItemType Directory -Force "$Team\logs", "$Team\pids", "$Team\inbox", $
 $env:AGENTTALK_ROOT = $Team                 # which team's store
 $env:AGENTTALK_PY   = $Py
 Remove-Item Env:AGENTTALK_SELF -ErrorAction SilentlyContinue   # each wrapper sets its own seat's name
+Remove-Item Env:AGENTTALK_CODEX -ErrorAction SilentlyContinue  # it would replace the Codex on the seat's line
 
 function Q([string]$s) { '"' + $s + '"' }   # Start-Process does not add quotes for us
 
@@ -2033,11 +2103,11 @@ Run the start script from the team folder as `.\start-team.ps1`, or use its full
 script in the current folder needs the `.\`). If PowerShell refuses it because of its execution
 policy, tell your human what it said and let them decide; do not change the policy yourself.
 
-On Windows, Codex is an npm program with shims (`codex.cmd`, `codex.ps1`) in front of a
-native `codex.exe`. In the check, a seat started with the bare name `codex` replied, and so
-did one started with the full path of the native `codex.exe` (found under the npm folder);
-a seat started with the full path of `claude.exe` also replied. Use the bare name for Codex
-unless a seat reports "executable not found", and then use the full native path.
+On Windows, a Codex installation can have command shims (`codex.cmd`, `codex.ps1`) in
+front of a native `codex.exe`. In the check, seats started with the bare name `codex`,
+the full native `codex.exe` path, and the full `claude.exe` path replied. W1a's bullet on
+`codex.exe` says when a seat cannot start through a shim and where an npm install keeps
+`codex.exe`; then use its verified full path.
 
 ### 5c. The Linux and macOS script
 
@@ -2063,6 +2133,7 @@ SCRATCH="$(dirname "$TEAM")/atk-scratch"    # where the seats' scratch folders l
 mkdir -p "$TEAM/logs" "$TEAM/pids" "$TEAM/inbox" "$SCRATCH"
 export AGENTTALK_ROOT="$TEAM" AGENTTALK_PY="$PY"
 unset AGENTTALK_SELF                        # each wrapper sets its own seat's name
+unset AGENTTALK_CODEX                       # it would replace the Codex on the seat's line
 
 running() {                                 # running <name> <text the command line must contain>
     [ -f "$TEAM/pids/$1.pid" ] && ps -p "$(cat "$TEAM/pids/$1.pid")" -o command= 2>/dev/null | grep -q "$2"
@@ -2513,6 +2584,12 @@ customer data; other projects' code; anything the team does not need.
    the seats (step 10a says why).
 3. Accept the defaults. This is acceptable only when the whole computer already holds
    nothing else that the team should not touch.
+
+If the team runs in a separate user account, do W3's check of the folders that account can
+write to with your human on this route too, and count inherited access. Inherited permissions can let every signed-in user change files on another drive. The check only reads,
+so it is not proof of isolation. Do not change access controls yourself; if access is too
+broad, ask your human to choose a suitably isolated machine or container or decide how to
+restrict access.
 
 > **Tell your human:** "Your assistants will read this project's code and send it to
 > their AI companies. The Claude seats can change anything your user account can unless

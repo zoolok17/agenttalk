@@ -440,7 +440,7 @@ def test_1_no_powershell_example_of_the_guide_runs_a_filled_value(tmp_path) -> N
     canaries = [str(p) for p in tmp_path.rglob(f"{CANARY}*")]
     assert not canaries and not (REPO / CANARY).exists(), canaries
     assert not problems, problems
-    assert len(ran) == 26, ran  # every block of the guide that takes a value (29 blocks, 3 take none)
+    assert len(ran) == 27, ran  # every block of the guide that takes a value (29 blocks, 2 take none)
 
 
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the wizard's commands are PowerShell; checked on Windows")
