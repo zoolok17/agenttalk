@@ -2002,9 +2002,9 @@ provider. To ask for one hour, which costs more to write, set `CLAUDE_CODE_PROMP
 agent is started from (Claude Code 2.1.242 or later). An agent started with `--setting-sources project` does not read
 your personal settings file. See [Claude Code's page on prompt caching](https://code.claude.com/docs/en/prompt-caching).
 
-**How to count it.** Add `--turn-events` to the agent's `wrap --loop` command, or set `AGENTTALK_TURN_EVENTS=1` where it
-is started, and restart it. Each turn's start names its message; its end holds input, output, cache read and cache write
-tokens (Claude only; none for Codex). [Find logs](#find-logs-and-scheduled-tasks) says where the files are.
+**How to count it.** Add `--turn-events` to an agent's `wrap --loop` command, or set `AGENTTALK_TURN_EVENTS=1` where it
+starts, and restart it. Each turn's message, time and result are written down, its token counts for Claude agents only,
+not Codex. Timer turns and `--one-shot` runs are left out. [Find logs](#find-logs-and-scheduled-tasks) names the files.
 
 **Send fewer, fuller messages.** A wrapped agent gives each message a turn of its own, and each turn reads the history.
 
