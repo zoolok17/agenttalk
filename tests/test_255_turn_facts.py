@@ -130,6 +130,21 @@ def test_turn(store, turn, monkeypatch, capsys, case, state, words):
     assert writer.path.read_bytes() == before
 
 
+def test_windows_exit_matches_the_saved_start_despite_rounding(store, turn):
+    writer, tokens, live = turn
+    created = 133801888840000009
+    saved_start = "2025-01-01T07:08:04.000002Z"
+    tokens[102] = saved_start
+    writer.starting(message_id="first")
+    writer.active(102)
+    writer.launcher_exited(102, saved_start, str(created), str(created + 20000), turn_generation=1)
+    live[102] = processes.PROC_DEAD
+    tokens.pop(102)
+    view, facts = wr.observe_turn(store.state_dir, "alpha")
+    assert view["record"]["cli_launcher_lifetime"]["creation_filetime"] == str(created)
+    assert facts == {"state": "ended", "text": ENDED}
+
+
 @pytest.mark.skipif(not shutil.which("node"), reason="node not available")
 def test_both_console_renderers():
     script = Path(__file__).with_name("console_turn_facts.mjs")

@@ -484,7 +484,7 @@ def _turn_facts(record: dict) -> dict | None:
         live = store.PROC_DEAD
     if live == store.PROC_DEAD:
         if lifetime:
-            creation = int(lifetime["creation_filetime"]) / 10_000_000 - 11644473600
+            creation = store._windows_start_seconds(int(lifetime["creation_filetime"]))
             exited = int(lifetime["exit_filetime"]) / 10_000_000 - 11644473600
             if _utc_iso(creation) != started or exited > updated:
                 return None
