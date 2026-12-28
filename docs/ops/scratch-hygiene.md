@@ -225,6 +225,30 @@ agenttalk janitor --apply                  # clean up
 agenttalk janitor --apply --keep-days 7    # override the scratch-root staleness window
 ```
 
+**Shared temporary files are shown and kept by default.** Starting in 0.113.0,
+old files, folders and links matching built-in names such as `pytest-of-*` or
+`surefire*` appear as `KEPT`. They share the preview's 15 places with removal
+candidates, oldest first. They do not count toward removals or prompt
+`agenttalk doctor` to suggest cleanup. Other cleanup rules still apply.
+
+If you relied on automatic removal, add `tmp_families` to the `scratch` object
+in `.agenttalk/config.json`. Use a nonempty list of case-sensitive name patterns.
+For example, if only your project uses names starting with `orchard-build-`,
+your settings could include this pair of entries.
+
+```json
+{"scratch": {"tmp_families": ["orchard-build-*"], "foreign": ["orchard-build-archive"]}}
+```
+
+Your list replaces the built-in patterns. Exact names in `scratch.foreign` stay
+protected. A missing or empty list, a single string or a list with invalid
+entries leaves the built-in matches protected. Changing `scratch.tmp_keep_days`
+alone never permits removal. It sets the age threshold, one day by default.
+
+**A broad pattern can delete another project's work.** Use only names your project
+owns exclusively, or set `scratch.tmp_root` to a folder only your project uses
+and list the patterns there. Review `agenttalk janitor` before using `--apply`.
+
 Both the report and `--apply` keep a registered checkout that a lane, a launch or a
 supervisor record still names, and a checkout whose lane session is running. They apply the
 same activity rules as `janitor --release` (the eligibility rules differ: `--release` also
@@ -251,11 +275,8 @@ In order:
    repository root (allow-listed name families only, configurable),
    `.worktrees/` (**every** directory there is a candidate, regardless of
    name - that location IS the family, unlike the repository root), the
-   OS temp root (a narrower, case-SENSITIVE family list, matching files
-   and directories alike, every entry individually gated by an age window
-   - `tmp_keep_days`, comfortably longer than a normal task/gate duration
-   - the temp root is shared with every other program on the machine, so
-   it is treated far more conservatively than the repository root), and
+   temporary folder (only old matches of your explicit `scratch.tmp_families`
+   list qualify for removal), and
    the scratch root (a task directory whose
    NEWEST file anywhere in its tree, not the directory's own mtime, is
    older than `keep_days` - a directory's mtime does not change when a
@@ -434,7 +455,7 @@ tracked files (even ones just added with `git add`), and if Git cannot list them
 there and reports it as not checked.
 
 The janitor never touches: the main checkout's `.agenttalk/` (the bus), a
-configured `"foreign"` folder under the temp root (`scratch.foreign` in
+configured `"foreign"` entry under the temp root (`scratch.foreign` in
 config - reported and kept, never removed), or the target behind a
 symlink/junction candidate. Outside `.worktrees/` (where every directory
 is in scope), it never removes something that doesn't match an

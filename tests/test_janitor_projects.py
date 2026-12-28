@@ -11,7 +11,7 @@ from test_janitor import _backdate_tree, _directory_link, _git, _init_repo
 
 
 def _both(repo, scratch, temp, capsys, *, default=False):
-    settings = {"tmp_root": str(temp)}
+    settings = {"tmp_root": str(temp), "tmp_families": ["agenttalk-probe-*"]}
     if not default:
         settings["root"] = str(scratch)
     (repo / ".agenttalk").mkdir()

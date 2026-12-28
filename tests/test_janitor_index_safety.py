@@ -59,7 +59,8 @@ def test_apply_keeps_entire_candidate_before_any_destructive_step(tmp_path, monk
     for path in worktrees:
         path.mkdir()
         (path / "precious").write_bytes(b"keep all work")
-    cfg = SimpleNamespace(repo=repo, tmp_root=tmp_path, scratch_root=tmp_path, default_branches=["main"])
+    cfg = SimpleNamespace(repo=repo, tmp_root=tmp_path, scratch_root=tmp_path,
+                          default_branches=["main"], invalid_tmp_families=False)
     monkeypatch.setattr(worktree_release, "RemovalGuard", _NoGuard)
     report = janitor.JanitorReport([janitor.Candidate(candidate, 0, "tmp")], worktrees, [], [], [])
     info = tmp_path.stat()
