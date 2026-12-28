@@ -268,3 +268,11 @@ def test_a_lead_loop_check_that_cannot_be_read_prints_the_steps(tmp_path, monkey
     monkeypatch.setattr(Store, "is_managed_lead_loop", fail)
     _reader, body = _notice(store, "parked", "beta")
     assert "If a managed lead loop owns the mailbox" in body and "To skip: agenttalk ack --for beta" in body, body
+
+
+def test_a_managed_lead_loop_gets_the_steps_also_when_its_lease_cannot_be_read(tmp_path, monkeypatch):
+    store = _team(tmp_path, monkeypatch, liaison="desk")
+    store.set_managed_lead_loop("beta")
+    monkeypatch.setattr(Store, "read_lead_loop_lease", lambda *_args, **_kwargs: None)  # what a busy file gives
+    _reader, body = _notice(store, "parked", "beta")
+    assert "If a managed lead loop owns the mailbox" in body and "To skip: agenttalk ack --for beta" in body, body

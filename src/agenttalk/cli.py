@@ -16923,9 +16923,9 @@ def _skip_advice(store, agent: str, mid) -> str:
     with contextlib.suppress(Exception):
         if isinstance(by := (store.attempt_record(agent, mid) or {}).get("promoted_by_generation"), str) and by:
             return ""
-    held = True    # the two calls that refuse the command (_guard_lead_loop_consumer); unreadable counts as held
+    held = True    # by the settings, not by the lease: a busy lease file reads like no owner. Unreadable counts as held
     with contextlib.suppress(Exception):
-        held = store.is_managed_lead_loop(agent) and store.lead_loop_active_owner(agent) is not None
+        held = store.is_managed_lead_loop(agent)
     again, steps = " and have the work sent again", ""
     if held:
         again, steps = "", ("If a managed lead loop owns the mailbox, have the person stop its supervisor first if "
