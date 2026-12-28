@@ -3092,27 +3092,31 @@ def _check_unopened_requests(store: Store, valid, now: datetime | None = None) -
         for agent in store.load_config().get("agents") or []:
             marks, path, look = store._threadstate_or_none(agent), store.state_dir / f"{agent}.cursor", None
             cursor = path.read_text(encoding="utf-8").strip() if path.exists() else ""
-            if marks is None or (cursor and not _ID_RE.fullmatch(cursor)):
-                found[False].append({"receiver": agent, "text": f"{agent}: its read position or marks cannot be read"})
-                continue
-            closed = {r: e.get("closed_through") for r, e in marks.items() if isinstance(e, dict) and e.get("closed")}
-            for row in th.derive_threads(valid, agent=agent, cursor=cursor, now=now, closed_rids=closed,
-                                         retired=retired, grouped=grouped):
+            cursor_ok = not cursor or bool(_ID_RE.fullmatch(cursor))  # a damaged one is read as "nothing read"
+            table = marks or {}  # None: the read marks cannot be read (each request it decides is then unknown)
+            closed = {r: e.get("closed_through") for r, e in table.items() if isinstance(e, dict) and e.get("closed")}
+            for row in th.derive_threads(valid, agent=agent, cursor=cursor if cursor_ok else "", now=now,
+                                         closed_rids=closed, retired=retired, grouped=grouped):
                 opener = max((m for m in grouped.get(row.request_id, []) if m.recipient == agent
                               and (m.kind, m.sender) == (row.opener_kind, row.opener_sender)), key=lambda m: m.id,
                              default=None)
                 issued = deadman._parse_ts(opener.ts) if opener else None
                 age = round((now - issued).total_seconds()) if issued else None
-                seen = (marks.get(row.request_id) or {}).get("seen_msg_id") or ""
-                if (row.state != "owed-inbound" or opener is None or opener.id <= max(cursor, str(seen))
-                        or (age is not None and age < limit)):
+                mark = table.get(row.request_id, {})  # a read mark counts only when it is a message id
+                seen = (mark.get("seen_msg_id") or "") if isinstance(mark, dict) else None
+                seen_ok = marks is not None and isinstance(seen, str) and (not seen or bool(_ID_RE.fullmatch(seen)))
+                if (row.state != "owed-inbound" or opener is None or (cursor_ok and opener.id <= cursor)
+                        or (seen_ok and opener.id <= seen) or (age is not None and age < limit)):
                     continue
-                look = look or _unopened_look(store, agent, config, now)
-                if look[0] is not None:
+                if cursor_ok and seen_ok:
+                    answer = look = look or _unopened_look(store, agent, config, now)
+                else:  # never silence: whether it was opened cannot be told, so it is unknown whatever else is seen
+                    answer = (False, "whether it was opened cannot be told")
+                if answer[0] is not None:
                     when = "age unknown" if age is None else f"{age // 60} min"
-                    text = f"{row.request_id} to {agent} ({when}): {look[1]}"
-                    found[look[0]].append({"request_id": row.request_id, "message_id": opener.id, "receiver": agent,
-                                           "age_seconds": age, "text": text})
+                    text = f"{row.request_id} to {agent} ({when}): {answer[1]}"
+                    found[answer[0]].append({"request_id": row.request_id, "message_id": opener.id, "receiver": agent,
+                                             "age_seconds": age, "text": text})
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         return Check(name="unopened_requests", status="warn", fix="Run doctor again.",
                      details=f"unknown: requests nobody opened could not be looked for ({type(exc).__name__})")

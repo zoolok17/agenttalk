@@ -210,13 +210,43 @@ def test_an_opened_request_is_not_named(team):
     assert [item["receiver"] for item in check.data["named"]] == ["gamma"]
 
 
-def test_a_read_position_that_cannot_be_trusted_is_unknown_not_everything(team):
-    _ask(team)
-    _heartbeat(team, "beta")
-    _runtime(team, "beta", "idle")
-    (team.state_dir / "beta.cursor").write_text("half-written", "utf-8")
-    check = _look(team)
-    assert check.data["named"] == [] and check.data["unknown"][0]["receiver"] == "beta"
+def _unknown_with_age(check, msg, why):
+    """The request itself is "unknown", with its age and why; nothing is named."""
+    assert check is not None and check.status == "warn" and check.data["named"] == []
+    (item,) = check.data["unknown"]
+    assert (item["request_id"], item["message_id"], item["receiver"]) == ("r-1", msg.id, "beta")
+    assert 7190 <= item["age_seconds"] <= 7210 and f"r-1 to beta (120 min): {why}" in check.details
+
+
+@pytest.mark.parametrize("damage", ["position", "marks"])
+def test_a_read_position_or_read_marks_that_cannot_be_read_give_each_request_unknown_with_its_age(team, damage):
+    msg = _ask(team)
+    _heartbeat(team, "beta", age=timedelta(seconds=-LATER.total_seconds() + 30))  # a fresh sign of life
+    _runtime(team, "beta", "active")
+    if damage == "position":
+        (team.state_dir / "beta.cursor").write_text("half-written", "utf-8")
+    else:
+        (team.state_dir / "beta.threadstate.json").write_text('{"r-1": {"seen_msg_', "utf-8")
+    _unknown_with_age(_look(team), msg, "whether it was opened cannot be told")
+
+
+@pytest.mark.parametrize(
+    "mark",
+    [{"seen_msg_id": "zzzz"}, {"seen_msg_id": 7}, {"seen_msg_id": ["x"]}, "seen"],
+    ids=["not-an-id", "a-number", "a-list", "not-an-object"],
+)
+def test_a_damaged_read_mark_gives_unknown_never_silence(team, mark):
+    """Codex review, P1: a read mark that is valid JSON but not a message id must not count as "opened"."""
+    msg = _ask(team)
+    (team.state_dir / "beta.threadstate.json").write_text(json.dumps({"r-1": mark}), "utf-8")
+    _unknown_with_age(_look(team), msg, "whether it was opened cannot be told")
+
+
+def test_a_good_read_position_still_counts_when_the_read_marks_are_damaged(team):
+    msg = _ask(team)
+    team.advance_cursor("beta", msg.id)
+    (team.state_dir / "beta.threadstate.json").write_text('{"r-1": {"seen_msg_id": "zzzz"}}', "utf-8")
+    assert _look(team) is None
 
 
 def test_an_unread_scan_is_unknown_not_empty(team):
