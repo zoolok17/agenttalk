@@ -4150,6 +4150,44 @@ def test_1005_r4_the_worktrees_folder_warning_never_repeats_gits_words(
         assert check["status"] == "warn" and check["data"]["outside_worktrees"] is None, check
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        subprocess.SubprocessError(f"{_MARKER_1005} at {_SECRET_PLACE_1005}"),
+        subprocess.TimeoutExpired(["git", "-C", _SECRET_PLACE_1005, "worktree", "list", _MARKER_1005], 30),
+        OSError(f"{_MARKER_1005} at {_SECRET_PLACE_1005}"),
+    ],
+    ids=["subprocess-error", "timeout", "os-error-without-strerror"],
+)
+@pytest.mark.parametrize("json_output", [False, True], ids=["plain", "json"])
+def test_1005_a_git_that_cannot_be_run_is_named_without_the_failures_own_text(
+    tmp_path, monkeypatch, capsys, failure, json_output
+):
+    """S6 of the read: a failure to run Git carries its own text, which can name a private path. Both warnings (the
+    list and the `.worktrees` folder) say only that Git could not be run."""
+    proj = _team_1005(tmp_path, git=True)
+    (proj / ".worktrees").mkdir()
+    _unfenced_1005(monkeypatch, tmp_path)
+    real = janitor._run_git_checked
+
+    def run_git(repo, *args, **kwargs):
+        if args[:2] == ("worktree", "list"):
+            raise failure
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(janitor, "_run_git_checked", run_git)
+
+    _rc, out, check, _ = _doctor_1005(proj, capsys, json_output=json_output)
+
+    text = (check["details"] + " " + check["fix"]) if json_output else out
+    for raw in (_MARKER_1005, "made-up-secret-place"):
+        assert raw not in out, out
+    assert "the registered checkouts could not be checked: Git could not be run" in text, text
+    assert ".worktrees (Git could not be run)" in text, text
+    if json_output:
+        assert check["status"] == "warn" and check["data"]["outside_worktrees"] is None, check
+
+
 def test_1005_r4_under_a_fence_the_worktrees_folder_warning_is_unchanged(tmp_path, monkeypatch):
     """Control: under a store fence no Git is started; the `.worktrees` folder is reported with doctor's own fence
     reason, as before."""

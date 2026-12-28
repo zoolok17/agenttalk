@@ -2382,6 +2382,8 @@ def _listing_reason(why: str) -> str:
     themselves (a fence, an override, a listing that could not be read) are kept."""
     if why.startswith("git is not resolvable"):
         return "could not run Git (it was not found)"
+    if why.startswith("git could not be run"):  # the rest is the failure's own text, which can name a path
+        return "Git could not be run"
     failed = _LISTING_FAILED.match(why)
     if not failed or git_index_safety.git_repository_override():
         return why
@@ -2410,6 +2412,9 @@ def _listing_unknown(why: str, *, fence_limited: bool) -> tuple[str, str]:
     if why.startswith("git is not resolvable"):
         return ("the registered checkouts could not be checked: could not run Git (it was not found)",
                 "if the team folder is in a Git repository, install Git 2.36 or newer, or put it on PATH")
+    if why.startswith("git could not be run"):  # the rest is the failure's own text, which can name a path
+        return ("the registered checkouts could not be checked: Git could not be run",
+                janitormod._listing_next_step(why))
     failed = _LISTING_FAILED.match(why)
     if failed and not git_index_safety.git_repository_override():  # an override's words are agenttalk's own, kept
         said = why[failed.end():].lower()

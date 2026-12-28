@@ -576,7 +576,8 @@ def test_doctor_warns_unknown_when_git_times_out_or_cannot_be_run_in_any_way(est
     check = hygiene(repo)
 
     assert check is not None and check.status == "warn" and "could not be checked" in check.details, check
-    assert NOT_AN_OSERROR[kind][1] in check.details, check.details
+    assert "Git could not be run" in check.details, check.details
+    assert NOT_AN_OSERROR[kind][1] not in check.details, check.details  # doctor never repeats the failure's text
     assert check.data["outside_worktrees"] is None
     for text in (check.details, check.fix):
         assert not any(bad in text for bad in BAD_CHARACTERS), text
