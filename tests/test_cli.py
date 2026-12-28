@@ -647,6 +647,24 @@ def test_status_keeps_the_progress_note_when_the_turn_changes_state(
     assert "last_progress_note" not in row
 
 
+def test_status_shows_the_note_of_the_message_being_worked_not_a_later_note_of_an_earlier_one(
+    store_root: Path,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """#369: a note about another message is not this turn's note, however new it is."""
+    s = Store(store_root)
+    _run(["send", "--from", "alpha", "--to", "beta", "-m", "first"], store_root)
+    _run(["send", "--from", "alpha", "--to", "beta", "-m", "second"], store_root)
+    earlier, current = (m.id for m in s.all_messages())
+    WrapperHealthWriter(s, "beta", "claude", mode="loop").turn_start({"id": current})
+    _run(["progress", "--from", "beta", "--to-id", current, "-m", "on the second"], store_root)
+    _run(["progress", "--from", "beta", "--to-id", earlier, "-m", "about the first"], store_root)
+    capsys.readouterr()
+    _run(["status", "--json"], store_root)
+    row = next(a for a in json.loads(capsys.readouterr().out)["agents"] if a["name"] == "beta")
+    assert row["last_progress_note"]["text"] == "on the second"
+
+
 def test_status_progress_note_absent_once_idle(
     store_root: Path,
     capsys: pytest.CaptureFixture,
