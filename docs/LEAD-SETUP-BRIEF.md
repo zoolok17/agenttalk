@@ -403,7 +403,7 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
 - **each tool's full path,** found in W1 or given by your human. Codex installed with the Codex desktop app is never
   on PATH, and Git can be missing or portable: ask for the full path then. The start script uses these paths, so no
   seat depends on a PATH it may not have. **Git's folder goes on PATH, so it must be Git's own** (for Git for Windows,
-  its `cmd` folder): no `;` in its path, and no `claude`, `codex`, `python` or `agenttalk` program beside `git.exe`.
+  its `cmd` folder): no `;` in its path, and no program in it but Git and the helpers that come with Git.
   Otherwise ask for another trusted Git before W7;
 - **the Claude permission mode.** It has no default, and "accept all defaults" never chooses it. For a Codex-only
   team, do not ask it. A seat runs hidden, with nobody to approve anything, so it needs a mode that never waits for a
@@ -1004,11 +1004,11 @@ Remove-Item -LiteralPath Env:AGENTTALK_SELF -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath Env:AGENTTALK_CODEX -ErrorAction SilentlyContinue
 # Seats look for git by name: the folder of the Git written above goes first on PATH, so a portable Git is found.
 $GitFolder = [System.IO.Path]::GetDirectoryName($Git)
-$Beside = foreach ($Name in 'claude', 'codex', 'python', 'agenttalk') {
-    foreach ($Ext in 'exe', 'cmd', 'bat', 'ps1') { if (Test-Path -LiteralPath "$GitFolder\$Name.$Ext") { "$Name.$Ext" } }
-}
-if ($GitFolder.Contains(';') -or $Beside) {
-    throw "Git must be in a folder of its own, with no ; in its path and no claude, codex, python or agenttalk beside it: $GitFolder. Nothing was started; write the full path of such a git.exe into this script and the Start me again line."
+$Others = @(Get-ChildItem -LiteralPath $GitFolder -File -Force -ErrorAction SilentlyContinue | Where-Object {
+    $_.Extension -in '.com', '.exe', '.bat', '.cmd', '.ps1' -and
+    $_.BaseName -notmatch '^(git.*|scalar|tig|bash|sh|aslr-manager|start-ssh-agent|start-ssh-pageant)$' })
+if ($GitFolder.Contains(';') -or $Others) {
+    throw "Git must be in a folder of its own, with no ; in its path and no other program beside it: $GitFolder. Nothing was started; write the full path of such a git.exe (for Git for Windows, the one in its cmd folder) into this script and the Start me again line."
 }
 $env:PATH = $GitFolder + ';' + $env:PATH
 # Git's repository settings (agenttalk's own list, as in W8): one of them set, even empty, sends each seat's Git to

@@ -767,7 +767,15 @@ class Lead:
         return run.stdout.strip() == "true" and (run.returncode == 0 or not exit_rule)
 
 
-GIT = shutil.which("git") or "git"
+def _own_git() -> str:
+    """Git's full path as the guide asks for it: the copy in Git for Windows' `cmd` folder, although a Git Bash
+    terminal finds one among many other programs first."""
+    found = shutil.which("git") or "git"
+    cmd = (folder / "cmd" / "git.exe" for folder in Path(found).parents)
+    return next((str(path) for path in cmd if path.is_file()), found)
+
+
+GIT = _own_git()
 
 
 def _in_work_tree(folder: Path) -> bool:
@@ -3344,8 +3352,8 @@ def test_5_every_seat_finds_the_git_the_script_was_given(lead, tmp_path) -> None
     assert all(f"first-on-path=[{Path(git).parent}]" in line for line in starts), starts
 
 
-# #1003: Git's folder goes first on PATH, so it must be Git's own: a `;` splits it in two, and an assistant or a
-# Python beside git.exe would take the place of the one the person checked.
+# #1003: Git's folder goes first on PATH, so it must be Git's own: a `;` splits it in two, and any other program
+# beside git.exe would take the place of the one the person checked.
 BY_NAME_STAND_IN = (
     "function Start-Process { $found = foreach ($n in 'git', 'claude', 'codex') "
     "{ $n + '=' + (Get-Command $n -CommandType Application -ErrorAction SilentlyContinue | "
@@ -3357,7 +3365,7 @@ BY_NAME_STAND_IN = (
 @pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
 @pytest.mark.parametrize(
     "folder, beside",
-    [("Portable;Git", None), ("tools", "codex.cmd"), ("tools", "claude.exe"), ("tools", "python.exe")],
+    [("Portable;Git", None), ("tools", "codex.cmd"), ("tools", "claude.exe"), ("tools", "node.exe")],
 )
 def test_5_a_git_folder_that_would_break_or_swap_a_program_starts_nothing(folder, beside, lead, tmp_path) -> None:
     script, status = _lock_script(lead, tmp_path)
