@@ -968,7 +968,11 @@ includes the additive `restamps` history; workspace output keeps its five fields
 The history has no cap, and gc does not remove it. Its whole-record fingerprint is
 bound into the signed evaluation snapshot. Scripts should use hold codes, not detail
 text. `lane assign --force` still creates a replacement; it does not refresh an
-existing provisioned lane in place.
+existing provisioned lane in place. It does not check whether the earlier checkout
+still exists or is in use: one that makes a new checkout is refused only while the
+lane branch exists, and `--no-worktree --advisory` goes ahead even then. Nothing is
+removed: the earlier checkout stays, kept in the lane record as a claim
+(`occupancy_worktrees`).
 
 Deliver:
 
