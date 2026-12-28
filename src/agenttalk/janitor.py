@@ -928,8 +928,6 @@ def format_report(report: JanitorReport, cfg: JanitorConfig, *, apply: bool) -> 
         )
     for w in report.dirty_worktrees:
         lines.append(f"  DIRTY {w}")
-    for f in report.foreign_kept:
-        lines.append(f"  FOREIGN (kept) {f}")
     if report.access_errors:
         lines.append(f"FAILED to list ({len(report.access_errors)}) - not silently skipped:")
         for p, reason in report.access_errors:
@@ -943,28 +941,30 @@ def format_report(report: JanitorReport, cfg: JanitorConfig, *, apply: bool) -> 
         shown.update(new)
         return [f"  KEPT {w}: {report.check_failures[w]}" for w in new]
 
+    if not apply:
+        removals, protected = [], []
+        for c in sorted(report.candidates, key=lambda c: c.mtime):
+            if c.path in report.in_use or c.path in report.failed_candidates:
+                protected.extend(kept(c))
+            else:
+                removals.append(c)
+        for c in removals[:15]:
+            when = datetime.datetime.fromtimestamp(c.mtime).strftime("%Y-%m-%d")
+            lines.append(f"  {when} {c.path}")
+        if len(removals) > 15:
+            action = "marked for removal" if report.registered_worktrees is not None else "kept without checking"
+            lines.append(f"  ... and {len(removals) - 15} more {action}")
+        lines.extend(protected)
+    for f in report.foreign_kept:
+        lines.append(f"  FOREIGN (kept) {f}")
     if cfg.invalid_tmp_families or report.tmp_kept:
         why = "invalid" if cfg.invalid_tmp_families else "missing or empty"
         lines.append(f'Shared temporary items are kept because scratch.tmp_families is {why} '
                      '— to allow removal, use a list like ["my-project-*"].')
-    if not apply or report.tmp_kept:
-        items = sorted(report.tmp_kept + ([] if apply else report.candidates), key=lambda c: c.mtime)
-        for c in items[:15]:
-            if c.reason == "tmp-kept":
-                lines.append(f"  KEPT {c.path}")
-                continue
-            when = datetime.datetime.fromtimestamp(c.mtime).strftime("%Y-%m-%d")
-            if c.path in report.in_use or c.path in report.failed_candidates:
-                lines += kept(c)
-            else:
-                lines.append(f"  {when} {c.path}")
-        # A kept checkout is never left to "and N more": every refusal and failure is listed, whatever the limit.
-        later = [c for c in items[15:]
-                 if c.path in report.in_use or c.path in report.failed_candidates]
-        for c in later:
-            lines += kept(c)
-        if len(items) > 15 + len(later):
-            lines.append(f"  ... and {len(items) - 15 - len(later)} more")
+        for c in sorted(report.tmp_kept, key=lambda c: c.mtime)[:15]:
+            lines.append(f"  KEPT {c.path}")
+        if len(report.tmp_kept) > 15:
+            lines.append(f"  ... and {len(report.tmp_kept) - 15} more kept in the temporary folder")
     lines += [f"  KEPT {w}: {why}" for w, why in report.check_failures.items() if w not in shown]  # apply: all
     lines.append(f"could not check: {len(report.check_failures)}")
     if not apply:

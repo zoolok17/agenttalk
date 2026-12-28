@@ -227,8 +227,11 @@ agenttalk janitor --apply --keep-days 7    # override the scratch-root staleness
 
 **Shared temporary files are shown and kept by default.** Starting in 0.113.0,
 old files, folders and links matching built-in names such as `pytest-of-*` or
-`surefire*` appear as `KEPT`. They share the preview's 15 places with removal
-candidates, oldest first. They do not count toward removals or prompt
+`surefire*` appear as `KEPT`. The preview lists up to 15 removal candidates
+first, then up to 15 kept temporary items, oldest first in each group.
+It reports missing names separately as “N more marked for removal” and
+“N more kept in the temporary folder”. It still names every kept checkout.
+Kept temporary items do not count toward removals or prompt
 `agenttalk doctor` to suggest cleanup. Other cleanup rules still apply.
 
 If you relied on automatic removal, add `tmp_families` to the `scratch` object

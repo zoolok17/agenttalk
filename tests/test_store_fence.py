@@ -502,7 +502,7 @@ def test_a_child_with_an_environment_of_its_own_is_still_fenced(fenced, tmp_path
     assert report.read_text(encoding="utf-8").splitlines() == [str(outside.resolve())]
 
 
-def _set_scratch(store_root: Path, **scratch: str) -> None:
+def _set_scratch(store_root: Path, **scratch: str | list[str]) -> None:
     config = store_root / ".agenttalk" / "config.json"
     data = json.loads(config.read_text(encoding="utf-8"))
     data["scratch"] = scratch
@@ -543,7 +543,7 @@ def test_janitor_apply_removes_and_commits_nothing_outside_the_fence(fenced, tmp
     os.utime(old_tmp, (1, 1))
     inside = fence / "project"
     Store(inside).init(["lead"])
-    _set_scratch(inside, root=str(fence / "scratch"), tmp_root=str(old_tmp.parent))
+    _set_scratch(inside, root=str(fence / "scratch"), tmp_root=str(old_tmp.parent), tmp_families=[old_tmp.name])
     assert cli.main(["--root", str(inside), "janitor", "--apply"]) == 2
     assert old_tmp.is_dir() and (outside / ".review-sentinel.md").read_text(encoding="utf-8") == "kept"
     assert report.read_text(encoding="utf-8").splitlines() == [
@@ -1240,7 +1240,8 @@ def _merged_checkout(fence: Path, checkout: Path, scratch: Path) -> Path:
     (fence / "temp").mkdir()
     (repo / ".agenttalk").mkdir()
     (repo / ".agenttalk" / "config.json").write_text(json.dumps(
-        {"scratch": {"root": str(scratch), "tmp_root": str(fence / "temp")}}), encoding="utf-8")
+        {"scratch": {"root": str(scratch), "tmp_root": str(fence / "temp"), "tmp_families": ["agenttalk-probe-old"]}}),
+        encoding="utf-8")
     _git(repo, "worktree", "add", "-b", "finished", str(checkout))
     return repo
 

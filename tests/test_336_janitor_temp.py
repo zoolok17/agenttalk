@@ -87,7 +87,7 @@ def test_shared_temp(project, capsys, kind, selection):
 
 
 @pytest.mark.parametrize("kind", ["folder", "file", "link"])
-def test_one_preview_limit_for_built_in_names_and_removals(project, capsys, kind):
+def test_older_kept_items_cannot_hide_a_removal_in_the_preview(project, capsys, kind):
     repo, temp = project
     _configure(repo)
     target = repo.parent / "outside"
@@ -105,14 +105,31 @@ def test_one_preview_limit_for_built_in_names_and_removals(project, capsys, kind
         _backdate(path, 4, follow_symlinks=kind != "link")
     eligible = repo / ".review-owned"
     eligible.mkdir()
-    _backdate(eligible, 10)
+    _backdate(eligible, 2)
     preview = _run(repo, capsys)
     assert "candidates: 1 " in preview and str(eligible) in preview
-    assert sum(str(temp / name) in preview for name in names) == 14
-    assert "2 more" in preview and "scratch.tmp_families" in preview
+    assert preview.index(str(eligible)) < preview.index("  KEPT ")
+    assert sum(str(temp / name) in preview for name in names) == 15
+    assert "1 more kept" in preview and "scratch.tmp_families" in preview
+    assert "more marked for removal" not in preview
     _run(repo, capsys, "--apply")
     assert not eligible.exists() and all((temp / name).exists() for name in names)
     assert (target / "sentinel").read_bytes() == b"safe"
+
+
+def test_preview_counts_missing_names_separately(project, capsys):
+    repo, temp = project
+    _configure(repo)
+    for n in range(17):
+        item = temp / f"pytest-of-{n}"
+        item.mkdir()
+        _backdate(item, 4)
+    for n in range(16):
+        (repo / f".review-{n}").mkdir()
+    preview = _run(repo, capsys)
+    assert preview.count(str(repo / ".review-")) == 15
+    assert preview.index("1 more marked for removal") < preview.index("  KEPT ")
+    assert "2 more kept in the temporary folder" in preview
 
 
 def test_string_with_wildcard_cannot_select_unrelated_names(project, capsys):
