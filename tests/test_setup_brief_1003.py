@@ -189,6 +189,10 @@ def test_the_brief_gives_sh_its_own_spelling_of_an_apostrophe():
     text = section(BRIEF, "## How to use this brief", "## Run the first-team wizard")
     assert "in powershell, write each single quote inside it twice" in text
     assert "in sh, write each one as `'\\''`" in text
+    assert (
+        "a doubled quote is silently dropped. this spelling is only for a value between single quotes; between double "
+        "quotes, as in step 5c, write the apostrophe as it is."
+    ) in text
 
 
 @pytest.mark.parametrize("language", ["powershell", "sh"])
