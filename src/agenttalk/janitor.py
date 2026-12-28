@@ -1494,7 +1494,12 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                     if committed:
                         detail += "; work was committed before removal"
                     detail += "; git worktree list may still name the checkout until the folder is gone"
-                stopped.append((c.path, detail))
+                # What is left may hold a store (#1366). After a fence stop nothing more is read: warn without looking.
+                if why := "not checked for a team's store" if fence_stop else _leftover_keep_reason(c, cfg):
+                    lines.append(f"  FAILED (removal started and stopped, do not remove it by hand) {c.path}: "
+                                 f"{detail}. {why}")
+                else:
+                    stopped.append((c.path, detail))
             if result == "FAILED":
                 report.apply_failed = True
                 if not unchecked and (why := _leftover_keep_reason(c, cfg)):

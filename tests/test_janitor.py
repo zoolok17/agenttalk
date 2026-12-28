@@ -2600,14 +2600,11 @@ def test_943_partial_removal_reports_started(tmp_path, monkeypatch, capsys, mode
         handle = kernel.CreateFileW(str(held), 0x80000000, 3, None, 3, 0x80, None)
         assert handle != ctypes.c_void_p(-1).value
     else:
-        real_unlink = os.unlink
+        def stop_at_held(path):  # the order of a real delete is the filesystem's: fix it here
+            first.unlink()
+            raise PermissionError(13, "blocked file", str(held))
 
-        def refuse_held(path, *args, **kwargs):
-            if Path(path).name == held.name:
-                raise PermissionError(13, "blocked file", str(held))
-            return real_unlink(path, *args, **kwargs)
-
-        monkeypatch.setattr(os, "unlink", refuse_held)
+        monkeypatch.setattr(janitor, "_rmtree", stop_at_held)
     monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
     monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root, **_: t["cfg"]))
     try:
@@ -2616,7 +2613,7 @@ def test_943_partial_removal_reports_started(tmp_path, monkeypatch, capsys, mode
         assert "removal started and stopped" in text
         assert "(at b-held)" in text
         assert "remove it yourself" not in text
-        assert not first.exists() and held.exists()
+        assert held.exists() and (mode == "native" or not first.exists())
     finally:
         if handle is not None:
             kernel.CloseHandle(handle)

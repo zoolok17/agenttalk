@@ -199,9 +199,10 @@ def test_a_delete_that_fails_part_way_does_not_send_a_person_to_a_store(cfg, mon
     def fails_and_leaves_a_store(path):
         shutil.rmtree(path)
         (path / ".agenttalk").mkdir(parents=True)
-        return "FAILED", "access is denied"
+        raise PermissionError(13, "access is denied")
 
-    monkeypatch.setattr(janitor, "remove_plainly", fails_and_leaves_a_store)
+    monkeypatch.setattr(janitor, "_rmtree", fails_and_leaves_a_store)
     text = janitor.apply(cfg, report)
     assert report.apply_failed and folder.exists(), text
-    assert "partly deleted, do not remove it by hand" in text and "remove it yourself" not in text, text
+    assert "removal started and stopped, do not remove it by hand" in text, text
+    assert "protected worktree content" in text and "before you remove the rest" not in text, text
