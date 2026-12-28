@@ -86,6 +86,22 @@ def test_shared_temp(project, capsys, kind, selection):
             assert (item / "report" if kind == "folder" else item).read_bytes() == b"results"
 
 
+def test_every_built_in_temporary_name_is_shown_as_kept_without_any_setting(project, capsys):
+    """The names stand here in full, not read from the program: a name that is dropped or changed there must fail."""
+    repo, temp = project
+    names = ["pytest-of-old", "agenttalk-review-old", "agenttalk-reply-old", "agenttalk-gate-old",
+             "agenttalk-probe-old", "agenttalk-wf-old", "mockitoboot-old", "surefire-old"]
+    for name in names:
+        (temp / name).mkdir()
+        _backdate_tree(temp / name, 4)
+    _configure(repo)
+    for flags in ((), ("--apply",)):
+        lines = _run(repo, capsys, *flags).splitlines()
+        missing = [name for name in names if not any(name in line and "kept" in line.lower() for line in lines)]
+        assert not missing, "\n".join(lines)
+    assert sorted(entry.name for entry in temp.iterdir()) == sorted(names)
+
+
 @pytest.mark.parametrize("kind", ["folder", "file", "link"])
 def test_older_kept_items_cannot_hide_a_removal_in_the_preview(project, capsys, kind):
     repo, temp = project
