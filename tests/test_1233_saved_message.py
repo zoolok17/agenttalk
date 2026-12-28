@@ -247,7 +247,12 @@ def test_other_fanout_reports_saved_and_missing(tmp_path, monkeypatch, capsys, c
     assert delivered_line and set(filter(None, delivered_line.group(1).split(", "))) == delivered
     assert missed_line and set(filter(None, missed_line.group(1).split(", "))) == missed
     assert "do not repeat it" in combined
-    assert "run end again" not in combined and "run the same rescind again" not in combined
+    if command == "end":
+        assert "transcript has not been saved" in combined
+        advice = "agenttalk transcript" if fail_last else "run end again to send the missing copies and save it"
+        assert advice in combined
+    else:
+        assert ("run the same rescind again" in combined) == bool(missed)
     monkeypatch.setattr(store_mod, "_release_file_lock", original)
     printed = re.search(r"`(agenttalk recv [^`]*)`", combined)
     assert printed
@@ -405,3 +410,59 @@ def test_web_operator_failure_keeps_json_fields_and_names_saved_answer(tmp_path,
     assert set(error) == {"status", "error", "detail"}
     assert injected and injected[0] in error["detail"]
     assert "do not repeat" in error["detail"].lower()
+
+
+@pytest.mark.parametrize("inner", ["guard", "exclusive"])
+def test_later_lock_inherits_saved_message(tmp_path, monkeypatch, inner):
+    store = Store(tmp_path)
+    store.init(["lead", "beta"])
+    release = store_mod._release_file_lock
+    entered = []
+
+    def fail(fd):
+        release(fd)
+        if entered:
+            raise OSError(errno.EIO, "injected release failure")
+
+    with store._exclusive_lock(store.dir / "outer.lock"):
+        store_mod.mark_work_saved("saved-id", "beta")
+        monkeypatch.setattr(store_mod, "_release_file_lock", fail)
+        with pytest.raises(store_mod.LockReleaseError) as error:
+            if inner == "guard":
+                with store._lock_generation_guard(store.dir / "inner.lock", deadline=store_mod._lock_deadline(1),
+                                                  poll=0.01, what="test"):
+                    entered.append(True)
+            else:
+                with store._exclusive_lock(store.dir / "inner.lock"):
+                    entered.append(True)
+        monkeypatch.setattr(store_mod, "_release_file_lock", release)
+        assert error.value.saved_message == ("saved-id", "beta")
+
+
+def test_close_saved_barrier_advises_safe_retry(tmp_path, monkeypatch, capsys):
+    from contextlib import contextmanager
+    from agenttalk import close
+
+    store = Store(tmp_path)
+    store.init(["lead"])
+    record = {"status": close.PUBLISHED, "final": {"verdict": close.VERDICT_GO, "barrier_binding": {}}}
+    monkeypatch.setattr(close, "load_close", lambda *_: record)
+
+    @contextmanager
+    def transaction(*_):
+        yield type("Transaction", (), {"record": record})()
+
+    monkeypatch.setattr(close, "close_transaction", transaction)
+
+    def failed_barrier(*_, **__):
+        exc = store_mod.LockReleaseError("do not repeat it")
+        exc.saved_message = ("saved-id", "lead")
+        exc.base_message = "lock release failed"
+        raise exc
+
+    monkeypatch.setattr(cli, "_ensure_close_release_barrier", failed_barrier)
+    assert cli.main(["--root", str(tmp_path), "close", "publish", "--id", "rel", "--from", "lead",
+                     "--verdict", "go", "--bump-barrier"]) == 2
+    err = capsys.readouterr().err.lower()
+    assert "saved-id" in err and "was saved" in err and "safe" in err and "same publish command" in err
+    assert "do not repeat" not in err
