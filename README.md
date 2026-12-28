@@ -1733,8 +1733,8 @@ switch controls it together with the usage-limit park above.
 - The liaison (your operator-facing agent), or else the only lead, gets one notice when a message starts
   cooling down, and one more each time the kind changes, in plain words. Not one per try. Its subject is
   "provider-wait park notice" (a proven usage limit keeps "usage-limit park notice"), and it names only the
-  saved next try, never a schedule after it. For an unreachable provider there is one notice, sent at the
-  third failed try.
+  saved next try, never a schedule after it. For a server error or a lost connection, the wrapper first
+  tries to send this notice on the third failed try.
 
 **What the seat does by itself**
 

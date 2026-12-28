@@ -526,7 +526,7 @@
       setState('down', 'Supervisor: ' + VERDICT_WORD(verdictNow));
     } else if (park && (park.kind === 'overloaded' || park.kind === 'throttled' || park.kind === 'sign_in' || park.kind === 'outage')) {
       // A wait for the provider: its own words, and only the park's own saved next try.
-      var waitWhat = park.kind === 'sign_in' ? 'Sign in again at the AI provider' : park.kind === 'overloaded' ? 'Waiting for an overloaded AI provider' : park.kind === 'outage' ? 'Waiting · provider not reachable' : 'Waiting on a possible usage limit';
+      var waitWhat = park.kind === 'sign_in' ? 'Sign in again at the AI provider' : park.kind === 'overloaded' ? 'Waiting for an overloaded AI provider' : park.kind === 'outage' ? 'Waiting · connection or server error' : 'Waiting on a possible usage limit';
       var nextWhen = parkTimeLabel(park.next_try_epoch);
       if (park.state === 'stale') setState('parked', waitWhat + ' · wrapper not responding');
       else setState('parked', waitWhat + ' · ' + (nextWhen ? 'tries again at ' + nextWhen : 'tries again shortly'));

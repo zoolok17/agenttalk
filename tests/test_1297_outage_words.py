@@ -25,7 +25,7 @@ WORDS = {
     park.KIND_THROTTLED: ("looks like a usage limit but could not be confirmed", "Waiting · possible limit",
                           "Waiting on a possible usage limit"),
     park.KIND_OUTAGE: ("its AI provider could not be reached or answered with a server error",
-                       "Waiting · provider not reachable", "Waiting · provider not reachable"),
+                       "Waiting · connection or server error", "Waiting · connection or server error"),
     park.KIND_SIGN_IN: ("its AI provider refused the sign-in (sign in again)", "Waiting · sign in again",
                         "Sign in again at the AI provider"),
 }
