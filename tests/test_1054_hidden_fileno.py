@@ -243,20 +243,18 @@ def test_buffer_raw_property_failure_keeps_buffered_output(tmp_path, error, oute
     tee = wrapper_logs.BoundedStreamTee(stream, tmp_path / "stderr.log", raw_original=True)
     tee.write(LINE)
     stream.flush()
-    # AttributeError from a property is indistinguishable from a missing attribute.
-    if outer_fileno and error is AttributeError:
-        assert bytes(sink.data) == b""
-        assert tee._raw is None and tee._raw_only is True
-    else:
-        assert bytes(sink.data) == LINE.encode()
-        assert tee._raw is None and tee._raw_only is False
+    # With no raw writer to go below, the buffered path is kept (#1050).
+    assert bytes(sink.data) == LINE.encode()
+    assert tee._raw is None and tee._raw_only is False
     stream.close()
 
 
-def test_a_buffer_without_raw_over_a_closed_pipe_keeps_child_exit_code(tmp_path):
-    logs, child = run_child(tmp_path, open_pipe=False, writer="no-raw")
+def test_a_buffer_without_raw_over_an_open_pipe_still_receives_the_line(tmp_path):
+    """A working stream with no raw writer to go below keeps the buffered path (#1050). Over a closed pipe that shape
+    can still end with 120, as #1050 documents."""
+    logs, child = run_child(tmp_path, open_pipe=True, writer="no-raw")
     assert (logs / ".committed").exists()
-    assert child.returncode == OWN_EXIT, f"exit {child.returncode}, expected the child's own {OWN_EXIT}"
+    assert (child.returncode, child.stderr) == (OWN_EXIT, LINE.encode())
 
 
 def test_hidden_fileno_on_fileio_subclass_keeps_child_exit_code(tmp_path):

@@ -250,11 +250,11 @@ class BoundedStreamTee:
             raise ValueError("segment_count is outside the supported bound")
         self._original = original
         # #1050: the installed stderr forwards below its buffered layer, through the raw writer, so a refused write
-        # leaves nothing behind for Python to flush again at exit (exit 120). A buffered original without a raw
-        # writer forwards nothing rather than queue bytes it may never write; a bufferless one keeps .write().
-        # Under -u or PYTHONUNBUFFERED the buffer is itself raw (a FileIO, no .raw): it is written to directly. Only an
-        # operating-system stream takes this path. The raw layer may expose a descriptor even if its buffer does not;
-        # in-memory sinks without a descriptor keep the buffered path below.
+        # leaves nothing behind for Python to flush again at exit (exit 120). Under -u or PYTHONUNBUFFERED the buffer
+        # is itself raw (a FileIO, no .raw): it is written to directly. Only an operating-system stream takes this
+        # path. The raw layer may expose a descriptor even if its buffer does not. In-memory sinks without a
+        # descriptor keep the buffered path below, and so does a buffer with no raw writer to go below (it would
+        # otherwise forward nothing); a bufferless original keeps .write().
         buffer = getattr(original, "buffer", None)
         try:
             os_stream = buffer is not None and buffer.fileno() is not None
@@ -273,7 +273,7 @@ class BoundedStreamTee:
                 raw = None
                 os_stream = False
         self._raw = raw if raw_original and os_stream else None
-        self._raw_only = raw_original and os_stream
+        self._raw_only = self._raw is not None
         self.base_path = Path(base_path)
         self.max_bytes = int(max_bytes)
         self.segment_count = int(segment_count)
