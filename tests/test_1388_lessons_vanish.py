@@ -242,7 +242,7 @@ def test_the_steps_in_the_hint_show_the_left_out_lesson_and_its_newest_text(root
     _team_lesson(root, "ours")
     assert _run(root, "knowledge", "publish", "--from", "dev", "--type", "lesson", "--key", "ours", "--scope",
                 "process", "--trigger", "t", "--evidence-ref", "e", "--review-after", "2099-01-01",
-                "--expires-at", "2100-01-01", "-m", "a newer migration rule nobody has confirmed") == 0
+                "--expires-at", "2100-01-01", "-m", "our own migration rule. " * 12 + "Nobody has confirmed this.") == 0
     _areas(root, process_owner="dev")
     out = _search(root, capsys, "--type", "lesson", *limit)
     assert HINT in out
@@ -253,5 +253,5 @@ def test_the_steps_in_the_hint_show_the_left_out_lesson_and_its_newest_text(root
     argv = command.replace("<domain>", PROCESS).replace("<key>", "ours").split()
     capsys.readouterr()
     assert _run(root, "knowledge", "search", *argv, "--", "ours") == 0
-    assert "a newer migration rule nobody has confirmed" in capsys.readouterr().out
+    assert "Nobody has confirmed this." in capsys.readouterr().out  # the whole text, not a cut preview
     assert out.index("--include-uncurated") < out.index("knowledge curate verify")
