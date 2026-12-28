@@ -1025,6 +1025,7 @@ def _known_turns(runtime: dict | None) -> int | None:
 
 def _gather_status(store: Store) -> dict:
     """Build the structured status payload shared by both output modes."""
+    from agenttalk.attention import startup_item
     cfg = store.load_config()
     roles = cfg.get("roles", {}) or {}
     liaison = store.operator_facing()
@@ -1117,6 +1118,8 @@ def _gather_status(store: Store) -> dict:
             "waiting": waiting,
             "waiting_stale": waiting_stale,
         }
+        if notice := startup_item(store, a, health):
+            row["startup_notice"] = notice["title"] + " " + (notice.get("recommendation") or "")
         if last_progress_note is not None:
             row["last_progress_note"] = last_progress_note
         if a in capacities:  # additive (#301): absent unless the seat published a reading
@@ -2545,6 +2548,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         if parked:
             seen += f" {parked}"
         rate_limited = _rate_limit_reason_flag(h)
+        if a.get("startup_notice"):
+            seen += " " + pc.line(a["startup_notice"])
         if rate_limited and not _supervisor_confirms_unhealthy(dec_state):
             seen += f" {rate_limited}"
         cap = a.get("capacity")
@@ -11320,6 +11325,7 @@ def _collect_attention_items(store: Store, *, for_agent: str | None, roster: lis
         items += A.stuck_question_items(read_stuck_questions(store))
     except Exception as e:  # noqa: BLE001
         items.append(A.source_error_item("stuck_question", str(e)))
+    items += A.startup_items(store, roster)
     # usage-limit parks (per roster agent): a seat parked on a provider usage limit
     try:
         items += A.usage_limit_park_items(_usage_limit_park_views(store, roster))
@@ -16885,7 +16891,7 @@ def _supervisor_running(store) -> bool:
     return rec is not None and not _owner_identity_gone(rec.get("pid"), rec.get("pid_start"))
 
 
-def _restart_advice(store, agent: str, target: str, *, parked: bool) -> str:
+def _restart_advice(store, agent: str, target: str, *, parked: bool, startup=False) -> str:
     """#1359: show the command only if the reader may ask and the supervisor manages restarts for this agent."""
     from agenttalk import supervisor as sup
 
@@ -16895,6 +16901,9 @@ def _restart_advice(store, agent: str, target: str, *, parked: bool) -> str:
     with contextlib.suppress(Exception):    # unsure who may act: words, and the notice still goes
         manual = (f"repair the {what} as the remediation says, then {'stop the parked copy and ' if parked else ''}"
                   f"start {agent} again the way it was started (for example the same agenttalk wrap command)")
+        if startup:
+            what, stop = "AI program", stop.replace("parked", "running")
+            manual = "after repair, stop the running copy before you " + again
         if not _supervisor_running(store):
             return "No supervisor is running, so agenttalk request-restart would do nothing: " + manual
         entry = _load_supervisor_config(store).get("agents", {}).get(agent, {})
@@ -16904,8 +16913,9 @@ def _restart_advice(store, agent: str, target: str, *, parked: bool) -> str:
             if agent not in store.protected_agents():
                 return (f"After repairing the {what}, run: "
                         + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=agent, f=target))
+            beat = "stalled program can miss a heartbeat" if startup else "blocked copy goes on reporting while it runs"
             waits = (f"The request waits while the supervisor sees a recent report from {agent} (its heartbeat), and a "
-                     "blocked copy goes on reporting while it runs. Without a recent report, the supervisor may stop a "
+                     f"{beat}. Without a recent report, the supervisor may stop a "
                      f"copy that still runs and start {agent} again. To skip that wait, also add "
                      "--acknowledge-live-protected-kill.")
             return (f"{agent} is protected, so restarting it is your decision. After repairing the {what}, see "

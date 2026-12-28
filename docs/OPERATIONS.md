@@ -795,10 +795,16 @@ for that guarantee; agenttalk does not supply them merely by generating the help
   file. Restart each agent the way it was started: when the supervisor runs it, as in
   [Pause, stop and recover](#pause-stop-and-recover), step 4 (a lead or liaison needs the protected form there);
   otherwise by running its `agenttalk wrap` command again.
-- **An agent that shows "working" for far longer than a turn usually takes may have
-  a hung tool, not a busy one.** Its status says "working" for as long as its AI
-  tool runs, even when the tool has stopped making progress.
-  - The wrapper catches one case on Linux and Windows. For a Codex agent run with
+- **If the AI program gives no output for 120 seconds at the start of a turn,**
+  the wrapper reports it in `status`, `overview`, `attention` and the dashboard.
+  The notice says whether the wrapper finished sending the task. Only the AI
+  program knows how much it read. The warning leaves the program running and
+  disappears at the first output. The wrapper logs the time to that first output.
+  Try `claude --version` or `codex --version` by hand in the same environment.
+  If that hangs too, repair or update the program and follow the restart advice
+  in the notice. Never start another copy while the first is running.
+- **An agent that goes quiet later in a turn may still be thinking.**
+  - A separate watchdog catches one case on Linux and Windows. For a Codex agent run with
     `wrap --loop`, its turn watchdog ends a turn that has run for 30 minutes while
     a program the agent started has been alive for 10. Those are the defaults:
     `turn_watchdog` in `supervisor.json` changes them, and can switch the watchdog

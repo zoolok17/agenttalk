@@ -728,7 +728,7 @@ def _close_pipe_suppressing_benign_pipe_teardown(pipe) -> None:
             raise
 
 
-def _read_ready_pipe_chunk(pipe) -> bytes | None:
+def _read_ready_pipe_chunk(pipe, *, peek=False) -> bytes | None:
     """Read one available binary chunk without waiting for a line or pipe EOF.
 
     ``None`` means the pipe is still open but has no bytes ready; ``b""`` means
@@ -757,9 +757,12 @@ def _read_ready_pipe_chunk(pipe) -> bytes | None:
 
         poller = select.poll()  # not select.select: it refuses a descriptor at or above FD_SETSIZE (1024)
         poller.register(fd, select.POLLIN)
-        if not poller.poll(0):
+        ready = poller.poll(0)
+        if not ready or (peek and not ready[0][1] & select.POLLIN):
             return None
         size = _WATCHDOG_STREAM_READ_BYTES
+    if peek:
+        return b"ready"  # leave every byte for the normal reader
     try:
         return os.read(fd, size)
     except OSError as exc:
@@ -786,7 +789,7 @@ class _ExitGrace:
         return time.monotonic() - self._since >= OUTPUT_GRACE_AFTER_EXIT_SECONDS
 
 
-def _iter_output_lines(proc, turn_finished: Callable[[], bool]) -> Iterator[str]:
+def _iter_output_lines(proc, turn_finished: Callable[[], bool], startup=None) -> Iterator[str]:
     """Yield the child's output lines until end of output or until the exit grace runs out."""
     if not hasattr(proc.stdout, "fileno"):  # no pipe, or a stand-in stream that cannot be polled
         yield from proc.stdout or []
@@ -799,6 +802,9 @@ def _iter_output_lines(proc, turn_finished: Callable[[], bool]) -> Iterator[str]
         if chunk is None:
             time.sleep(_WATCHDOG_STREAM_POLL_SECONDS)
             continue
+        if chunk and startup:
+            startup.stop(output=True)
+            startup = None
         pending += decoder.decode(chunk, final=chunk == b"")
         *lines, pending = pending.split("\n")
         for line in lines:
@@ -2076,6 +2082,48 @@ def _start_windows_launcher_exit_observer(
     return thread
 
 
+STARTUP_SECONDS, STARTUP_REFRESH = 120, 15
+
+
+class _StartupWatch:
+    """The sole health writer until the first byte. Join before processing that byte or leaving the turn."""
+
+    def __init__(self, health, pipe):
+        self.sent, self.done = threading.Event(), threading.Event()
+        self.output = False
+        self.start = time.monotonic()
+        self.thread = threading.Thread(target=self.watch, args=(health, pipe), name="startup-watch", daemon=True)
+        self.thread.start()
+
+    def stop(self, output=False):
+        self.output = self.output or output
+        self.done.set()
+        self.thread.join()
+
+    def watch(self, health, pipe):
+        due, reported = self.start + STARTUP_SECONDS, False
+        try:
+            while not self.done.is_set():
+                sent = self.sent.is_set()
+                # The usual readers cannot run while a large prompt is blocked in stdin.write.
+                with contextlib.suppress(OSError, ValueError, AttributeError):
+                    if not sent and _read_ready_pipe_chunk(pipe, peek=True):
+                        self.output = True
+                        break
+                now = time.monotonic()
+                if now >= due:
+                    reported, due = True, now + STARTUP_REFRESH
+                    health.startup("no_output" if sent else "prompt_unread")
+                self.done.wait(max(0, due - now) if sent else .05)
+        finally:
+            elapsed = time.monotonic() - self.start
+            if reported:
+                health.startup(None)
+            if self.output:
+                with contextlib.suppress(OSError, ValueError):
+                    print(f"[startup] {health.cli} first output after {elapsed:.2f}s", flush=True)
+
+
 class _ProcStream:
     """Default make_drive spawner: spawn the CLI for one turn (prompt on STDIN, to
     dodge quoting), yield its stdout lines, and expose the child EXIT CODE as
@@ -2085,7 +2133,7 @@ class _ProcStream:
     ``.returncode`` = a controlled exit)."""
 
     def __init__(self, argv: list[str], stdin_text: str | None, *,
-                 watchdog: "TurnWatchdogConfig | None" = None,
+                 watchdog: "TurnWatchdogConfig | None" = None, startup_health=None,
                  watchdog_snapshot_fn=None, watchdog_kill_fn=None,
                  watchdog_clock=time.monotonic, watchdog_wall_clock=time.time,
                  work_heartbeat=None, work_heartbeat_stamp=None,
@@ -2135,6 +2183,7 @@ class _ProcStream:
         self.work_heartbeat_result: dict | None = None
         self._work_hb = None
         self._on_exit = on_exit
+        self._startup = None
         try:
             # Record the per-turn root start-time right after spawn (~ the OS-reported create
             # time, within spawn jitter) so the watchdog can start-time-guard the kill against
@@ -2164,10 +2213,15 @@ class _ProcStream:
                             publish=on_launcher_exit,
                         )
                     )
+            if startup_health is not None and getattr(self._proc, "stdout", None) is not None:
+                with contextlib.suppress(RuntimeError):  # no spare thread must not abort a launch
+                    self._startup = _StartupWatch(startup_health, self._proc.stdout)
             if self._proc.stdin is not None:
                 if stdin_text is not None:
                     self._proc.stdin.write(stdin_text)
                 self._proc.stdin.close()
+            if self._startup:
+                self._startup.sent.set()
             # Per-turn watchdog (off unless an ENABLED config is passed). A confirmed
             # root kill wakes the iterator explicitly; inherited writers may keep the
             # OS pipe open after the protected child is gone.
@@ -2194,6 +2248,8 @@ class _ProcStream:
                         on_status=work_heartbeat_status)
                     self._work_hb.start()
         except BaseException:
+            if self._startup:
+                self._startup.stop()
             self._cleanup_after_constructor_error()
             raise
 
@@ -2203,7 +2259,7 @@ class _ProcStream:
         try:
             if self._watchdog is None:
                 yield from _iter_suppressing_benign_pipe_teardown(
-                    _iter_output_lines(self._proc, lambda: self.turn_finished)
+                    _iter_output_lines(self._proc, lambda: self.turn_finished, self._startup)
                 )
             else:
                 yield from self._iter_until_watchdog_or_eof()
@@ -2213,6 +2269,8 @@ class _ProcStream:
             # finally below without ever setting this.
             stream_exhausted = True
         finally:
+            if self._startup:
+                self._startup.stop()
             if self._watchdog is not None:
                 consumer_aborted = self._cancel_watchdog_stream_after_consumer_exit()
             elif not stream_exhausted:
@@ -2393,6 +2451,9 @@ class _ProcStream:
                     self._watchdog_stream_done = True
                     self._watchdog_stream_condition.notify_all()
                 return
+            if getattr(self, "_startup", None):
+                self._startup.stop(output=True)
+                self._startup = None
             pending += decoder.decode(chunk)
             while "\n" in pending:
                 line, pending = pending.split("\n", 1)
@@ -3238,7 +3299,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 gateway_capability=gateway_capability,
                 agent=agent,
             )
-            return _ProcStream(argv, stdin_text, watchdog=turn_watchdog,
+            return _ProcStream(argv, stdin_text, watchdog=turn_watchdog, startup_health=health_writer,
                                watchdog_snapshot_fn=watchdog_snapshot_fn,
                                watchdog_kill_fn=watchdog_kill_fn,
                                work_heartbeat=work_heartbeat,
@@ -3953,7 +4014,7 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
             store.write_work_heartbeat_status(agent, status)
 
         def spawner(argv, stdin_text):
-            return _ProcStream(argv, stdin_text,
+            return _ProcStream(argv, stdin_text, startup_health=health_writer,
                                child_env=_child_env(store.root, agent=agent),
                                work_heartbeat=work_heartbeat,
                                work_heartbeat_stamp=_whb_stamp,

@@ -38,6 +38,17 @@ const CARD = (o = {}) => ATT_ITEM({
   detail: 'It tries again by itself shortly after the reset time.', ...o,
 });
 
+test('a silent start has one card with the restart advice, even after ten quiet minutes', () => {
+  const seat = agent(NAME, { state: 'stuck_suspected', since: 900, reasonCode: 'startup_unconfirmed' });
+  const warning = CARD({ id: 'startup_unconfirmed:' + NAME, source: 'startup_unconfirmed', severity: 'high',
+    source_label: 'SLOW START', title: 'No output yet', detail: '' });
+  warning.recommendation = 'Run claude --version';
+  const v = team([seat], attention([warning]));
+  assert.equal(v.needs.open.length, 1);
+  assert.match(v.needs.open[0].evidence, /claude --version/);
+  assert.match(view(seat).line, /left running/);
+});
+
 test('a parked seat with a known time is its own state, warn tone, with the time', () => {
   const v = view(parked());
   assert.deepEqual([v.state, v.tone], ['parked', 'warn']);
