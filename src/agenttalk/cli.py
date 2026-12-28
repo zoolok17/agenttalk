@@ -3538,6 +3538,20 @@ def cmd_check(args: argparse.Namespace) -> int:
 def _comprehension_root(args: argparse.Namespace) -> Path:
     root = Path(args.root).resolve() if getattr(args, "root", None) else find_root()
     store_mod.check_store_fence(root)          # it reads and writes .agenttalk/ directly
+    if args.comprehension_cmd == "scan" and not args.root and os.environ.get("AGENTTALK_ROOT"):
+        cwd = Path.cwd().resolve()
+        inside = cwd.is_relative_to(root)
+        # A linked worktree has its own .git file, even when nested under the main copy.
+        local = next((p for p in (cwd, *cwd.parents)
+                      if p == root or (p / ".git").exists()
+                      or (not inside and (p / store_mod.DIRNAME).is_dir())), cwd)
+        if local != root:
+            command = "agenttalk comprehension scan" + (" --json" if args.json else "")
+            raise ValueError(
+                f"Scan stopped. Your current folder ({pc.line(str(cwd))}) is in a different project from "
+                f"AGENTTALK_ROOT ({pc.line(str(root))}). Choose which folder to scan.\n"
+                f"  {_cmd_here(argparse.Namespace(root=local), command)}\n"
+                f"  {_cmd_here(argparse.Namespace(root=root), command)}")
     return root
 
 
@@ -3764,13 +3778,15 @@ def cmd_comprehension(args: argparse.Namespace) -> int:
             return 2
         payload = {
             "scan_id": outcome.scan_id, "status": outcome.status, "run_dir": str(outcome.run_dir),
+            "root": str(root),
         }
         if args.json:
             print(json.dumps(payload, indent=2))
         else:
             print(f"scan_id: {outcome.scan_id}")
+            print(f"root: {pc.line(str(root))}")
             print(f"status:  {outcome.status}")
-            print(f"run_dir: {outcome.run_dir}")
+            print(f"run_dir: {pc.line(str(outcome.run_dir))}")
         return 0
 
     if action == "status":
