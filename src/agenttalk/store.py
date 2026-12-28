@@ -2161,7 +2161,7 @@ class Store:
             cfg["trust_classes"] = dict.fromkeys(
                 active_external, TRUST_CLASS_EXTERNAL_WORKER
             )
-        _atomic_write_text(self.config_path, json.dumps(cfg, indent=2))
+        _atomic_write_text(self.config_path, json.dumps(cfg, indent=2), recovery=True)
         for a in agents:
             cur = self.state_dir / f"{a}.cursor"
             if not cur.exists():
@@ -2304,7 +2304,7 @@ class Store:
         cfg["replaced_session_id"] = cfg.get("session_id")    # saved with the new id: what may now be deleted
         cfg["session_id"] = _new_session_id()
         cfg["created_at"] = _now_iso()
-        _atomic_write_text(self.config_path, json.dumps(cfg, indent=2))
+        _atomic_write_text(self.config_path, json.dumps(cfg, indent=2), recovery=True)
 
         for a in cfg.get("agents", []):
             cur = self.state_dir / f"{a}.cursor"
@@ -2370,8 +2370,11 @@ class Store:
             raise FileNotFoundError(
                 f"agenttalk not initialized in {self.root}. Run `agenttalk init` first."
             )
+        return _atomic.read_recoverable(self.config_path, self._parse_config)
+
+    def _parse_config(self, text: str) -> dict:
         try:
-            cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+            cfg = json.loads(text)
         except RecursionError as exc:
             raise ValueError(
                 f"corrupt config at {self.config_path}: JSON is nested too deeply"
@@ -2489,7 +2492,7 @@ class Store:
 
     @_acceptance_mutation
     def _write_config(self, cfg: dict) -> None:
-        _atomic_write_text(self.config_path, json.dumps(cfg, indent=2))
+        _atomic_write_text(self.config_path, json.dumps(cfg, indent=2), recovery=True)
 
     # --- config mutation lock (review M2) -----------------------------------
     #
