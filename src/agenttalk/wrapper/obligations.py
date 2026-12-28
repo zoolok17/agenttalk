@@ -4529,7 +4529,8 @@ class DetectionCommitGate:
             return False
         except OSError:
             pass    # a failed look is no proof that there is no report
-        part = draft.with_name(f".{draft.name}.part")    # no search for reports matches a name starting with a dot
+        part = draft.with_name(f".{draft.name}.{uuid.uuid4().hex[:8]}.part")    # no search matches a leading dot
+        made = False
         try:
             report = _report_bytes(draft)
             if report == b"" or report is not None and any(
@@ -4537,14 +4538,17 @@ class DetectionCommitGate:
                 return False
             if report is not None:
                 target = draft.with_suffix(f".earlier-{uuid.uuid4().hex[:8]}.md")    # new: no look that can fail
-                part.unlink(missing_ok=True)    # a leftover under this name may be linked to another file
-                with open(part, "wb") as copy:
+                with open(part, "xb") as copy:
+                    made = True
                     copy.write(report)
-                part.rename(target)    # only a complete copy gets a report's name
+                os.link(part, target)    # only a complete copy gets a report's name, and nothing is replaced
+                with contextlib.suppress(OSError):
+                    part.unlink()
                 return False
         except OSError:
-            with contextlib.suppress(OSError):
-                part.unlink(missing_ok=True)
+            if made:
+                with contextlib.suppress(OSError):
+                    part.unlink(missing_ok=True)
         other = draft.with_name(f"{draft.stem}-{uuid.uuid4().hex[:8]}.txt")
         logger.warning("No copy of the earlier report could be made, the next try gets another file: %s", draft)
         row["draft_path"] = str(other)

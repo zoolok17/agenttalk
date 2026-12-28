@@ -14,6 +14,7 @@ import json
 import os
 import posixpath
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -310,17 +311,23 @@ def test_a_failed_look_at_the_report_does_not_let_the_next_try_write_over_it(tmp
     assert "report 1" in _reports(store)
 
 
-def test_a_leftover_part_file_linked_to_a_copy_does_not_change_it(tmp_path):
+@pytest.mark.parametrize("taken", ["temporary", "final"])
+def test_a_copy_never_writes_over_or_removes_a_file_it_did_not_make(tmp_path, monkeypatch, taken):
     draft = tmp_path / "x.txt"
     draft.write_bytes(b"second")
-    earlier = draft.with_suffix(".earlier.md")
+    earlier = draft.with_suffix(".earlier-00000000.md")
     earlier.write_bytes(b"first")
-    os.link(earlier, tmp_path / ".x.txt.part")
+    part = tmp_path / ".x.txt.00000000.part"
+    if taken == "temporary":  # the copy would go through a second name of the earlier report
+        os.link(earlier, part)
+        earlier = earlier.rename(tmp_path / "x.earlier.md")
+    monkeypatch.setattr(obligations.uuid, "uuid4", lambda: SimpleNamespace(hex="0" * 32))
+    row = {"draft_path": str(draft)}
 
-    obligations.DetectionCommitGate._put_report_aside(None, {"draft_path": str(draft)})
+    assert obligations.DetectionCommitGate._put_report_aside(None, row)  # no copy: the try gets another file
 
-    assert earlier.read_bytes() == b"first"
-    assert b"second" in [p.read_bytes() for p in tmp_path.glob("x.earlier-*.md")]
+    assert earlier.read_bytes() == b"first" and draft.read_bytes() == b"second"
+    assert part.is_file() == (taken == "temporary")
 
 
 def test_a_new_name_needs_no_look_at_the_folder(tmp_path, monkeypatch):
