@@ -3797,6 +3797,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             sender_is_lead=sender_is_lead, reply_shell=reply_shell, reply_invocation=reply_invocation, seat=agent,
             relay_notice=relay_notice, source=source, answer_id=answer_id, review_answer_id=review_answer_id,
             operator_question=_prompt.operator_question_state(store, agent, record),
+            withdrawn_by=_prompt.withdrawn_by(store, agent, record),
             reply_by_id=_prompt.reply_needs_message_id(store, agent, record))
         _apply_fresh_request(store, agent, session_state, strict_save,
                              _fresh_owner_check(store, agent, wrapper_generation), lifecycle_log)  # #475

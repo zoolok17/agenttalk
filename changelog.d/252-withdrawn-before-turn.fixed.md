@@ -1,0 +1,1 @@
+- **Withdrawn tasks, reviews and proposals now tell the agent to end its turn without answering (#252).** Questions stay as they were because a plain answer to a withdrawn question is still accepted. A withdrawal that arrives after the look is noticed only in the next turn, as today; an agent that runs check despite the notice ends as today.
