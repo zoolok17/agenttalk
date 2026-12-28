@@ -396,7 +396,8 @@ class ResetRefused(OSError):
         return (f"refused. {used} These folders could not be put back and still lie aside: {aside}. Nothing was "
                 f"deleted. {remedy}, then start an agent with `agenttalk wrap`: it finishes the reset and keeps the old "
                 "session under archived/. Do that before the next `agenttalk reset`: a reset finishes it too, then "
-                "resets once more, and a new message under one of its request numbers can then be refused (#1381).")
+                "resets once more and also ends the new session, and a new message under one of its request numbers can "
+                "then be refused (#1381).")
 
 
 def _held_file(folder: Path) -> Path:
@@ -2305,7 +2306,7 @@ class Store:
                 kept.append(dst)
             except OSError as exc:
                 sys.stderr.write(f"agenttalk reset: {pc.line(str(path))} is still there ({pc.line(str(exc))}). "
-                                 "Starting an agent with `agenttalk wrap` retries the move.\n")
+                                 "Close programs using it. Starting an agent with `agenttalk wrap` retries the move.\n")
         return kept
 
     def finish_stopped_reset(self) -> None:

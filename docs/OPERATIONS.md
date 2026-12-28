@@ -493,7 +493,8 @@ answered.
    accepted; some printed commands lack `--from` again. A message you marked resolved stays resolved.
    Clean-up can go on holding a question that was sent back and then answered; `ack --to-request` by
    both agents releases it. If a reset was interrupted in 0.109.0, start an agent with `agenttalk wrap`
-   in 0.109.0 to retry it. Check that the reset finished before going back to 0.108.0, which cannot resume it.
+   in 0.109.0 to retry it. Run `agenttalk doctor` and check that it no longer says a reset was cut short.
+   Only then go back to 0.108.0, which cannot resume the reset.
    **Never run a version older than 0.108.0 on a project that 0.108.0 or later has opened**:
    0.107.0, for example, can deliver work that 0.108.0 cancelled, and accept its answer. To
    go back that far, restore a copy made before 0.108.0 first opened the project; checking

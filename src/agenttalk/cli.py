@@ -15943,7 +15943,7 @@ def cmd_reset(args: argparse.Namespace) -> int:
     if left:
         print(
             f"previous session only partly archived to: {archive_path}; still left: {left}. Starting an agent "
-            "with `agenttalk wrap` retries the move (nothing was deleted)."
+            "with `agenttalk wrap` retries the move (nothing was deleted). First close any program using files there."
         )
     else:
         print(f"archived previous session to: {archive_path}; it takes disk space until you remove that folder.")
