@@ -543,14 +543,22 @@ def _state_from_record(data: dict) -> SessionState:
 
 def load_session(store, agent: str, cli: str) -> SessionState:
     """Load the persisted SessionState for ``agent``, or a fresh one. A claude
-    session id is minted once on first creation (used for --session-id/--resume)."""
+    session id is minted once on first creation (used for --session-id/--resume).
+
+    A damaged file counts as no session, except for copilot: there it raises an OSError that names the file, which may
+    be the session of another CLI."""
     path = _session_path(store, agent)
-    if path.exists():
+    if cli == "copilot" or path.exists():  # exists() also says no when the access is denied
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
+            if cli == "copilot" and not (isinstance(data, dict) and data.get("cli") and isinstance(data["cli"], str)):
+                raise ValueError("no session record")
             return _state_from_record(data)
-        except (ValueError, OSError, TypeError, RecursionError):  # #871: too deeply nested is corrupt too
-            pass  # corrupt / unreadable -> start fresh
+        except (ValueError, OSError, TypeError, RecursionError) as exc:  # #871: too deeply nested is corrupt too
+            if cli == "copilot" and not isinstance(exc, FileNotFoundError):
+                raise OSError(f"the saved session of {agent!r} cannot be read or is damaged, so nothing was started: "
+                              f"move this file away and start again: {path}") from exc
+            # corrupt / unreadable (for copilot only: missing) -> start fresh
     state = SessionState(cli=cli)
     if cli == "claude" and not state.claude_session_id:
         state.claude_session_id = str(uuid.uuid4())

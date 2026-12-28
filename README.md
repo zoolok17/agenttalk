@@ -1796,6 +1796,8 @@ Capital letters count; the apostrophe may be straight or curly.
     a turn that you end with Ctrl+C uses one too, because it may have cost credits. When they are used up, that start
     or the next one sets the question aside: it leaves the queue, and agenttalk tries to send the asker a note that the
     question is still open.
+  - If the saved session of the agent cannot be read or is damaged, nothing is started and the file is named. It may
+    belong to another CLI, so agenttalk does not replace it: move it away and start again.
   - An answer counts only when Copilot and every program that it started ended by themselves. If one still runs about
     two seconds after Copilot, agenttalk ends it, sends nothing, and the attempt has failed.
   - If a program of a turn may still be running and no answer was sent yet, the wrapper sends nothing. After a turn

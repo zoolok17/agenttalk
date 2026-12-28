@@ -784,7 +784,8 @@ def test_wrap_reports_its_own_files_when_they_cannot_be_written(ask, capsys, blo
     else:
         session._session_path(ask.store, "beta").mkdir()
     assert _wrap(ask.store.root) == 1
-    assert "own files could not be read or written" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert ("own files could not be read" if blocked == "drafts" else "saved session of 'beta' cannot be read") in said
     assert ask.queued() and ask.tried() == []
 
 
@@ -1070,6 +1071,54 @@ def test_an_answer_stored_during_the_notice_counts(ask):
     message = _used_up(ask)
     late = ask(END, send=False, max_attempts=1, sleep=lambda _s: _answer_directly(ask.store, message))
     assert late == (0, "answered") and ask.prompts() == [] and not ask.queued()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="refused elsewhere")
+@pytest.mark.parametrize("content", ["", '{"cli": "cop', "{}", "[]", '{"cli": 3}'])
+def test_wrap_does_not_replace_a_damaged_saved_session(ask, capsys, content):
+    _question(ask.store)
+    saved = session._session_path(ask.store, "beta")
+    saved.write_text(content, encoding="utf-8")
+    assert _wrap(ask.store.root) == 1
+    assert str(saved) in capsys.readouterr().err and saved.read_text(encoding="utf-8") == content
+    assert ask.queued() and ask.tried() == []
+
+
+@pytest.mark.parametrize("name", ["copilot", "codex"])
+def test_a_saved_session_that_windows_denies_is_not_taken_for_a_missing_one(ask, monkeypatch, name):
+    saved = session._session_path(ask.store, "beta")
+    saved.parent.mkdir(parents=True, exist_ok=True)
+    saved.write_text('{"cli": "claude"}', encoding="utf-8")
+
+    def denied(real):
+        def call(path, *args, **kwargs):
+            if path == saved:
+                raise PermissionError(13, "denied", str(path))
+            return real(path, *args, **kwargs)
+        return call
+
+    for method in ("stat", "exists", "read_text"):
+        monkeypatch.setattr(Path, method, denied(getattr(Path, method)) if method != "exists" else
+                            lambda path, real=Path.exists, **kw: path != saved and real(path, **kw))  # fmt: skip
+    if name == "copilot":
+        with pytest.raises(OSError, match="cannot be read or is damaged") as error:
+            session.load_session(ask.store, "beta", name)
+        assert str(saved) in str(error.value)
+    else:
+        assert session.load_session(ask.store, "beta", name).cli == name  # the other CLIs start fresh, as before
+
+
+@pytest.mark.parametrize("name", ["claude", "codex"])
+def test_wrap_passes_on_a_denied_session_of_another_cli_unchanged(ask, monkeypatch, capsys, name):
+    """Before Python 3.14, Path.exists() raises it. cli.main reports it, not the wrapper."""
+    def load(*_args):
+        raise PermissionError(13, "denied")
+
+    _question(ask.store)
+    monkeypatch.setattr(session, "load_session", load)
+    assert _wrap(ask.store.root, name=name) != 0
+    said = capsys.readouterr().err
+    assert "agenttalk: [Errno 13] denied" in said and "agenttalk wrap: " not in said
 
 
 def _live_asked(env):

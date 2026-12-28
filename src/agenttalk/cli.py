@@ -17531,7 +17531,14 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             return store.release_lead_loop_lease(agent, lease_id=lease_id)
         return True
 
-    state = wsession.load_session(store, agent, cli)
+    try:
+        state = wsession.load_session(store, agent, cli)
+    except OSError as exc:
+        if cli != "copilot":
+            raise
+        # copilot never holds a lead-loop lease, so there is none to release
+        sys.stderr.write(f"agenttalk wrap: {exc}\n")
+        return _wrapper_exit(1, "copilot_session_unreadable")
     if state.cli != cli and "copilot" in (state.cli, cli):
         _release()
         sys.stderr.write(f"agenttalk wrap: {agent!r} has a saved {state.cli} session, which --cli {cli} cannot use: "
