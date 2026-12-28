@@ -499,7 +499,13 @@ def test_reply_naming_a_different_commit_than_the_pinned_one_is_refused_and_says
                  meta={"request_id": "tk-original", "work_head": "b" * 40, "status": "done", "verdict": "GO"})
     text = str(refused.value)
     assert "reply work_head contradicts opener" in text
-    assert "a" * 40 in text and "--meta work_head=" + "a" * 40 in text and "resend" in text
+    pinned = "a" * 40
+    assert f"the task names commit {pinned}. If that is the commit you read, " in text
+    assert f"answer with --meta work_head={pinned}." in text
+    # #369: leaving the commit out records an approval for a commit nobody read, so it must not be advised.
+    assert f"do not leave work_head out, because the answer would count for {pinned}" in text
+    assert "ask the lead to send the task again for the commit you read" in text
+    assert "or leave work_head out" not in text
 
 
 def test_an_unpinned_task_does_not_loosen_the_other_tags(bus):
