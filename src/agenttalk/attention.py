@@ -386,8 +386,8 @@ def append_notice_event(store, event: dict) -> None:
 
 
 def dead_letter_resolved_for_state(store, *, agent: str, message_id: str,
-                                   source_hash_value: str) -> bool:
-    events, _ = read_dispositions(store)
+                                   source_hash_value: str, events: list[dict] | None = None) -> bool:
+    events = read_dispositions(store)[0] if events is None else events
     folded = fold_dispositions(events)
     iid = item_id(SOURCE_DEAD_LETTER, agent, message_id)
     dl = folded.get(iid, {}).get("dead_letter_resolution")
@@ -616,11 +616,10 @@ def rank_key(item: dict) -> tuple:
     risk = {"high": 3, "medium": 2, "low": 1}.get(item.get("risk_severity"), 0)
     src = _SOURCE_WEIGHT.get(item.get("source"), 0)
     needed = _needed_by_weight(item.get("needed_by"))
-    # An unknown age is ranked conservatively as the OLDEST in its tier (never as
-    # if it were new) - the same sort-as-infinite convention web.py's risk
-    # register already uses for age_unknown (build round, finding 7).
+    # An unknown age is not the oldest: within its tier it stands behind every known age (#267).
+    # (web.py's risk register still sorts it first.)
     age_bucket = (
-        72 if item.get("age_unknown") else min(int(item.get("age_seconds", 0) // 3600), 72)
+        -1 if item.get("age_unknown") else min(int(item.get("age_seconds", 0) // 3600), 72)
     )
     return (
         1 if active else 0,
@@ -694,14 +693,14 @@ def _mk_item(source: str, iid: str, *, title: str, ident_content: Any,
     return it
 
 
-def operator_question_rows(store, messages, for_agent, now, *, prompt=None):
+def operator_question_rows(store, messages, for_agent, now, *, prompt=None, resolutions=None):
     """Build the same per-question rows for the CLI and dashboard."""
     from agenttalk import threads as th
 
     groups = th.group_messages_by_request_id(messages)
     openers = {rid: next((m.id for m in group if m.kind in th.OPENER_KINDS), None)
                for rid, group in groups.items()}
-    rows = th.pending_operator_questions(store, messages, for_agent=for_agent, now=now)
+    rows = th.pending_operator_questions(store, messages, for_agent=for_agent, now=now, resolutions=resolutions)
     return [{"request_id": t.request_id, "question_id": q.id, "is_opener": q.id == openers[t.request_id],
              "subject": q.subject, "original_recipient": q.recipient,
              "sender": q.sender, "age_seconds": t.age_seconds, "meta": q.meta or {},
@@ -745,6 +744,10 @@ def needs_operator_items(pending: list[dict]) -> list[dict]:
                                     **work_tags.item_ref(e.get("meta") or {})}],
                       fields=extra_fields,
                       warnings=warns)
+        meta = e.get("meta") or {}
+        dead, blocked = (str(meta.get(k, "")).lower() == "true" for k in ("dead_letter", "config_blocked"))
+        if dead or blocked:  # a wrapper's own notice, not a question; launch notices carry only the second (#267)
+            it["notice"] = () if blocked else (str(e.get("sender", "")), str(meta.get("dl_msg_id", "")))
         if e.get("original_recipient"):
             it["title"] = f"(originally to {e['original_recipient']}) {it['title']}"
         it["dedupe_key"] = dedupe_key(SOURCE_NEEDS_OPERATOR,
@@ -1840,6 +1843,25 @@ def source_error_item(source_name: str, error: str) -> dict:
     return it
 
 
+def is_question(item: dict) -> bool:
+    """An open question somebody asked, as opposed to a wrapper's automatic notice (#267)."""
+    return item.get("source") == SOURCE_NEEDS_OPERATOR and "notice" not in item
+
+
+def kind_counts(items: list[dict]) -> dict:
+    """How many entries are open questions, failed messages and held agents, also as one line (#267)."""
+    listed = {(ref.get("agent"), ref.get("message_id")) for it in items for ref in it.get("source_refs", [])
+              if ref.get("kind") == SOURCE_DEAD_LETTER}
+    sources = [it.get("source") for it in items]
+    questions = sum(map(is_question, items))
+    failed = sources.count(SOURCE_DEAD_LETTER) + len(  # plus notices whose failed message is not listed
+        {tuple(it["notice"]) for it in items if it.get("notice")} - listed)
+    held = len({r.get("agent") for it in items if it.get("source") in (SOURCE_CONFIG_BLOCKED, SOURCE_PROCESS_TREE_HOLD)
+                for r in it.get("source_refs", [])})
+    return {"questions": questions, "failed": failed, "held": held,
+            "line": f"Questions waiting for an answer: {questions}. Failed messages: {failed}. Held agents: {held}."}
+
+
 def build_queue(items: list[dict], dispositions: list[dict], *, now_iso: str,
                 include_deferred: bool = False, include_dismissed: bool = False,
                 include_resolved: bool = False) -> dict:
@@ -1872,6 +1894,7 @@ def build_queue(items: list[dict], dispositions: list[dict], *, now_iso: str,
     summary = {
         "active_count": sum(1 for it in applied if it.get("state") == "active"),
         "deferred_count": sum(1 for it in applied if it.get("state") == "deferred"),
+        "kinds": kind_counts([it for it in applied if it.get("state") == "active"]),
         "by_source": _count_by(applied, "source"),
         "by_priority": _count_by([it for it in applied if it.get("state") == "active"], "priority"),
         "oldest_active_age_seconds": max(

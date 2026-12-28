@@ -6956,7 +6956,7 @@ def test_api_state_cli_child_verdict_overrides_self_reported_health(
     _write_health(s, "alpha", _hm.STATE_IDLE_WAITING, cli="claude", mode="wrapper-loop")
 
     def fake_observation(store, *, now_epoch, state, supervisor_config,
-                         snapshot, event_limit):
+                         snapshot, event_limit, messages=None):
         assert snapshot is None, "#105: must never scan the OS process tree"
         return {"agents": [
             {"name": "alpha",
@@ -7838,8 +7838,8 @@ def test_api_attention_renders_unlisted_source_generically_instead_of_dropping(
 
     real_collect = web._collect_web_attention_items
 
-    def collect_plus_novel(store, roster, for_agent):
-        return [*real_collect(store, roster, for_agent), novel_item]
+    def collect_plus_novel(*args):
+        return [*real_collect(*args), novel_item]
 
     monkeypatch.setattr(web, "_collect_web_attention_items", collect_plus_novel)
     srv, _t, base = _serve(s)
@@ -8464,6 +8464,7 @@ def test_api_attention_shape_and_gate_hold(tmp_path: Path) -> None:
             "items",
             "count",
             "active_count",
+            "summary_line",
         }
         assert payload["target_root_project_id"] == s.project_id()
         assert payload["root_info"] == {
@@ -10471,8 +10472,8 @@ def test_api_risk_register_renders_unlisted_source_generically_instead_of_droppi
 
     real_collect = web._collect_web_attention_items
 
-    def collect_plus_novel(store, roster, for_agent):
-        return [*real_collect(store, roster, for_agent), novel_item]
+    def collect_plus_novel(*args):
+        return [*real_collect(*args), novel_item]
 
     monkeypatch.setattr(web, "_collect_web_attention_items", collect_plus_novel)
     srv, _t, base = _serve(s)

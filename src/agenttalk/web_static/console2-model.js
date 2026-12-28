@@ -856,6 +856,7 @@
     }
     return {
       id: str(item.id, 200) || (src + ':' + str(item.title, 60)),
+      question: src === 'escalation' && item.notice !== true,
       source: src, kind: kind, tone: tone, severity: typeof item.severity === 'string' ? item.severity : '',
       title: str(item.title, 300) || 'Attention needed',
       evidence: evidence, evidenceText: evidence || 'No evidence recorded', evidenceMissing: !evidence,
@@ -916,8 +917,8 @@
     var sa = a.source === 'stuck' ? 0 : 1;
     var sb = b.source === 'stuck' ? 0 : 1;
     if (sa !== sb) return sa - sb;
-    var aa = a.ageSeconds === null ? Infinity : a.ageSeconds;
-    var ab = b.ageSeconds === null ? Infinity : b.ageSeconds;
+    var aa = a.ageSeconds === null ? -1 : a.ageSeconds;   // an unknown age is not the oldest (#267)
+    var ab = b.ageSeconds === null ? -1 : b.ageSeconds;
     if (aa !== ab) return ab > aa ? 1 : -1;
     return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
   }
@@ -1280,6 +1281,7 @@
       }
     });
     cards.sort(compareCards);
+    view.needs.summary = att && cards.length ? str(att.summary_line, 200) : '';
     // Card ids come from a feed: only OWN keys count ("__proto__" is an id, not an inherited flag).
     var deferred = ui.deferred || {};
     var answered = ui.answered || {};
@@ -1435,7 +1437,7 @@
       view.greeting = greetingFor('needs-unavailable', {});
     } else if (!att) {
       view.mode = 'loading';
-      view.greeting = greetingFor('loading', {});
+      view.greeting = { text: 'Still putting together what needs you.', sub: 'The list is not ready yet. The roster below is still live.' };
     } else if (view.needs.open.length > 0) {
       // F1: "busy" is gated on there being an OPEN card to show (unrelated to
       // the badge's total) - a day where EVERY card is locally deferred still

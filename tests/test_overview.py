@@ -178,7 +178,7 @@ def test_an_unreadable_team_is_not_reported_as_empty(tmp_path: Path, capsys) -> 
     for claim in ("0 agents", "No agents.", "No open conversations.", "Nothing right now.",
                   "0 open conversations", "0 items needing attention"):
         assert claim not in text, claim
-    assert text.count("Could not be read, so this may not be empty.") == 2  # team and conversations
+    assert text.count("Could not be read, so this may not be empty.") == 3  # team, conversations, attention (#251)
 
 
 def test_a_real_empty_team_still_says_so() -> None:

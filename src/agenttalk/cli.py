@@ -11395,12 +11395,12 @@ def _attn_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _needs_operator_items(store: Store, for_agent: str, now) -> list[dict]:
+def _needs_operator_items(store: Store, for_agent: str, now, resolutions=None) -> list[dict]:
     """Pending operator questions from the shared reader plus the opener meta,
     with wrapper dead-letter/config-blocked twins coalesced (reviewer-2 F6). Requires a
     resolved for-agent (the caller guards None)."""
     from agenttalk import attention as A
-    pending = A.operator_question_rows(store, store.valid_messages(), for_agent, now)
+    pending = A.operator_question_rows(store, store.valid_messages(), for_agent, now, resolutions=resolutions)
     return A.needs_operator_items(pending)
 
 
@@ -11424,7 +11424,7 @@ def _usage_limit_park_views(store: Store, roster: list[str]) -> list[dict]:
     return views
 
 
-def _collect_attention_items(store: Store, *, for_agent: str | None, roster: list[str]) -> list[dict]:
+def _collect_attention_items(store: Store, *, for_agent: str | None, roster: list[str], resolutions=None) -> list[dict]:
     """Read every attention source, each INDEPENDENTLY FAIL-SAFE: one bad source yields a
     bounded source_error item, never blanks the queue (gate 8). Reuses PURE derivations
     (derive_threads, read_config_blocked_hold, list_dead_letters, check_gates,
@@ -11439,7 +11439,7 @@ def _collect_attention_items(store: Store, *, for_agent: str | None, roster: lis
     # warning instead, so the read-only view still surfaces the global sources (codex F4).
     if for_agent:
         try:
-            items += _needs_operator_items(store, for_agent, now)
+            items += _needs_operator_items(store, for_agent, now, resolutions)
         except Exception as e:  # noqa: BLE001 - a source read must never crash the queue
             items.append(A.source_error_item("needs_operator", str(e)))
     # config_blocked holds (per roster agent)
@@ -11670,12 +11670,12 @@ def cmd_attention(args: argparse.Namespace) -> int:
     # WARNING. Exit 2 is reserved for the disposition WRITE subcommands (they gate on an
     # authorized actor in _cmd_attention_disposition), never the read-only view.
     no_liaison = for_agent is None
-    items = _collect_attention_items(store, for_agent=for_agent, roster=roster)
-    disps, problems = A.read_dispositions(store)
+    disps, problems = A.read_dispositions(store)  # one reading for both decisions about a notice (#267)
+    items = _collect_attention_items(store, for_agent=for_agent, roster=roster, resolutions=disps)
     input_warnings = _attention_input_warnings(problems, no_liaison)
     if getattr(args, "stats", False):
         stats = A.compute_stats(items, disps, now_iso=_attn_now_iso())
-        if pending := sum(it["source"] == A.SOURCE_NEEDS_OPERATOR for it in items):
+        if pending := sum(map(A.is_question, items)):
             stats["operator_questions_pending"] = pending
         if getattr(args, "json", False):
             print(json.dumps({"stats": stats, "warnings": input_warnings, "for": for_agent},
@@ -11688,7 +11688,7 @@ def cmd_attention(args: argparse.Namespace) -> int:
                       include_deferred=all_flag or getattr(args, "include_deferred", False),
                       include_dismissed=all_flag or getattr(args, "include_dismissed", False),
                       include_resolved=all_flag or getattr(args, "include_resolved", False))
-    if pending := sum(it["source"] == A.SOURCE_NEEDS_OPERATOR for it in items):
+    if pending := sum(map(A.is_question, items)):
         q["operator_questions_pending"] = pending
     for w in input_warnings:
         q.setdefault("warnings", []).append(w)
@@ -11734,6 +11734,7 @@ def _print_attention(rows: list[dict], summary: dict, for_agent: str | None,
     print(f"attention for {for_agent or '(no liaison configured)'}  "
           f"(active={summary.get('active_count', 0)}, "
           f"deferred={summary.get('deferred_count', 0)})")
+    print(f"  {summary['kinds']['line']}")
     for w in warnings or []:
         for msg in (w.values() if isinstance(w, dict) else [w]):
             print(f"  ! {msg}")

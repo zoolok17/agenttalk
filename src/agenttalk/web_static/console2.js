@@ -43,6 +43,7 @@
   var OTHER_ATTENTION_EVERY = 5;
   var PARAM_SHOW_MAX = 64;
   var REQUEST_TIMEOUT_MS = 5000;   // no request may hold anything up for longer than this
+  var SLOW_FEED_TIMEOUT_MS = 60000;   // the needs-you list and the chat read a whole project; nothing waits for them (#251)
   var PAINT_MS = 1000;             // the page repaints on its own clock, whatever the feeds are doing
 
   var theme = M.DEFAULT_THEME;
@@ -969,6 +970,7 @@
     if (v.banner) out.appendChild(banner(v.banner));
     if (v.greeting.text) out.appendChild(el('h1', 'c2-greeting', v.greeting.text));
     if (v.greeting.sub) out.appendChild(el('p', 'c2-sub', v.greeting.sub));
+    if (v.needs.summary) out.appendChild(summaryLine(v.needs, team));
     if (v.lead) out.appendChild(leadBlock(v.lead));
     v.needs.open.forEach(function (card) {
       out.appendChild(needsCard(card, team, nav.selectedId === card.id));
@@ -982,6 +984,23 @@
     if (!notice && v.mode === 'error') notice = readStateNotice('unreadable', v.greeting.text, v.greeting.sub);
     if (!notice && v.mode === 'loading') notice = readStateNotice('loading', '', v.greeting.sub);
     return { node: out, chat: v.chat, banner: notice };
+  }
+
+  // How many are questions, failed messages and held agents; a press selects the first question (#267).
+  function summaryLine(needs, team) {
+    var first = needs.open.filter(function (c) { return c.question; })[0];
+    var node = el(first ? 'button' : 'p', 'c2-sub', needs.summary + (first ? ' Go to the first question.' : ''));
+    if (first) {
+      node.setAttribute('data-c2-focus', team + '|summary');
+      node.addEventListener('click', function () {
+        nav.selectedTeam = team;
+        nav.selectedId = first.id;
+        renderAll();
+        var card = findCard(document.getElementById('c2-stream'), first.id);
+        if (card) card.focus();
+      });
+    }
+    return node;
   }
 
   // A team that cannot be read, or has no snapshot yet, is explained in the greeting of the stream, which
@@ -1528,7 +1547,7 @@
         settled = true;
         if (ctl) { try { ctl.abort(); } catch (e) { /* nothing to abort */ } }
         reject(new Error('timeout'));
-      }, REQUEST_TIMEOUT_MS);
+      }, (opts && opts.timeoutMs) || REQUEST_TIMEOUT_MS);
       function finish(fn, value) {
         if (settled) return;
         settled = true;
@@ -1671,7 +1690,7 @@
         // path's contract the same as every other outcome below (always ends in a render).
         return Promise.resolve().then(renderAll);
       }
-      return getJson(rootUrl('/api/attention', id), { readErrorBody: true }).then(function (payload) {
+      return getJson(rootUrl('/api/attention', id), { readErrorBody: true, timeoutMs: SLOW_FEED_TIMEOUT_MS }).then(function (payload) {
         delete attentionBusy[id];
         var bad = !answersFor(payload, id) || (Array.isArray(payload.errors) && payload.errors.length > 0);
         if (bad) attentionFailed(id);
@@ -1681,6 +1700,7 @@
           // active total - forwarded as-is so buildTeamView's needsCount can
           // use it as the authoritative "needs you" tally.
           active_count: typeof payload.active_count === 'number' ? payload.active_count : undefined,
+          summary_line: payload.summary_line,
         };
       }, function (err) {
         var retryAfter = busyRetryAfterSeconds(err);
@@ -1699,8 +1719,8 @@
 
   function fetchChat(id) {
     return guarded('chat:' + id, function () {
-      return getJson(rootUrl('/api/lead-chat', id)).then(function (payload) {
-        if (!answersFor(payload, id)) chatFailed(id);
+      return getJson(rootUrl('/api/lead-chat', id), { timeoutMs: SLOW_FEED_TIMEOUT_MS }).then(function (payload) {
+        if (!answersFor(payload, id) || payload.error === 'lead_chat_unavailable') chatFailed(id);
         else data.chat[id] = { ok: true, asOfMs: nowMs(), payload: payload };
       }, function () {
         chatFailed(id);

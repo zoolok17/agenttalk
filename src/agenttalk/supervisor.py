@@ -2280,7 +2280,7 @@ def build_supervisor_observation(store: Store, *, now_epoch: float,
                                  snapshot: list[dict] | None = None,
                                  event_limit: int = 20,
                                  lead_liveness_stale_after_seconds: float =
-                                 LEAD_LIVENESS_STALE_AFTER_SECONDS) -> dict:
+                                 LEAD_LIVENESS_STALE_AFTER_SECONDS, messages: list | None = None) -> dict:
     """Read-only operator view: report + exact planner output + bounded ring tail."""
     config = supervisor_config if isinstance(supervisor_config, dict) else {}
     stuck = config.get("stuck_after_seconds")
@@ -2292,6 +2292,7 @@ def build_supervisor_observation(store: Store, *, now_epoch: float,
         stuck_after_seconds=stuck,
         state=state,
         supervisor_config=config,
+        messages=messages,
     )
     plan = plan_actions(report, state, config, now_epoch=now_epoch, snapshot=snapshot)
     events, event_warnings = read_supervisor_events(store, limit=event_limit)
@@ -2394,7 +2395,7 @@ def resolve_poll_seconds(config: dict) -> float:
     return float(_DEFAULTS["poll_seconds"])
 
 
-def strict_child_verdicts(store: Store, *, now_epoch: float) -> dict[str, dict]:
+def strict_child_verdicts(store: Store, *, now_epoch: float, messages: list | None = None) -> dict[str, dict]:
     """Per-agent #72 strict CLI-child verdict: ``{name: {"state", "action"}}``.
 
     Deliberately never passes a process ``snapshot`` - this must stay a cheap
@@ -2417,7 +2418,7 @@ def strict_child_verdicts(store: Store, *, now_epoch: float) -> dict[str, dict]:
     try:
         obs = build_supervisor_observation(
             store, now_epoch=now_epoch, state=state,
-            supervisor_config=config, snapshot=None, event_limit=0,
+            supervisor_config=config, snapshot=None, event_limit=0, messages=messages,
         )
     except Exception:  # noqa: BLE001
         return {}
@@ -8599,7 +8600,7 @@ def build_report(store: Store, *, now_epoch: float,
                  stuck_after_seconds: float | None = None,
                  suspect_after_seconds: float | None = None,
                  state: dict | None = None,
-                 supervisor_config: dict | None = None) -> dict:
+                 supervisor_config: dict | None = None, messages: list | None = None) -> dict:
     """Point-in-time bus-side liveness snapshot. Read-only.
 
     ``protected`` is ``operator_facing`` UNION every active ``role=lead`` agent
@@ -8733,7 +8734,7 @@ def build_report(store: Store, *, now_epoch: float,
     eph_state = (state or {}).get("ephemeral_reviewers") if isinstance(state, dict) else None
     active_eph = eph_state.get("active") if isinstance(eph_state, dict) else None
     active_eph = active_eph if isinstance(active_eph, dict) else {}
-    msgs = None
+    msgs = messages  # the caller's validated reading, when it has one: no second full read
     for rid, entry in active_eph.items():
         if not isinstance(entry, dict):
             continue

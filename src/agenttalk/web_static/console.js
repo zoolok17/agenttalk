@@ -2400,7 +2400,14 @@
       // authority, and don't show an unqualified "N open").
       if (stale) wrap.appendChild(attentionStaleBanner());
       var list = el('div', 'tc-attn-list');
-      for (var i = 0; i < items.length; i++) list.appendChild(attentionCard(items[i]));
+      var cards = items.map(function (item) { return list.appendChild(attentionCard(item)); });
+      var first = cards.filter(function (c, i) { return items[i].source === 'escalation' && !items[i].notice; })[0];
+      if (attentionData.summary_line) {
+        var top = el(first ? 'button' : 'p', first ? 'tc-btn' : 'tc-recent-empty',
+          attentionData.summary_line + (first ? ' Go to the first question.' : ''));
+        if (first) on(top, 'click', function () { first.scrollIntoView(); });
+        wrap.appendChild(top);
+      }
       wrap.appendChild(list);
     }
     answerOrphans(wrap, items);

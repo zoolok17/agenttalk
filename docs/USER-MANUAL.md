@@ -472,6 +472,23 @@ agenttalk dashboard --port 0
 agenttalk dashboard --store D:\Projects\project-a --store D:\Projects\project-b
 ```
 
+### The list of what needs you
+
+`agenttalk attention`, the dashboard and the new page at `/v2` show the same list of entries that need a person.
+The line on top says how many are questions waiting for an answer, how many are messages that failed and how many are
+agents that are held. A held agent is one the supervisor will not start until you act. These three numbers do not
+cover every kind of entry, and the total still counts all entries. On the two pages, "Go to the first question" leads
+to it.
+
+An automatic notice about a failed message is not counted as a question. When the records cannot tell a notice from a
+question, it counts as a question. One fault normally shows once: the notice stands behind the failed message's entry,
+and a "could not start" notice behind the held agent's entry. If sending the answer to a notice fails, the notice
+appears in the list by itself until the answer is sent; repeat `agenttalk dead-letter resolve` to send it. A message
+that was reported while it was still failing, and was set aside later, can show twice: once as the failed message and
+once as that earlier notice.
+
+An entry whose age is unknown stands after the entries of the same severity whose age is known.
+
 Start the message browser view:
 
 ```powershell

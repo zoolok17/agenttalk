@@ -1237,4 +1237,28 @@ test('phone: a team that cannot be read, or is still loading, is explained on ev
   assert.equal(classOf(ok.dom.document.getElementById('c2-notice'), 'c2-banner').length, 0);
 });
 
+// ---- #267: the line on top
+
+const withLine = (items) => ({ attention: () => ({ target_root_project_id: 'proj-a', items,
+  summary_line: 'Questions waiting for an answer: 1. Failed messages: 1. Held agents: 0.' }) });
+
+test('#267: the line on top leads to the first question, past an older failure', async () => {
+  const { dom } = await boot(server({ roots: calm, ...withLine([
+    ATT_ITEM({ id: 'failed', source: 'dead_letter', source_label: 'DEAD LETTER', title: 'Failed', age: 9000 }),
+    ATT_ITEM({ id: 'q', title: 'Ship it?', age: 60 }),
+  ]) }));
+  const [top] = byText(stream(dom), /Go to the first question/);
+  assert.equal(top.textContent,
+    'Questions waiting for an answer: 1. Failed messages: 1. Held agents: 0. Go to the first question.');
+  top.click();
+  assert.equal(classOf(dom.document.activeElement, 'c2-card-title')[0].textContent, 'Ship it?');
+});
+
+test('#267: with no question the line is plain text', async () => {
+  const { dom } = await boot(server({ roots: calm, ...withLine([
+    ATT_ITEM({ id: 'failed', source: 'dead_letter', source_label: 'DEAD LETTER', title: 'Failed', age: 9000 })]) }));
+  assert.equal(byText(stream(dom), /Questions waiting/).length, 0);
+  assert.ok(all(stream(dom)).includes('Held agents: 0.'));
+});
+
 run();
