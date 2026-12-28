@@ -2028,9 +2028,13 @@ background “free space” job.
    Scratch age uses the newest nested file, not just the directory timestamp.
    Read `FAILED to list` and keep/refusal reasons too: incomplete discovery is not
    proof that nothing remains. A shared scratch root can include other seats' work.
-3. Review every candidate and the roots shown. The report shows the 15 oldest candidates, or all of them if there are fewer. It also reports the ones
-   it keeps beyond those 15. Kept items can fill all 15 places, so even the only item due for removal can be
-   missing. If it says "and N more", some names are missing. An old lane folder outside
+3. Review every candidate and the roots shown. The report names up to 15 candidates for removal,
+   oldest first. "And N more marked for removal" means that
+   `--apply` looks at those too, although their names are missing here. A later check can still keep any of them.
+   The 15 places do not limit what is kept: the report says why it keeps a working folder, but a folder that
+   holds several checkouts can appear as one line. Old items kept in the temporary folder have up to 15
+   places of their own, and entries marked foreign are listed separately.
+   An old lane folder outside
    `.worktrees/` can still be deleted with its data ([#1380](https://github.com/zoolok17/agenttalk/issues/1380)).
    Do not run `--apply` while anything it could remove might contain messages or work that you need. Commit or save wanted work yourself.
    Keep the scratch and temporary folders separate, with neither inside the other. If they overlap, one check

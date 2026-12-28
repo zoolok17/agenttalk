@@ -88,7 +88,7 @@ it. Deliberate waits to take or release a store lock in that process stop at tha
 There is no queue, so with eight senders that never pause and very slow turns, a send can still give up.
 Wrapper operation sends and compaction batches can
 also fail when releasing their `state/operation-publication.lock` marker, which reset moved aside.
-Start an agent with `agenttalk wrap` to finish an interrupted reset. An older
+Starting an agent with `agenttalk wrap` goes on with an interrupted reset. An older
 reset writer that bypasses this barrier is outside the protection.
 
 The acquisition-site census covers `store`, `close`, `cli`, `assurance`,

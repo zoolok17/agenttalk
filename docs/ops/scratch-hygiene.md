@@ -225,9 +225,13 @@ Look first. This command removes nothing:
 agenttalk janitor                          # report only (default)
 ```
 
-The preview shows the 15 oldest candidates, or all of them if there are fewer. It also reports the ones
-it keeps beyond those 15. Kept items can fill all 15 places, so even the only item due for removal can be
-missing. If it says "and N more", some names are missing. It keeps a leftover working folder under `.worktrees/` that holds agenttalk data
+The preview names up to 15 candidates for removal,
+oldest first. "And N more marked for removal" means that
+`--apply` looks at those too, although their names are missing here. A later check can still keep any of them.
+The 15 places do not limit what is kept: the report says why it keeps a working folder, but a folder that
+holds several checkouts can appear as one line. Old items kept in the temporary folder have up to 15
+places of their own, and entries marked foreign are listed separately.
+It keeps a leftover working folder under `.worktrees/` that holds agenttalk data
 (`.agenttalk`) or a `.env` file. Other ignored files alone do not protect
 a folder that Git no longer lists. When looking for old tasks, it skips
 a folder directly under the shared scratch root if the folder itself is named `.git` or `.agenttalk` or
@@ -258,7 +262,7 @@ old files, folders and links matching built-in names such as `pytest-of-*` or
 `surefire*` appear as `KEPT`. The preview lists up to 15 removal candidates
 first, then up to 15 kept temporary items, oldest first in each group.
 It reports missing names separately as “N more marked for removal” and
-“N more kept in the temporary folder”. It still names every kept checkout.
+“N more kept in the temporary folder”. The limit does not hide why a working folder is kept.
 Kept temporary items do not count toward removals or prompt
 `agenttalk doctor` to suggest cleanup. Other cleanup rules still apply.
 
@@ -271,8 +275,9 @@ your settings could include this pair of entries.
 {"scratch": {"tmp_families": ["orchard-build-*"], "foreign": ["orchard-build-archive"]}}
 ```
 
-Your list replaces the built-in patterns. Exact names in `scratch.foreign` stay
-protected. A missing or empty list, a single string or a list with invalid
+Your list replaces the built-in patterns. The janitor protects entries that it finds in the
+temporary folder and whose exact name is in `scratch.foreign`. If it cannot list that folder,
+another check can still select them, as explained further below. A missing or empty list, a single string or a list with invalid
 entries leaves the built-in matches protected. Changing `scratch.tmp_keep_days`
 alone never permits removal. It sets the age threshold, one day by default.
 
@@ -293,7 +298,7 @@ ones it checked (a folder that held none is compared too, so a checkout register
 report keeps it). From then to the end of that folder's delete it holds the lock that every lane
 writer takes, and makes its last read of the records, with a claim on any lane that names a
 checkout only now. A lane command run during a large delete therefore waits for it (it gives up
-after 10 seconds). The preview lists every kept checkout, even past the 15 it lists by age. Each `REFUSED (kept)` line for a checkout in use ends with what to do next: leave it until what uses it has finished (or the record that names it is retired), then run the sweep again. The list of checkouts compared at the delete is read as bytes with NUL boundaries, so non-ASCII names are handled; a list that cannot be read reliably keeps the candidate as FAILED (not checked). When Git cannot list the registered checkouts at the delete, a candidate that is not a link is kept and reported as FAILED (a failed listing is never read as "none registered"). Such candidates are listed under their own heading, which says not to remove them by hand: a folder whose checkout status could not be established may hold a live checkout. When the report's own list could not be had, nothing is removed, links included (see below). Limits: a record is evidence that something may be using the checkout, not
+after 10 seconds). The 15 places do not limit these lines, but a folder that holds several checkouts can appear as one line. Each `REFUSED (kept)` line for a checkout in use ends with what to do next: leave it until what uses it has finished (or the record that names it is retired), then run the sweep again. The list of checkouts compared at the delete is read as bytes with NUL boundaries, so non-ASCII names are handled; a list that cannot be read reliably keeps the candidate as FAILED (not checked). When Git cannot list the registered checkouts at the delete, a candidate that is not a link is kept and reported as FAILED (a failed listing is never read as "none registered"). Such candidates are listed under their own heading, which says not to remove them by hand: a folder whose checkout status could not be established may hold a live checkout. When the report's own list could not be had, nothing is removed, links included (see below). Limits: a record is evidence that something may be using the checkout, not
 proof that a process is; a checkout registered in the instant after the last comparison is not
 seen; `janitor --release` takes its lock only when a lane named the checkout at the first look,
 so a lane record written after its last read is not seen there (follow-up); a checkout that Git does not list is not looked up; and a folder that
@@ -502,8 +507,10 @@ there and reports it as not checked.
 
 The janitor never touches the main checkout's `.agenttalk/` (the bus) or the
 target behind a symlink/junction candidate. The check of the temp root also
-keeps and reports a configured `"foreign"` entry (`scratch.foreign` in config);
-no other check removes that entry, what lies in it or a folder above it. Outside
+keeps and reports a configured `"foreign"` entry (`scratch.foreign` in config). Once it has found
+that entry, no other check removes it, what lies in it or a folder above it. If the temporary folder
+cannot be listed, another check can still select them. So keep the two folders separate, and solve a
+`FAILED to list` line before you use `--apply`. Outside
 `.worktrees/` (where no name pattern is required) and the scratch root (where old task folders can qualify without
 matching a name family), it never removes something that doesn't match an
 allow-listed name family.

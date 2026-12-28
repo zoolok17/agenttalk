@@ -365,7 +365,7 @@ def test_settled_question_clears_saved_outage_with_and_without_gate(tmp_path, ga
         serve(store, model, clock, "gate", polls=6)
         assert replies(store, question.id) == [ANSWER]
     else:
-        loop.run_loop(
+        loop.run_loop(  # no-gate: also check that settling a question clears the outage without a stored reply.
             store,
             SEAT,
             lambda record: True,

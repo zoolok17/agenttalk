@@ -61,8 +61,9 @@ item is explained in the step named after it.
 - Put a filled-in value between single quotes, as the examples do. In PowerShell, write each single quote inside it
   twice (`'C:\Users\O''Brien\team'`). In sh, write each one as `'\''` (`'/home/O'\''Brien/team'`): there a doubled
   quote is silently dropped. This spelling is only for a value between single quotes; between double quotes,
-  as in step 5c, write the apostrophe as it is. Never put a value between double quotes: there a `$(...)` in it
-  would run.
+  as in step 5c, write the apostrophe as it is, but in sh put a backslash before every `$`, backtick, double quote
+  and backslash in the value. Without it, the shell would run a `$(...)` in the value. Never change single quotes
+  to double quotes.
 - Wherever a person must act or decide, you will see **Tell your human:**. Say it in
   plain words, then wait for the answer.
 - **Ask before you install anything on the whole computer, spend money, or delete

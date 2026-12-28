@@ -153,9 +153,13 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
   Details: [new-user manual, trying commands](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md#trying-commands-without-touching-the-live-store).
 - **Finding and clearing leftovers.** The janitor lists stray temporary folders and old working folders. When you ask it to clean up, it removes only what its rules allow. A working folder that Git lists, and that it is about to remove, first gets its unfinished work saved as a commit on that folder's own branch. Other folders get no such commit, so read the preview first. It checks working folders Git still lists for use by an active lane, a launch or a running session and says why it keeps them. When Git cannot list the registered working folders, the report says "unknown" instead of zero, and `--apply` then removes nothing. When it cannot check whether a folder is in use, it keeps the folder, says "could not check" and ends with an error. It refuses to run when a Git setting points it at another repository, or when the team's folder sits inside another project's repository without one of its own.
   Start with: `agenttalk janitor`. This is the preview; it removes nothing.
-  The preview shows the 15 oldest candidates, or all of them if there are fewer. It also reports the ones
-  it keeps beyond those 15. Kept items can fill all 15 places, so even the only item due for removal can be
-  missing. If it says "and N more", some names are missing. It keeps a leftover working folder under `.worktrees/` that holds agenttalk data
+  The preview names up to 15 candidates for removal,
+  oldest first. "And N more marked for removal" means that
+  `--apply` looks at those too, although their names are missing here. A later check can still keep any of them.
+  The 15 places do not limit what is kept: the report says why it keeps a working folder, but a folder that
+  holds several checkouts can appear as one line. Old items kept in the temporary folder have up to 15
+  places of their own, and entries marked foreign are listed separately.
+  It keeps a leftover working folder under `.worktrees/` that holds agenttalk data
   (`.agenttalk`) or a `.env` file. Other ignored files alone do not protect
   a folder that Git no longer lists. When looking for old tasks, it skips
   a folder directly under the shared scratch root if the folder itself is named `.git` or `.agenttalk` or

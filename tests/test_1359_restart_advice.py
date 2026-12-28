@@ -11,6 +11,7 @@ from agenttalk import cli
 from agenttalk import supervisor as sup
 from agenttalk.store import Store
 from agenttalk.wrapper import loop
+from agenttalk.wrapper.obligations import DetectionCommitGate, PolicySnapshot
 
 NOTICES = ["parked", "launch"]
 COMMAND = "agenttalk request-restart --for {agent} --from {reader}"
@@ -244,6 +245,7 @@ def test_the_skip_command_of_a_parked_notice_lets_the_agent_take_the_next_messag
             assert cli.main(skip) == 0
 
     loop.run_loop(store, "beta", drive, sleep=while_parked, clock=lambda: 0.0, max_polls=6, wrapper_generation="one",
+                  commit_gate=DetectionCommitGate(store, "beta", PolicySnapshot.inactive(agent="beta"), fence="one"),
                   k_poison=0, k_escalate=2 if promoted else 0, on_escalate=lambda info: notify(info, disposed=False))
     [body] = printed
     assert ("agenttalk ack" in body) is not promoted, body
