@@ -642,6 +642,8 @@ agenttalk dashboard --enable-actions
 The dashboard is loopback-only. It is for the local operator, not a remote
 multi-user web app. Actions are disabled unless `--enable-actions` is passed.
 
+If a project cannot be read, the header says `Last known` and the data is what was saved. After more than a minute it says `Stale`, and the classic status warns too. Check the time before you act.
+
 The top bar always shows selected-project and path context. If CSS ellipsizes
 the path visually, its complete value remains available through the element
 text, title, and accessibility label. In a multi-root dashboard, a stable
@@ -1077,7 +1079,7 @@ agenttalk threads --for <agent> --all
 | Poison message blocks wrapped agent | Repeated deterministic failure | `dead-letter list`, `show`, `requeue`, `resolve`, or `purge --resolved` |
 | Invalid message files | Corrupt or forged files | `agenttalk prune --invalid --dry-run` lists them; repair or restore the file if possible. Otherwise follow the steps that `agenttalk doctor` shows, and set files aside only when they say so. If the project may have been moved or copied, stop and keep every message. If not, the lead runs `agenttalk barrier bump --from <lead>` first; if that fails, stop. If it worked, then `agenttalk prune --invalid` sets the damaged files aside. The damaged file may be a reset marker or a cancellation: a damaged reset marker set aside too early brings old work back, and the barrier keeps cancelled work from looking current again when checked with `--epoch --gates`. Re-ask only work that is still wanted, under the new barrier; never re-ask cancelled work. |
 | Store too large | Old closed history accumulated | `compact`; remember old closed checks can become unknown |
-| Need to clear active bus state | Fresh session needed | `reset`; know what survives before running it |
+| Need to clear active bus state | Fresh session needed | `reset`; if it stops, see [when reset stops](USER-MANUAL.md#when-reset-stops) |
 
 Dead-letter recovery:
 

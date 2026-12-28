@@ -36,6 +36,17 @@ these settings can be changed, and automatic compaction is off by default. The
 board reads compacted history and marks ambiguous tagged re-asks Unknown with their
 messages as evidence when its coverage is complete.
 
+A reset is different from compaction. From the first reset with this version,
+sends also check the messages that a reset moved aside:
+
+- A refusal that applied before still applies, even when `check` says unknown.
+  Use a fresh request id for work you want.
+- If one of those messages is missing or damaged, its request number is blocked.
+  Restore the file or use a fresh number.
+- If `.agenttalk/reset-index.json` is damaged, every send with a number and the
+  next reset are blocked. Restore the file. Moving it away loses the checks on
+  old numbers. Messages without a number still go out.
+
 All live tasks and review requests that share a request id must be copies of one
 dispatch. That means the same sender, the same kind (task or review request) and the
 same message metadata, such as the work tags, the epoch and the recorded model
@@ -61,6 +72,10 @@ and 128 MiB source bytes. At 60% it warns to schedule archive indexing. Overflow
 retains last-known placement with `capacity_exceeded`; it cannot certify a partial
 reduction. Coverage also reports scan times, valid-until, generation and discovery
 statistics. Freshness expires 15 seconds after scan start. (`/api/state` is different since #361: it serves older data with a `freshness` entry instead of an error.)
+
+A HOLD stays with the commit the reviewer named, or else the commit the request
+named. If neither named one, it shows under "no commit named" (`null`) and still
+blocks. Another reviewer's commit does not fill it in.
 
 Local checks use `wb.<item>.c<cycle>.<check>` with check keys matching
 `[a-z0-9-]{1,24}`, scope `<project-id>/<item>/c<cycle>`, and the exact full candidate

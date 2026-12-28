@@ -129,12 +129,27 @@ agenttalk --root D:\Projects\example sync --for claude
 ```
 
 `agenttalk init --force` overwrites project config, not messages, cursors, or
-heartbeats. Use `agenttalk reset` only when you intentionally want to clear
+heartbeats. If it cannot look at the settings file or folder, it stops and
+changes nothing, also with `--force`; check your rights to the path it names. Use `agenttalk reset` only when you intentionally want to clear
 active bus state.
 
 A reset takes more than the messages. The agents' saved notes for going on after a restart (`checkpoints/`), the list of lanes, unsent reply drafts and the report files under `state/` go too. A reset deletes none of it: it moves all of it to `archived/<session-id>/` and prints that folder's path. A plain reset leaves the exported transcripts (`sessions/`) where they are; `--archive` moves them there too. The old session needs disk space until a person removes that folder. An older message that names such a report file then points to a path that no longer exists; the file is under `archived/<session-id>/state/`. Something that changed after you confirmed the list, for example a reply draft written in the last moment, is kept as well, and the reset names it in one line with the place where it lies now. If a folder cannot be moved, the reset stops, says what was moved and what was not, and deletes nothing instead. If a reset stops half-way (a power cut, a closed window, or a file held open by another program), the next `agenttalk reset` says that a reset was interrupted and names the folders that lie aside; starting an agent finishes the stopped reset, and so does the next reset.
 
 Stop the agents first: while reset holds publication, a send waiting there fails after 10 seconds. A send may first wait for retirement for up to 60 seconds while other turns finish, or stop after two quiet 10-second waits; a send already holding a store lock keeps one wait. Backup snapshots (`agenttalk backup`) and reset share one lock, so the second of the two waits for the first. If it cannot get the lock within 10 seconds it fails; a reset that fails this way leaves the store unchanged. Retry after the other operation has finished.
+
+### When reset stops
+
+Stop the agents first. Reset stops with exit `2` and moves nothing when it finds
+open requests, unread messages, unsent drafts, saved conversations, active lanes
+or an earlier reset that was interrupted. It prints the list.
+
+1. Finish any lane delivery that is half done.
+2. Finish the open work. Or, only if you accept that it drops out of every
+   list, run the printed command with `--seen-list <mark>`.
+3. If the list changed in the meantime, reset stops again. Read it and confirm
+   the new one.
+
+Starting an agent finishes an interrupted reset without starting another one.
 
 ## 3. First two-agent workflow
 
@@ -306,6 +321,8 @@ work tags. Send such a task with a fresh request ID. When neither task has
 work tags, it reopens as before. The check reads only live messages;
 [the work board guide](https://github.com/zoolok17/agenttalk/blob/master/docs/WORK-BOARD-FEED.md)
 explains what compaction changes. These rules apply to old messages too.
+Sends also check what resets have moved aside since this version; the same
+guide says what that means.
 
 A second task or review request under a request ID that is still in use is also
 refused (exit `2`, nothing sent) when either message has work tags and the two are
@@ -438,6 +455,8 @@ agenttalk serve
 
 `dashboard` has no `--host` option. `serve` accepts only loopback hosts:
 `127.0.0.1`, `::1`, or `localhost`.
+
+If a project cannot be read, the header says `Last known` and the data is what was saved. After more than a minute it says `Stale`, and the classic status warns too. Check the time before you act.
 
 The top bar always shows selected-project and path context. If CSS ellipsizes
 the path visually, its complete value remains available through the element
@@ -1022,6 +1041,21 @@ Records that were damaged by hand need care:
   command refuses it. `lane status --json` shows `record_key` and
   `identity_problem`.
 
+Cleanup is done only when the folder is gone and Git no longer lists it:
+
+- Run `git worktree list` in the project folder. If the folder is gone but still
+  listed, check for other missing checkouts, then run `git worktree prune` and
+  deliver again.
+- Never get around a refusal by removing the folder with Git.
+- If the lane's folder is a link or a Windows junction, look where it points and
+  remove only the link.
+- A checkout with its own `.agenttalk` folder, an unusual `.git` entry or an
+  unsafe Windows link is kept until you have dealt with that.
+- On Windows, a folder that is partly online (for example in OneDrive) can stop
+  cleanup. Make it fully available on this computer and try again.
+- For a checkout that is already gone and will not be delivered, see
+  `lane abandon --acknowledge-missing-worktree`.
+
 Shared path approval:
 
 ```powershell
@@ -1437,6 +1471,21 @@ Common cases:
 - Wrapper crash. Check `supervise --report`, `supervise --plan`, wrapper
   health files, and the dead-letter sink. The wrapper owns the heartbeat for
   wrapped agents.
+- `doctor` reports a half-finished message file, or an ordered message that is
+  missing. The send may still be running, or it may never have finished. Look with
+  `agenttalk tail --from-start --timeout 1` before you send again.
+- `doctor` cannot read the messages folder. The other checks still run. Check
+  your access to the folder and run it again.
+- After repairing or setting aside damaged messages: if the repair alone was
+  enough, retry a blocked send. If the warning says your answer was sent, do not
+  send it again. After setting files aside, send only work you still want, under
+  new request ids.
+- A dashboard request is not handled: check access to the named file and whether
+  another program holds it. A finished request can stay in place even after a
+  copy was saved. A failed read is tried again on the next pass.
+- `doctor` names up to three waiting questions; `doctor --json` shows all. After
+  a message was set aside, look at it with `dead-letter show` before you decide
+  to requeue it.
 - Dashboard unavailable. Use `agenttalk dashboard --port 0` to avoid port
   conflicts. `dashboard` is loopback-only and has no `--host` flag.
 - Permissions or path issues. Use `agenttalk whoami --for <agent>`,

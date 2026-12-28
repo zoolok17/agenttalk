@@ -2081,7 +2081,9 @@ unfinished request or an agent that has never read anything, with how
 many messages each holds and what you can do, if anything. Two limits at the same
 message are marked, because their counts are the same messages. Only the first
 protected request gets a line. Each count stops before the next different limit or
-where the messages kept by age or count begin.
+where the messages kept by age or count begin. If two requests share a number,
+the message ID tells you which one is the older, withdrawn request; the newer one
+may still be open.
 
 **What happens if two machines' clocks disagree?**
 Message ids are timestamp-prefixed and delivery order is a lexical
@@ -2097,7 +2099,7 @@ automation to depend on):
 | --- | --- |
 | `0` | Success. For `wait`: a message was received. |
 | `1` | `wait` timeout — treat as "keep waiting," not an error. A few other commands also return `1` for a not-found/blocked case (e.g. `attention show` on an unknown item, `checkpoint show` with no checkpoint, `wrap` on a config-blocked launch) or an uncaught error — check the command's own output to tell those apart from a `wait` timeout. |
-| `2` | Usage error: bad/missing identity, unsafe name, corrupt config, missing `.agenttalk/`, a `serve`/`dashboard` bind failure, or `ack` with an empty or malformed id, an unknown id ahead of the read position, or `--id` and `--to-request` together (an unknown id at or behind the read position changes nothing and succeeds). |
+| `2` | Usage error: bad/missing identity, unsafe name, corrupt config, missing `.agenttalk/`, a `serve`/`dashboard` bind failure, or `ack` with an empty or malformed id, an unknown id ahead of the read position, or `--id` and `--to-request` together (an unknown id at or behind the read position changes nothing and succeeds); also `reset` stopping on open work (see [when reset stops](https://github.com/zoolok17/agenttalk/blob/master/docs/USER-MANUAL.md#when-reset-stops)). |
 | `3` | The request was superseded/rescinded (also `broadcast --resume` of a cancelled batch), a `check` is stopped by unreadable or malformed message history or an earlier epoch, or `close`/`gate`/`lane` check is `HOLD`. A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A non-barrier file rejected only for its team, signature or unknown kind does not stop `check` (#1156); run `agenttalk doctor`. An invalid barrier stops `check --epoch`. |
 | `4` | Unknown request id (`check`). |
 | `5` | Partial broadcast fan-out — see the delivered/missed manifest, or `--resume`. A rescind that lands during a fresh broadcast also stops it here; `--resume` then exits `3`. |

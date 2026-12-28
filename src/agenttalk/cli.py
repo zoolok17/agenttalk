@@ -20952,7 +20952,8 @@ def build_parser() -> argparse.ArgumentParser:
     pi.add_argument("--force", action="store_true",
                     help="Overwrite existing config.json (roster, session_id). "
                          "Does NOT clear messages/cursors/heartbeats — use "
-                         "`agenttalk reset` for a clean slate.")
+                         "`agenttalk reset` for a clean slate. Stops without changes if "
+                         "the file or its folder cannot be looked at.")
     pi.set_defaults(func=cmd_init)
 
     ps = sub.add_parser("status", help="Show roster, message count, per-agent cursor + unread.")
@@ -22866,8 +22867,9 @@ def build_parser() -> argparse.ArgumentParser:
     pwrap = sub.add_parser(
         "wrap",
         description=("Run an agent CLI under the progress-adapter wrapper. "
-                     "A plain wrap refuses to start if it cannot register draft overlap; check folder access or disk "
-                     "space and retry. Unverified drafts from overlapping looping turns go to the lead."),
+                     "A plain wrap refuses to start if it cannot register draft overlap under "
+                     ".agenttalk/state/draft-proofs/; check write access and free space there and retry. "
+                     "Unverified drafts from overlapping looping turns go to the lead."),
         help="Run an agent CLI under the progress-adapter wrapper: launch it in "
              "structured-stream mode, stamp heartbeat on real progress events "
              "(throttled), render readable output, and detect degraded output. "

@@ -146,6 +146,10 @@ skips opening a browser.
      task stays open.
   4. `agenttalk reply-refusal resolve --agent <seat> --id <id> --reason ...`
      (liaison or sole lead only) clears the warning.
+- **A notice says an answer is missing:** the request still looked open after a
+  second check five seconds later, or a check could not tell. Read your messages
+  and check the request before you ask again: a plain reply may already be there.
+  Hearing nothing proves nothing.
 - **A worker is mid-turn on something long** (a test bar, a CI poll, a
   multi-step build): `agenttalk status` shows a `progress="<text>" (<age>)`
   suffix on that worker's line while it is in a working health state — the

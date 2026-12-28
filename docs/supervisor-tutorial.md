@@ -409,6 +409,10 @@ agents launched with that environment act as themselves. Then set
 `"activity_hook": true` on a manual-listen agent's block to enable
 stuck-recovery.
 
+Check each result first. A settings file that cannot be read or is malformed ends
+the command with exit `1`. Repair the named file, or name another Claude file
+with `--settings-file`, and run it again.
+
 Use `--interactive-for <lead>` only for the human's current
 operator-facing Claude liaison window. It writes the three Claude hooks with
 an explicit fallback identity for a window that does not have
@@ -451,6 +455,12 @@ aren't running, relaunching (resuming each agent's session — see section
 1) agents whose heartbeat went stale past grace, killing only the scoped
 process tree it manages, and
 warning (never killing) for un-instrumented stale agents.
+
+A missing heartbeat counts as missed. A heartbeat file that cannot be read is
+usually not acted on until it keeps failing for the agent's time limit, unless
+the wrapper is confirmed dead. A good read, a new wrapper or a long pause between
+checks starts that wait again. The state `HEARTBEAT_UNREADABLE` shows about how
+long is left, and whether a restart request is waiting.
 
 Leave it running. It survives the agents crashing; the agents survive it
 restarting.
