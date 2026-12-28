@@ -1384,17 +1384,33 @@ def test_safe_candidate_export_rejects_windows_escape_forms(tmp_path: Path, memb
         dev_gate._safe_extract_zip(archive, tmp_path / "out")
 
 
-def test_each_gate_phase_leaves_only_its_distinct_committed_export(tmp_path):
+def test_each_gate_phase_leaves_only_its_distinct_committed_export(tmp_path, monkeypatch):
     repo = _gate_repo(tmp_path)
     binding = dev_gate.capture_candidate_binding(repo)
+    runner = Path("src/agenttalk/dev_gate.py")
+    selected = (repo / runner).read_text(encoding="utf-8")
+    (repo / runner).write_text("# newer runner\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "Change the runner after selecting the commit")
     (repo / "dev-gate.json").write_bytes(b"uncommitted")
+    destinations = []
+    export = dev_gate.export_candidate
+
+    def record_export(binding, destination):
+        destinations.append(destination)
+        export(binding, destination)
+
+    monkeypatch.setattr(dev_gate, "export_candidate", record_export)
     run = tmp_path / "run"
     run.mkdir()
-    roots = [
-        dev_gate._export_phase(binding, run, phase)
-        for phase in ("source", "package", "wheel", "static")
-    ]
+    roots = []
+    for phase in ("source", "package", "wheel", "static"):
+        root = dev_gate._export_phase(binding, run, phase)
+        roots.append(root)
+        assert (root / runner).read_text(encoding="utf-8") == selected
+        # A later phase must start clean even if this phase changed its copy.
+        (root / runner).write_text("# changed during the check\n", encoding="utf-8")
 
+    assert destinations == roots
     assert len(set(roots)) == 4
     assert set(run.iterdir()) == set(roots)
     for root in roots:

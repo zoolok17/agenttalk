@@ -378,16 +378,28 @@ def test_a_write_that_really_failed_leaves_nothing_marked_and_the_agent_running(
     assert not s.stand_down_honoured("beta", rel.id)
 
 
-def test_many_waiting_releases_are_all_remembered_not_only_the_latest_twenty(tmp_path) -> None:
+def test_many_waiting_releases_are_all_remembered_not_only_the_latest_twenty(tmp_path, monkeypatch) -> None:
+    from unittest.mock import Mock
+
     from _wrap_loop import run_wrapped_loop
 
     s, head = _seed_parked(tmp_path)
     releases = [_valid_release(s) for _ in range(25)]
 
     assert _polls(s) == 1  # The first run stands down without a turn.
+    run_loop = loop.run_loop
+
+    def check_polls(*args, **kwargs):
+        poll = Mock(wraps=kwargs["on_idle_poll"])
+        kwargs["on_idle_poll"] = poll
+        result = run_loop(*args, **kwargs)
+        assert poll.call_count == 5  # A clean exit after one retry would also return success.
+        return result
+
+    monkeypatch.setattr(loop, "run_loop", check_polls)
     for _ in range(3):
         drive = _Drive(_blocked)
-        assert run_wrapped_loop(s, "beta", drive) == 0
+        assert run_wrapped_loop(s, "beta", drive, max_polls=5) == 0
         assert drive.calls == [head.id]  # Each restart can try once. No old release stops it again.
     assert all(s.stand_down_honoured("beta", r.id) for r in releases)
     assert recv_api.next_record(s, "beta")["id"] == head.id
