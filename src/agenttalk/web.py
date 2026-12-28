@@ -139,7 +139,7 @@ from agenttalk import printed_commands as pc
 from agenttalk import signing as _signing
 from agenttalk import envelope_snapshot as _snapshots
 from agenttalk import threads as th
-from agenttalk.store import COMPOSING_INTENT_STALE_SECONDS, Message, Store
+from agenttalk.store import COMPOSING_INTENT_STALE_SECONDS, Message, Store, unread_counts
 from agenttalk.threads import Thread, derive_threads
 
 
@@ -1134,14 +1134,6 @@ def _epoch_from(msgs: list[Message]) -> str | None:
     return latest
 
 
-def _unread_count(msgs: list[Message], agent: str, cursor: str) -> int:
-    # Parity with messages_for(..., since_id=cursor): recipient filter +
-    # strictly-newer-than-cursor, over the same validated set.
-    since = cursor or ""
-    return sum(1 for m in msgs
-               if m.recipient == agent and (not since or m.id > since))
-
-
 def _epoch_status(opener_meta: dict, current: str | None) -> str:
     """The exact `check --epoch` three-state vocabulary (research D6).
 
@@ -1733,7 +1725,7 @@ def _agent_entries(store: Store, cfg: dict, msgs: list[Message],
             verdict_state=verdict.get("state") if isinstance(verdict, dict) else None)
         if park_view is not None:
             e["usage_limit_park"] = park_view
-        e["unread"] = _unread_count(msgs, a, store.cursor(a))
+        e.update(unread_counts(msgs, a, store.cursor(a)))
         e["sent"] = sent_counts.get(a, 0)
         e["received"] = recv_counts.get(a, 0)
         threads_map = store.read_composing_intent(a).get("threads", {})

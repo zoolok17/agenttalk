@@ -1102,13 +1102,12 @@ def _gather_status(store: Store) -> dict:
         # the ONE shared, already-validated `by_recipient` grouping instead
         # of a fresh per-agent disk re-scan (#184).
         agent_msgs = by_recipient.get(a, [])
-        unread = agent_msgs if not cursor else [m for m in agent_msgs if m.id > cursor]
         last_progress_note = _last_progress_note_for(by_sender.get(a, []), health)
         row = {
             "name": a,
             "role": roles.get(a),
             "cursor": cursor or None,
-            "unread": len(unread),
+            **store_mod.unread_counts(agent_msgs, a, cursor),
             "heartbeat": heartbeat_iso,
             "last_seen_seconds": (round(last_seen_s, 3)
                                   if last_seen_s is not None else None),
@@ -1354,8 +1353,8 @@ def _status_warnings(agents: list[dict], no_sign: frozenset[str] | set[str] = fr
     """
     warnings: list[str] = []
     for a in agents:
-        if a["unread"] > 0 and not a["cursor"]:
-            n = a["unread"]
+        n = a["unread_messages"]
+        if n > 0 and not a["cursor"]:
             if a["name"] in no_sign:
                 name = a["name"]
                 warnings.append(
@@ -2560,7 +2559,8 @@ def cmd_status(args: argparse.Namespace) -> int:
             seen += " " + convsize.format_size(a["conversation_size"])
         role = f" role={a['role']}" if a.get("role") else ""
         of = " [operator-facing]" if a.get("operator_facing") else ""
-        print(f"  {a['name']:<10}{role}{of} cursor={cursor:<32} unread={a['unread']:<3} {seen}")
+        print(f"  {a['name']:<10}{role}{of} cursor={cursor:<32} "
+              f"unread={a['unread_messages']} notices={a['unread_control']} {seen}")
     for w in payload.get("warnings", []):
         print(f"WARN:       {w}")
     return 0
@@ -14392,13 +14392,15 @@ def cmd_whoami(args: argparse.Namespace) -> int:
         others = [a for a in roster if a != self_name]
         peer = others[0] if len(others) == 1 else None
 
-    role = member_of = unread = owed = None
+    role = member_of = owed = None
+    cursor = store.cursor(self_name) if in_roster else ""
+    messages = store.valid_messages() if in_roster else None
+    counts = store_mod.unread_counts(messages, self_name, cursor)
     if in_roster:
         role = roles.get(self_name)
         member_of = [g for g, ms in groups.items() if self_name in ms]
-        unread = len(store.unread_for(self_name))
         rows = th.derive_threads(
-            store.valid_messages(), agent=self_name, cursor=store.cursor(self_name),
+            messages, agent=self_name, cursor=cursor,
             closed_rids=_closed_rids(store, self_name),
             retired=set(store.retired_agents()),
         )
@@ -14417,7 +14419,7 @@ def cmd_whoami(args: argparse.Namespace) -> int:
         payload = {
             "root": str(store.root), "self": self_name, "self_in_roster": in_roster,
             "peer": peer, "role": role, "groups": member_of or [],
-            "roster": roster, "unread": unread, "owed": owed,
+            "roster": roster, **counts, "owed": owed,
             "warnings": warnings,
         }
         # Strict additivity (NFR-001): liaison keys appear only when the
@@ -14434,7 +14436,8 @@ def cmd_whoami(args: argparse.Namespace) -> int:
         print(f"peer:   {peer}")
     if in_roster:
         print(f"role:   {role or '-'}   groups=[{', '.join(member_of) or '-'}]")
-        print(f"unread: {unread}   owed (you must act): {owed}")
+        print(f"unread: {counts['unread_messages']}   notices: {counts['unread_control']}   "
+              f"owed (you must act): {owed}")
     if liaison is not None:
         of = "yes" if (self_name and self_name == liaison) else "no"
         print(f"operator-facing: {of} (liaison: {liaison})")

@@ -1094,7 +1094,7 @@ def test_backcompat_json_shapes_without_new_features(tmp_path: Path, capsys) -> 
     shown_status = _json_of(["status", "--json", "--show-personal"], root, capsys)
     assert set(shown_status) == set(status) | {"root", "project_id"}
     for a in status["agents"]:
-        assert set(a) == {"name", "role", "cursor", "unread", "heartbeat",
+        assert set(a) == {"name", "role", "cursor", "unread", "unread_messages", "unread_control", "heartbeat",
                           "last_seen_seconds", "stale", "health", "waiting",
                           "waiting_stale"}  # operator_facing ABSENT
     from agenttalk import capacity
@@ -1112,7 +1112,7 @@ def test_backcompat_json_shapes_without_new_features(tmp_path: Path, capsys) -> 
     assert set(shown_alpha["capacity"]) == {"state", "observed_at", "reason", "account"}
     who = _json_of(["whoami", "--for", "alpha", "--json"], root, capsys)
     assert set(who) == {"root", "self", "self_in_roster", "peer", "role",
-                        "groups", "roster", "unread", "owed", "warnings"}
+                        "groups", "roster", "unread", "unread_messages", "unread_control", "owed", "warnings"}
     # liaison keys ABSENT (not null) when the feature is unused
 
 
