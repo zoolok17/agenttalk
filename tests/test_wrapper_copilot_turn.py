@@ -115,6 +115,7 @@ def test_without_a_job_the_program_is_stopped_at_once(turn, tmp_path):
     """The suite's own job layer refuses every job."""
     outcome, start = turn(f"import pathlib\ntime.sleep(3)\npathlib.Path({str(tmp_path / 'late')!r}).touch()\n")
     assert not outcome.ok and "job" in start.problem and not start.gone
+    assert "tried to end it" in start.problem and "may still run" in start.problem  # no more than what is known
     assert not (tmp_path / "late").exists()
 
 
@@ -147,6 +148,120 @@ def test_only_a_start_that_surely_did_not_run_counts_as_gone(tmp_path, monkeypat
     assert len(list((store.state_dir / "copilot-home" / "beta").glob("*"))) == (0 if gone else 1)
 
 
+@pytest.fixture
+def ended(tmp_path, monkeypatch):
+    """A start that made its settings folder and whose program surely never ran; finish() has not been called."""
+    def not_installed(*_args, **_kwargs):
+        raise FileNotFoundError
+
+    monkeypatch.setattr(git_job, "start_in_job", not_installed)
+    monkeypatch.setattr(copilot_turn.time, "sleep", lambda _seconds: None)
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    start = copilot_turn.CopilotStart(store, "beta")
+    with pytest.raises(FileNotFoundError):
+        start([sys.executable], "")
+    (home,) = (store.state_dir / "copilot-home" / "beta").glob("*")
+    return start, home
+
+
+def _foreign(folder):
+    folder.mkdir(parents=True)
+    (folder / "file").write_text("x")
+    return folder / "file"
+
+
+def test_a_link_in_place_of_the_parent_folder_does_not_lead_the_removal_elsewhere(ended, tmp_path, capsys):
+    start, home = ended
+    file = _foreign(tmp_path / "elsewhere" / home.name)
+    home.parent.rename(tmp_path / "moved")
+    if os.name == "nt":
+        import _winapi
+
+        _winapi.CreateJunction(str(tmp_path / "elsewhere"), str(home.parent))
+    else:
+        home.parent.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    assert start.finish() and file.exists() and (tmp_path / "moved" / home.name).exists()
+    assert str(home) in capsys.readouterr().err
+
+
+def test_a_folder_exchanged_between_two_tries_is_not_removed(ended, tmp_path, monkeypatch, capsys):
+    start, home = ended
+    remove, tries = shutil.rmtree, []
+
+    def busy_once(path, **options):
+        tries.append(path)
+        if len(tries) > 1:
+            return remove(path, **options)
+        home.rename(tmp_path / "moved")
+        _foreign(home)
+
+    monkeypatch.setattr(copilot_turn.shutil, "rmtree", busy_once)
+    assert start.finish() and tries == [home] and (home / "file").exists()
+    assert str(home) in capsys.readouterr().err
+
+
+def test_a_folder_that_cannot_be_read_is_not_removed(ended, monkeypatch, capsys):
+    start, home = ended
+
+    def unreadable(_path):
+        raise PermissionError
+
+    monkeypatch.setattr(copilot_turn.os, "lstat", unreadable)
+    monkeypatch.setattr(copilot_turn.shutil, "rmtree", lambda *_args, **_kwargs: pytest.fail("removed unseen"))
+    assert start.finish() and str(home) in capsys.readouterr().err
+
+
+def test_after_the_removal_a_start_owns_no_folder(ended, capsys):
+    start, home = ended
+    assert start.finish() and not home.exists()
+    file = _foreign(home)
+    assert start.finish() and file.exists() and capsys.readouterr().err == ""
+
+
+def test_a_start_is_refused_after_its_first_use_and_after_finish(ended, tmp_path):
+    start, home = ended
+    with pytest.raises(RuntimeError, match="one start only"):
+        start([sys.executable], "")
+    unused = copilot_turn.CopilotStart(Store(tmp_path), "beta")
+    unused.finish()
+    with pytest.raises(RuntimeError, match="one start only"):
+        unused([sys.executable], "")
+    assert list(home.parent.glob("*")) == [home]
+
+
+@_in_windows_job
+@pytest.mark.parametrize("refusals", [2, 1000], ids=["for-a-moment", "always"])
+def test_when_windows_refuses_the_stop_it_is_tried_again_and_then_the_program_is_ended(
+        turn, tmp_path, monkeypatch, capsys, refusals):  # fmt: skip
+    real, calls = git_job.GitJob.stop, []
+
+    def stop(job):
+        calls.append(job)
+        return len(calls) > refusals and real(job)
+
+    monkeypatch.setattr(git_job.GitJob, "stop", stop)
+    late = tmp_path / "late"
+    outcome, _ = turn(f"import pathlib\ntime.sleep(20)\npathlib.Path({str(late)!r}).touch()\n", max_seconds=4)
+    assert not outcome.ok and not late.exists()
+    assert ("may still run" in capsys.readouterr().err) == (refusals == 1000)
+
+
+def test_the_job_is_stopped_before_the_wait_for_the_timer_and_closed_after_it(tmp_path):
+    done = []
+
+    class Recorder:
+        ident = 1
+
+        def __getattr__(self, name):
+            return lambda *_args: done.append(name) or True
+
+    start = copilot_turn.CopilotStart(Store(tmp_path), "beta")
+    start._job = start._timer = Recorder()
+    start.finish()
+    assert done == ["cancel", "stop", "join", "count_after_stop", "close"]
+
+
 NO_LOGIN = "Error: No authentication information found."
 NO_CALL = {"type": "result", "exitCode": 1, "usage": {"premiumRequests": 0, "totalApiDurationMs": 0}}
 ONE_CALL = {"type": "result", "exitCode": 1, "usage": {"premiumRequests": 1, "totalApiDurationMs": 900}}
@@ -155,6 +270,8 @@ ONE_CALL = {"type": "result", "exitCode": 1, "usage": {"premiumRequests": 1, "to
 @_in_windows_job
 @pytest.mark.parametrize(("lines", "set_up"), [
     ((SAMPLES / "r2-login-none.jsonl").read_text(encoding="utf-8").splitlines(), True),
+    ([NO_LOGIN, json.dumps(NO_CALL), json.dumps(NO_CALL)], True),
+    ([NO_LOGIN, json.dumps(ONE_CALL), json.dumps(NO_CALL)], False),
     ([NO_LOGIN, json.dumps(ONE_CALL)], False),
     ([f"The file says: {NO_LOGIN}", json.dumps(NO_CALL)], False),
     ([json.dumps(NO_CALL)], False),
@@ -164,8 +281,8 @@ ONE_CALL = {"type": "result", "exitCode": 1, "usage": {"premiumRequests": 1, "to
     ([NO_LOGIN, json.dumps({"type": "result", "usage": NO_CALL["usage"]})], False),
     ([NO_LOGIN, json.dumps({**NO_CALL, "usage": {"premiumRequests": False, "totalApiDurationMs": 0}})], False),
     ([NO_LOGIN, json.dumps({**NO_CALL, "usage": {"premiumRequests": 0}})], False),
-], ids=["recorded", "after-a-model-call", "quoted", "no-text", "no-result", "true-code", "other-code", "no-code",
-        "false-counter", "missing-counter"])  # fmt: skip
+], ids=["recorded", "said-twice", "said-last-only", "after-a-model-call", "quoted", "no-text", "no-result",
+        "true-code", "other-code", "no-code", "false-counter", "missing-counter"])  # fmt: skip
 def test_only_the_exact_text_and_a_result_without_a_model_call_mean_no_login(turn, lines, set_up):
     """The recording comes from a start with an unknown host name (COPILOT_GH_HOST), not from an expired login."""
     outcome, start = turn(f"for line in {lines!r}:\n    print(line)\nsys.exit(1)\n")
@@ -176,6 +293,7 @@ def test_the_environment_keeps_the_login_and_drops_what_widens_the_rights():
     kept = {"PATH": "p", "GH_TOKEN": "t", "COPILOT_GITHUB_TOKEN": "t", "COPILOT_GH_HOST": "h", "COPILOT_MODEL": "m",
             "COPILOT_PROVIDER_BASE_URL": "u", "COPILOT_OFFLINE": "true"}  # fmt: skip
     dropped = ["COPILOT_ALLOW_ALL", "Copilot_Allow_All", "COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "COPILOT_SOME_NEW_NAME",
+               "COPILOT_PROVIDER_API_KEY_COMMAND", "COPILOT_PROVIDER_NEW_NAME", "COPILOT_PROVIDERS_CONFIG",
                "GITHUB_COPILOT_PROMPT_MODE_REPO_HOOKS", "GITHUB_COPILOT_PROMPT_MODE_WORKSPACE_MCP"]  # fmt: skip
     env = copilot_turn.child_env({**kept, **dict.fromkeys(dropped, "true"), "COPILOT_HOME": "own"}, Path("new"))
     assert env == {**kept, "COPILOT_HOME": "new"}
@@ -188,14 +306,29 @@ def test_an_environment_that_approves_every_tool_is_refused(value):
     assert copilot_turn.refused_environment({}) == ""
 
 
+@pytest.mark.parametrize("name", ["COPILOT_PROVIDER_API_KEY_COMMAND", "Copilot_Provider_Api_Key_Command"])
+def test_a_command_that_fetches_the_key_is_refused_and_the_way_out_is_named(name):
+    problem = copilot_turn.refused_environment({name: "print-key"})
+    assert "COPILOT_PROVIDER_API_KEY_COMMAND" in problem and "set COPILOT_PROVIDER_API_KEY to" in problem
+    assert "print-key" not in problem
+    assert "COPILOT_ALLOW_ALL" in copilot_turn.refused_environment({"Copilot_Allow_All": "true"})
+    assert copilot_turn.refused_environment({"COPILOT_PROVIDER_API_KEY": "k"}) == ""
+
+
+@pytest.mark.parametrize("path", ["m1.md", "drafts/m1.md", *(["C:m1.md", "/m1.md"] if os.name == "nt" else [])])
+def test_a_draft_path_that_is_not_complete_is_refused(path):
+    assert "not a full path" in copilot_turn.refused_draft(Path(path))
+
+
 def test_the_one_file_copilot_may_write_is_named_exactly():
-    draft = Path("C:/it's a, [b] folder/m1.md")
+    root = "C:/" if os.name == "nt" else "/"
+    draft = Path(f"{root}it's a, [b] folder/m1.md")
     assert copilot_turn.refused_draft(draft) == ""
     args = copilot_turn.launch_args(draft, "an-id")
-    assert [a for a in args if a.startswith("--allow")] == ["--allow-tool=write(C:/it's a, [[]b] folder/m1.md)"]
+    assert [a for a in args if a.startswith("--allow")] == [f"--allow-tool=write({root}it's a, [[]b] folder/m1.md)"]
     assert "--available-tools=view,grep,glob,create,edit,apply_patch" in args
     for char in "()":
-        assert repr(char) in copilot_turn.refused_draft(Path(f"C:/a{char}b/m1.md"))
+        assert repr(char) in copilot_turn.refused_draft(Path(f"{root}a{char}b/m1.md"))
 
 
 def test_the_recorded_warning_about_an_untrusted_folder_is_no_part_of_the_answer():

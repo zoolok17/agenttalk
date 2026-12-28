@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import shutil
 import sys
 import threading
@@ -33,8 +34,12 @@ _KEPT = frozenset({
     # These only limit Copilot, so dropping them would widen the start.
     "COPILOT_OFFLINE", "COPILOT_AUTO_UPDATE", "COPILOT_ALLOW_PROCESS_SPAWN", "COPILOT_TELEMETRY_DISABLED",
     "COPILOT_CLI_POLICY_HELPER_FAILURE_MODE",
+    # The user's own model provider: every name in `copilot help environment` except _KEY_COMMAND.
+    *("COPILOT_PROVIDER_" + name for name in (
+        "BASE_URL", "TYPE", "API_KEY", "BEARER_TOKEN", "WIRE_API", "TRANSPORT", "AZURE_API_VERSION", "MODEL_ID",
+        "WIRE_MODEL", "MAX_PROMPT_TOKENS", "MAX_OUTPUT_TOKENS", "VISION", "HEADERS")),
 })  # fmt: skip
-_KEPT_GROUP = "COPILOT_PROVIDER_"  # the user's own model provider
+_KEY_COMMAND = "COPILOT_PROVIDER_API_KEY_COMMAND"  # Copilot runs it in a shell before each request
 
 _NO_LOGIN = "Error: No authentication information found."
 NO_LOGIN_HELP = ("GitHub Copilot CLI found no login: run `copilot login` in a terminal, or set COPILOT_GITHUB_TOKEN if "
@@ -43,6 +48,10 @@ NO_LOGIN_HELP = ("GitHub Copilot CLI found no login: run `copilot login` in a te
 
 def refused_environment(env: Mapping[str, str]) -> str:
     """Why this environment must not start Copilot, or ""."""
+    env = {name.upper(): value for name, value in env.items()}
+    if env.get(_KEY_COMMAND):
+        return (f"{_KEY_COMMAND} is set, which runs a shell command for each request: remove it and set "
+                "COPILOT_PROVIDER_API_KEY to the key itself, then start again")  # fmt: skip
     if env.get("COPILOT_ALLOW_ALL", "").strip().lower() in ("true", "1", "yes", "on", "y"):
         return "COPILOT_ALLOW_ALL is set, which approves every tool: remove it from the environment, then start again"
     return ""
@@ -50,13 +59,14 @@ def refused_environment(env: Mapping[str, str]) -> str:
 
 def child_env(env: Mapping[str, str], home: Path) -> dict[str, str]:
     kept = {name: value for name, value in env.items()
-            if not name.upper().startswith(_GROUPS) or name.upper() in _KEPT
-            or name.upper().startswith(_KEPT_GROUP)}  # fmt: skip
+            if not name.upper().startswith(_GROUPS) or name.upper() in _KEPT}  # fmt: skip
     return {**kept, "COPILOT_HOME": str(home)}
 
 
 def refused_draft(draft: Path) -> str:
     """Why Copilot's write rule cannot name this file, or ""."""
+    if not draft.is_absolute():
+        return f"the path {draft} is not a full path, and Copilot could then write every file of that name"
     bad = next((char for char in str(draft) if char in "()"), None)
     if bad is None:
         return ""
@@ -80,14 +90,19 @@ class CopilotStart:
         self._timer = threading.Timer(max_seconds, self._stop)
         self._timer.daemon = True
         self._job: git_job.GitJob | None = None
-        self._made_home = self._login_error = self._no_model_call = False
+        self._made: os.stat_result | None = None  # which folder this start made and has not removed yet
+        self._used = self._login_error = False
+        self._no_model_call: list[bool] = []  # one for each result line
         self.problem = ""  # a set-up problem: the turn did not take place, and the user has to do something
         self.gone = True  # nothing of this start is alive any more; False also when that is not known
 
     def __call__(self, argv: list[str], stdin_text: str | None) -> run._ProcStream:
+        if self._used:
+            raise RuntimeError("a CopilotStart is for one start only")
+        self._used = True
         try:
             self._home.mkdir(parents=True)
-            self._made_home = True
+            self._made = os.lstat(self._home)
         except OSError as exc:
             self.problem = f"could not make a settings folder for Copilot: {exc}"
             raise
@@ -97,46 +112,63 @@ class CopilotStart:
     def finish(self) -> bool:
         """End what is left of the start and remove its settings folder. False: something may still be running, so
         there must be no new try, and the folder stays."""
+        self._used = True
         self._timer.cancel()
+        self._stop()  # first, so that an interruption of the wait below leaves nothing running
         if self._timer.ident is not None:
             self._timer.join()  # it must not use the job once that is closed
         if self._job is not None:
-            self._job.stop()
             self.gone = self._job.count_after_stop(git_job.Deadline()) == 0  # None: could not be counted
             self._job.close()
             self._job = None
-        if self._login_error and self._no_model_call:
+        if self._login_error and self._no_model_call and all(self._no_model_call):
             self.problem = NO_LOGIN_HELP
-        if self.gone and self._made_home:
-            for _ in range(20):  # Windows may count a program as ended a moment before it lets go of its files
-                shutil.rmtree(self._home, ignore_errors=True)
-                if not self._home.exists():
-                    break
-                time.sleep(0.1)
-            else:
-                print(f"agenttalk wrap: could not remove Copilot's settings folder {self._home}", file=sys.stderr)
+        if self.gone and self._made:
+            self._remove_home()
         return self.gone
 
+    def _remove_home(self) -> None:
+        for _ in range(20):  # Windows may count a program as ended a moment before it lets go of its files
+            try:
+                if not os.path.samestat(os.lstat(self._home), self._made):
+                    break
+                shutil.rmtree(self._home, ignore_errors=True)
+                os.lstat(self._home)
+            except FileNotFoundError:
+                self._made = None
+                return
+            except OSError:  # it cannot be read just now, so it is not touched either
+                pass
+            time.sleep(0.1)
+        print(f"agenttalk wrap: folder stays, not removable or not this start's own: {self._home}", file=sys.stderr)
+
     def _stop(self) -> None:
-        if self._job is not None:
-            self._job.stop()
+        for _ in range(5):
+            if self._job is None or self._job.stop():
+                return
+            time.sleep(0.2)
+        with contextlib.suppress(Exception):
+            self._proc.kill()
+        print("agenttalk wrap: Windows refused to stop GitHub Copilot CLI with all it started; agenttalk tried to end "
+              "the program itself, and something it started may still run", file=sys.stderr)  # fmt: skip
 
     def _popen(self, argv: list[str], **kwargs):
         self.gone = False  # before the call: an interruption in it may leave a running program and no job here
         try:
-            proc, self._job = git_job.start_in_job(argv, **kwargs)
+            self._proc, self._job = git_job.start_in_job(argv, **kwargs)
         except OSError as exc:  # start_in_job promises that the program never ran, unless it was interrupted
             self.gone = not isinstance(exc, InterruptedError)
             self.problem = f"could not start GitHub Copilot CLI: {exc}"
             raise
         if self._job is None:  # it runs, but what it starts could not be ended
             with contextlib.suppress(Exception):
-                proc.kill()
-                proc.communicate(timeout=5)
-            self.problem = "Windows refused the job that GitHub Copilot CLI has to run in, so it was stopped"
+                self._proc.kill()
+                self._proc.communicate(timeout=5)
+            self.problem = ("Windows refused the job that GitHub Copilot CLI has to run in; agenttalk tried to end it, "
+                            "and something it started may still run")  # fmt: skip
             raise OSError(self.problem)
         self._timer.start()
-        return proc
+        return self._proc
 
     def _note(self, line: str) -> None:
         if line.strip() == _NO_LOGIN:
@@ -147,7 +179,7 @@ class CopilotStart:
                 if isinstance(event, dict) and event.get("type") == "result":
                     usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
                     numbers = [event.get("exitCode"), usage.get("premiumRequests"), usage.get("totalApiDurationMs")]
-                    self._no_model_call = numbers == [1, 0, 0] and not any(isinstance(n, bool) for n in numbers)
+                    self._no_model_call.append(numbers == [1, 0, 0] and not any(isinstance(n, bool) for n in numbers))
 
 
 class _CopilotStream(run._ProcStream):
