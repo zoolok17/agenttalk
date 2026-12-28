@@ -475,6 +475,7 @@ def test_doctor_under_a_fence_says_unknown_when_the_fence_refuses_a_registered_c
     assert str(outside) not in check.details, check.details
     assert check.data["outside_worktrees"] is None
     assert "safe.directory" not in check.fix, check.fix
+    assert "run doctor in an environment without a store fence" in check.fix, check.fix  # the way out is named
     assert list(outside.iterdir()) == []
     record = []  # which way doctor's own scratch check went, shown only when the check is missing (macOS CI)
 
