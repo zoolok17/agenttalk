@@ -7,15 +7,15 @@ from story_common import AGENTS, ANSWER, BACK, KINDS, LEAD, Team
 from agenttalk.store import Store
 
 # Where the record departs from "an opener is owed by the one it was sent to until it is answered". #1165: a question
-# sent back hands the turn to the asker until the asker replies, and so does a review asking for more. A cancelled
-# request is nobody's work, though its messages stay unread. An unread reply is reported before whose turn it is. After
-# a question was sent back the canceller gets its own copy. #1215: the work of everybody who has left is counted in one
-# line. #287: who waits for a person who has left keeps waiting, and cannot cancel.
+# sent back hands the turn to the asker until the asker replies, as does a review asking for more. A cancelled request
+# is nobody's work, though its messages stay unread. An unread reply is reported first. After a question sent back, the
+# canceller gets its own copy. #1215: work of all who left is one line. #287: who waits for one who left cannot cancel.
 
 
 class Reset(Team):
     steps = (6, 16)
-    kinds = 33
+    kinds = 35  # 33 steps and the two ways a story ends
+    always = {814: ("end", "nothing open")}  # the other 400 stories all end with open work
 
     def __init__(self, root: Path):
         super().__init__(root)
@@ -150,7 +150,7 @@ class Reset(Team):
         messages = (self.root / ".agenttalk" / "messages").glob("*.json")
         return Store(self.root).load_config()["session_id"], {p.name: p.read_bytes() for p in messages}
 
-    def finish(self) -> None:
+    def finish(self) -> tuple:
         want, before = self.expected(), self.kept()
         rc, _, warned = self.run("reset", ok=())
         after = self.kept()
@@ -161,7 +161,6 @@ class Reset(Team):
         if not want and (after[0] == before[0] or after[1]):
             self.wrong.append("reset with nothing open did not start a fresh session")
         got = {line[4:] for line in warned.splitlines() if line.startswith("  - ")}
-        for line in want - got:
-            self.wrong.append("not warned about: " + re.sub(r"\d+", "N", line))
-        for line in got - want:
-            self.wrong.append("warned about, not in the record: " + re.sub(r"\d+", "N", line))
+        for words, lines in (("not warned about: ", want - got), ("warned about, not in the record: ", got - want)):
+            self.wrong += [words + re.sub(r"\d+", "N", line) for line in lines]
+        return (("end", "open work" if want else "nothing open"),)

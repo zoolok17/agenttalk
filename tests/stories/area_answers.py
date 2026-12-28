@@ -12,14 +12,13 @@ from story_common import AGENTS, ANSWER, BACK, KINDS, LEAD, Team, interrupted  #
 from _wrap_loop import run_wrapped_loop
 from agenttalk.store import Store
 
-# Behaviour the record follows on purpose (the issue, where there is one). #1310: a withdrawn question gets no turn.
-# #252: a withdrawn task, review or proposal not yet read still gets one. #1165: a question sent back to a group does
-# not move the turn, and is handed out again. #1019: a turn that leaves its request unanswered tells the asker in a
-# note; a replaced task gets none. #287: who left cannot answer or be answered; who sent a request back and left still
-# leaves the asker told to answer; a group cancel stops at the first who left. #1386: no note and no turn back for a
-# request sent again after an answer; one sent twice before an answer is handed out twice. No issue: after a question
-# sent back the canceller gets a copy too; a review sent back unread is still handed out; a second replacement of a
-# task, and a second work order under one number, are refused.
+# Behaviour the record follows on purpose (with the issue). #1310: a withdrawn question gets no turn. #252: a withdrawn
+# task, review or proposal not yet read still gets one. #1165: a question sent back to a group keeps the turn, and is
+# handed out again. #1019: a turn that leaves its request unanswered tells the asker in a note; a replaced task gets
+# none. #287: who left cannot answer or be answered; who sent a request back and left still leaves the asker told to
+# answer; a group cancel stops at the first who left. #1386: no note or turn back for a request sent again after an
+# answer; one sent twice before it is handed out twice. No issue: after a question sent back the canceller gets a copy
+# too; a review sent back unread is still handed out; a second replacement, or work order under one number, is refused.
 
 WITHDRAWN, AMBIGUOUS = "was rescinded by", "would have ambiguous work openers"  # why a command is refused
 RETIRED, NOT_MEMBER = "is retired (a tombstone)", "is not in the project roster"

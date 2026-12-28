@@ -5,7 +5,7 @@ import os
 import signal
 
 import pytest
-from story_common import build_parser, main, play, story
+from story_common import Team, build_parser, main, play, story
 from area_answers import Answers, Skipped
 from area_reset import Reset
 
@@ -39,7 +39,6 @@ def test_fixed_stories_match_their_record(tmp_path, name):
 def test_a_planted_fault_is_seen(tmp_path, monkeypatch, capsys, name):
     attribute, fault, noticed = PLANTED[name]
     monkeypatch.setattr(threads, attribute, fault)
-
     assert play(AREAS[name], 1, 4, tmp_path) == 1
 
     assert noticed in capsys.readouterr().out
@@ -47,8 +46,14 @@ def test_a_planted_fault_is_seen(tmp_path, monkeypatch, capsys, name):
 
 def test_a_step_never_taken_is_reported(tmp_path, capsys):
     assert play(Reset, 1, 1, tmp_path) == 3
-
     assert "never taken: " in capsys.readouterr().out
+
+
+def test_a_story_that_no_longer_reaches_its_step_is_reported(tmp_path, capsys):
+    one = type("One", (Team,), {"always": {1: ("gone",)}, "moves": lambda team: [(("wait",), "wait")],
+                                "wait": lambda team: None})  # every step offered is taken, the named one never
+    assert play(one, 1, 1, tmp_path) == 3
+    assert "story 1 no longer reaches: gone" in capsys.readouterr().out
 
 
 def test_ctrl_c_inside_a_command_ends_the_run(monkeypatch, capsys):

@@ -1,11 +1,8 @@
 """The part both story tests share: commands, the choice of steps, what was tried, and the report.
 
-A story is a random series of team actions, the same every time for the same number. An area keeps its own
-record of what the story did and compares it with what agenttalk says. The record is never built from what
-agenttalk says.
-
-A step has a key: what is done, to which kind of request, in which state that matters. A key offered rarely in
-a story is chosen more eagerly, so that a rare step is not crowded out by the common ones.
+A story is a random series of team actions, the same every time for the same number. An area's own record of what it
+did, never built from what agenttalk says, is compared with agenttalk. A step has a key: what is done, to which kind of
+request, in which state that matters. A key offered rarely in a story is chosen more eagerly.
 """
 
 import collections
@@ -82,12 +79,11 @@ class Team:
     def after(self, args: tuple, new: set) -> None:
         """Compare after one step (``new``: request numbers the step added)."""
 
-    def finish(self) -> None:
-        """Compare at the end of the story."""
+    def finish(self) -> tuple:  # compare at the end of the story; the kinds of ending it reached
+        return ()
 
 
-def story(area: type, seed: int, work: Path, offered: collections.Counter, taken: collections.Counter):
-    """Play story ``seed`` up to its first difference. Returns ``(steps, differences)``."""
+def story(area: type, seed: int, work: Path, offered: collections.Counter, taken: collections.Counter):  # one story
     rng = random.Random(seed)  # noqa: S311 - the same story every time
     root = work / f"story-{seed}"
     shutil.rmtree(root, ignore_errors=True)
@@ -112,7 +108,8 @@ def story(area: type, seed: int, work: Path, offered: collections.Counter, taken
             if team.wrong or key[0] == "out":  # after such a step the record says nothing more
                 break
         else:
-            team.finish()
+            offered.update(ends := team.finish())
+            taken.update(ends)
     except RuntimeError as exc:
         if team is None:
             raise
@@ -122,8 +119,7 @@ def story(area: type, seed: int, work: Path, offered: collections.Counter, taken
     return team.log, wrong
 
 
-def plain(steps: list[str]) -> str:
-    """Group numbers are random; show them as they appear."""
+def plain(steps: list[str]) -> str:  # group numbers are random; show them as they appear
     text = "; ".join(steps)
     for i, bid in enumerate(dict.fromkeys(re.findall(r"b-[0-9a-f]{12}", text)), 1):
         text = text.replace(bid, f"g{i}")
@@ -131,7 +127,7 @@ def plain(steps: list[str]) -> str:
 
 
 def play(area: type, first: int, last: int, work: Path) -> int:
-    """Play the stories and print the report. Exit code: 1 a difference, 3 a step never tried, 0 neither."""
+    """Play the stories and print the report. Exit code: 1 a difference, 3 a step or ending not reached, 0 neither."""
     offered, taken = collections.Counter(), collections.Counter()
     started, failed, shapes, seen = time.monotonic(), [], {}, hashlib.sha256()
     extra, lost = [seed for seed in area.always if not first <= seed <= last], []
@@ -164,7 +160,7 @@ def play(area: type, first: int, last: int, work: Path) -> int:
     print(f"stories {', '.join([f'{first}-{last}', *map(str, extra)])}: {len(failed)} differ {failed[:30]}")
     print(f"fingerprint of every story and difference: {seen.hexdigest()}")
     print(f"seconds: {time.monotonic() - started:.1f}")
-    return 1 if failed else 3 if never or gone else 0
+    return 1 if failed else 3 if never or gone or lost else 0
 
 
 def main(areas: dict[str, type], argv: list[str] | None = None) -> int:
