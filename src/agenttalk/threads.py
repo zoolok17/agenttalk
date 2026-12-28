@@ -99,10 +99,10 @@ def _classify_event(opener_kind: str, m: Message, requester: str, responder: str
             if meta.get("status") in TERMINAL_RESPONSE_STATUSES["review-result"]:
                 return ("terminal", None)    # approved / rejected
             return None
-        # The requester answering a needs-info: a plain message/note from
+        # The requester answering a needs-info: a plain message/note, or the request sent again (#1386), from
         # requester -> responder, but ONLY while the ball is on the requester.
         if (
-            m.kind in ("message", "note")
+            m.kind in ("message", "note", "review-request")
             and m.sender == requester and m.recipient == responder
             and ball == requester
         ):
