@@ -11,5 +11,4 @@
   send the same task again with `--force`. If you start the agent by hand, check there with `agenttalk --version` that
   it shows the named version or a later one, then send the same task again with `--force`; it waits until the agent
   reads it. The check itself stays, because a sign of life does not say which agenttalk version an agent runs. Exit
-  codes and stored messages do not change. `agenttalk broadcast --kind task` is not changed and still names only
-  `--force`.
+  codes and stored messages do not change.

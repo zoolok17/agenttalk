@@ -12171,6 +12171,22 @@ def _never_started(store: Store, agent: str) -> bool:
     return store.read_heartbeat(agent) is None and not store.health_path(agent).exists()
 
 
+def _task_two_ways(floor: str) -> str:
+    """The two ways on for an agent without a health record, each with its check (#1245, #508)."""
+    return (
+        "  - if agenttalk runs this agent for you (agenttalk wrap): if its wrapper is not running, start it; "
+        "then check with "
+        f"`agenttalk status --json` that its health shows agenttalk_version {floor} or later, and send "
+        "the same task again. An older version: upgrade agenttalk there and restart the agent. Do not use "
+        "--force for it. No health record: restart the agent, so that its wrapper writes a fresh one, and "
+        "check again; still none (the wrapper does not say why): check with `agenttalk --version`, where "
+        f"the wrapper runs, that it shows {floor} or later, then send the same task again with --force;\n"
+        "  - if you start this agent by hand: check there with `agenttalk --version` that "
+        f"it shows {floor} or later, then send the same task again with --force "
+        "(it waits until the agent reads it).\n"
+    )
+
+
 def cmd_task(args: argparse.Namespace) -> int:
     """Send a `task`: a lead work order the recipient must execute (or
     explicitly decline) under standing guardrails — the ONE kind whose body
@@ -12254,23 +12270,15 @@ def cmd_task(args: argparse.Namespace) -> int:
         # #508 item 3: a seat with no heartbeat and no health record has never
         # started, so its build is not known to be old.
         floor = ".".join(str(part) for part in store_mod.KIND_SUPPORT_FLOOR["task"])
-        not_started = _never_started(store, recipient)
+        not_started = str(problem).startswith("has not started")    # one look: the words cannot disagree
         if not getattr(args, "force", False):
-            if not_started:
-                # #1245: name both ways in full, each with what to check before the same task is sent again.
+            if not_started or problem == "no health record":
+                # #1245, #508: name both ways in full, each with what to check before the same task is sent again.
+                seen = ("has not started yet (no heartbeat and no health record)" if not_started
+                        else "has a heartbeat but no health record")
                 sys.stderr.write(
-                    f"agenttalk task: refusing — {recipient} has not started yet "
-                    "(no heartbeat and no health record), so it is not known whether it runs "
-                    f"agenttalk {floor} or later, which a task needs. Two ways on:\n"
-                    "  - if agenttalk runs this agent for you (agenttalk wrap): start it, then check with "
-                    f"`agenttalk status --json` that its health shows agenttalk_version {floor} or later, and send "
-                    "the same task again. An older version: upgrade agenttalk there and restart the agent. Do not use "
-                    "--force for it. No health record: restart the agent, so that its wrapper writes a fresh one, and "
-                    "check again; still none (the wrapper does not say why): check with `agenttalk --version`, where "
-                    f"the wrapper runs, that it shows {floor} or later, then send the same task again with --force;\n"
-                    "  - if you start this agent by hand: check there with `agenttalk --version` that "
-                    f"it shows {floor} or later, then send the same task again with --force "
-                    "(it waits until the agent reads it).\n")
+                    f"agenttalk task: refusing — {recipient} {seen}, so it is not known whether it runs "
+                    f"agenttalk {floor} or later, which a task needs. Two ways on:\n{_task_two_ways(floor)}")
                 return 2
             if problem:
                 sys.stderr.write(
@@ -12375,15 +12383,25 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         behind = _recipients_behind_kind(store, audience, kind=kind,
                                          exclude=sender)
         names = ", ".join(f"{n} ({problem or v})" for n, v, problem in behind)
+        again = "" if not resume else (    # the original broadcast would send a second copy to those who have one
+            "\nThis is a resume: wherever it says to send again, run "
+            f"`{pc.cmd('agenttalk broadcast --from {n} --resume {r}', n=sender, r=resume)}` (with --force where "
+            "it says so), not the original broadcast, which would give others a second copy.")
         if any(problem for _, _, problem in behind):
             notice = f"It is not known whether every recipient can read a task: {names}"
             if not args.force:
-                raise ValueError(f"{notice}; use --force to send without that check")
+                floor = ".".join(map(str, store_mod.KIND_SUPPORT_FLOOR["task"]))
+                if any("no health record" in (problem or "") for _, _, problem in behind):
+                    raise ValueError(f"{notice}. --force sends to every recipient, unchecked: use it once, only after "
+                                     f"every agent named here is known to run {floor} or later (upgrade an older one "
+                                     f"first). For each agent without a health record, two ways on:\n"
+                                     f"{_task_two_ways(floor).rstrip()}{again}")
+                raise ValueError(f"{notice}; use --force to send without that check{again}")
             return f"agenttalk broadcast: --force; {notice}\n"
         if behind and not args.force:
             raise ValueError(
                 "task recipients need an upgrade (agenttalk build predates "
-                f"task-kind support): {names}; use --force to override")
+                f"task-kind support): {names}; use --force to override{again}")
         if behind:
             return f"agenttalk broadcast: --force; task kind unsupported by {names}\n"
         return None
