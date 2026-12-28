@@ -5166,8 +5166,7 @@ class Store:
                         if odd.exists():
                             logger.warning(
                                 "Odd ID in %s; only if you are sure it is not a real message, move it to a "
-                                "backup outside the messages folder; if unsure, ask the sender whether the "
-                                "request was cancelled.", odd,
+                                "backup outside the messages folder; if unsure, ask the sender about the message.", odd,
                             )
                     else:
                         usable_ids.append(ident)

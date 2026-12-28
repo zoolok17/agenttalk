@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -69,7 +70,9 @@ def test_receipt_and_recovery(team, tmp_path, sink, mode, initial, capsys):
     receipt = result.stderr.decode("utf-8").strip().splitlines()
     assert len(receipt) == 1
     assert "marked read 3" in receipt[0] and expected[0].id in receipt[0] and expected[-1].id in receipt[0]
-    command = f"agenttalk recv --for beta --since {before} --include-control"
+    # #1238: the command names the project this read was given with --root.
+    root = shlex.quote(str(team.root.resolve()))
+    command = f"agenttalk --root {root} recv --for beta --since {before} --include-control"
     assert command in receipt[0]
     assert (
         cli.main(["--root", str(team.root), "recv", "--for", "beta", "--since", before, "--include-control", "--json"])

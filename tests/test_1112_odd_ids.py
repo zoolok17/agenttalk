@@ -53,19 +53,23 @@ def test_odd_id_does_not_block_concurrent_senders_or_reader(tmp_path, monkeypatc
     assert {m.body for m in messages} == {f"{n}-{i}" for n in range(3) for i in range(4)}
 
 
-def test_odd_warning_identifies_real_file_and_sends_after_moving_it(tmp_path, monkeypatch, caplog, capsys):
+@pytest.mark.parametrize("odd_kind", ["message", "question"], ids=["ordinary", "request"])
+def test_odd_warning_identifies_real_file_and_sends_after_moving_it(tmp_path, monkeypatch, caplog, capsys, odd_kind):
     store = Store(tmp_path)
     store.init(["lead", "alpha", "beta"])
     store.set_role("lead", "lead")
     original = storage._new_id
     odd = "99999999-999999-999999-zzzz"
     monkeypatch.setattr(storage, "_new_id", lambda: odd)
-    store.send(sender="lead", recipient="beta", body="odd")
+    meta = {"request_id": "rq-odd"} if odd_kind == "question" else None
+    store.send(sender="lead", recipient="beta", kind=odd_kind, body="odd", meta=meta)
     monkeypatch.setattr(storage, "_new_id", original)
     store.send(sender="lead", recipient="alpha", body="after odd")
     assert odd in caplog.text and "move" in caplog.text.lower()
     assert "only if you are sure it is not a real message" in caplog.text
-    assert "ask the sender whether the request was cancelled" in caplog.text
+    assert "backup outside the messages folder" in caplog.text
+    # #1238: the file may be any message, so the advice does not speak of a cancelled request.
+    assert "if unsure, ask the sender about the message." in caplog.text and "cancelled" not in caplog.text
     assert not store.list_invalid_messages()
     assert cli.main(["--root", str(tmp_path), "prune", "--invalid", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["moved"] == []

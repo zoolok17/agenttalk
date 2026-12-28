@@ -13531,7 +13531,7 @@ def _write_stdout_line(text: str) -> None:
 
 
 @contextlib.contextmanager
-def _consuming_read_receipt(store: Store, agent: str, *, ack: bool, since: str | None):
+def _consuming_read_receipt(store: Store, agent: str, *, ack: bool, since: str | None, args: argparse.Namespace):
     """Report the consumed portion of the reader's snapshot on redirected output."""
     try:
         redirected = not sys.stdout.isatty()
@@ -13550,8 +13550,8 @@ def _consuming_read_receipt(store: Store, agent: str, *, ack: bool, since: str |
         after = store.cursor(agent)
         consumed = sorted({item for item in marked if before < item <= after})
         if consumed:
-            command = pc.cmd("agenttalk recv --for {n} --since {p} --include-control",
-                             n=agent, p=before or "0")
+            command = _cmd_here(args, "agenttalk recv --for {n} --since {p} --include-control",
+                                n=agent, p=before or "0")
             try:
                 sys.stderr.write(f"marked read {len(consumed)}: {consumed[0]}..{consumed[-1]}; re-read: {command}\n")
                 sys.stderr.flush()
@@ -13570,6 +13570,7 @@ def _do_recv(
     emit_hint: bool,
     limit: int | None,
     receipt=None,
+    args: argparse.Namespace,
 ) -> int:
     """Shared inbox-print path behind both `recv` and `drain`.
 
@@ -13621,7 +13622,7 @@ def _do_recv(
             sys.stderr.write(
                 f"hint: recv only peeks — cursor[{agent}] did NOT move. "
                 f"After handling messages in order, use "
-                f"`{pc.cmd('agenttalk ack --for {n}', n=agent)} --id <last handled message id>` to advance.\n"
+                f"`{_cmd_here(args, 'agenttalk ack --for {n}', n=agent)} --id <last handled message id>` to advance.\n"
             )
         except (AttributeError, OSError, ValueError):
             pass  # The hint must not break a completed read.
@@ -13689,7 +13690,7 @@ def cmd_recv(args: argparse.Namespace) -> int:
     blocked = _guard_lead_loop_consumer(store, agent, verb="recv")
     if blocked is not None:
         return blocked
-    with _consuming_read_receipt(store, agent, ack=args.ack, since=args.since) as receipt:
+    with _consuming_read_receipt(store, agent, ack=args.ack, since=args.since, args=args) as receipt:
         if getattr(args, "json", False):
             return _do_recv_json(store, agent, since=args.since, ack=args.ack,
                                  include_control=args.include_control, limit=args.limit, receipt=receipt)
@@ -13705,6 +13706,7 @@ def cmd_recv(args: argparse.Namespace) -> int:
             # deliberate history browsing, so don't nag there.
             emit_hint=args.since is None,
             receipt=receipt,
+            args=args,
         )
     _emit_owed_notice(store, agent, rc, quiet=args.quiet)
     return rc
@@ -13722,7 +13724,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
     blocked = _guard_lead_loop_consumer(store, agent, verb="drain")
     if blocked is not None:
         return blocked
-    with _consuming_read_receipt(store, agent, ack=True, since=None) as receipt:
+    with _consuming_read_receipt(store, agent, ack=True, since=None, args=args) as receipt:
         rc = _do_recv(
             store,
             agent,
@@ -13733,6 +13735,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
             limit=args.limit,
             emit_hint=False,  # drain IS the remedy; never hint
             receipt=receipt,
+            args=args,
         )
     _emit_owed_notice(store, agent, rc, quiet=args.quiet)
     return rc
@@ -22833,7 +22836,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--ack", action="store_true",
                     help="Mark messages read when written, even if the reader did not take them.")
     pr.add_argument("-n", "--limit", type=_positive_int_arg,
-                    help="Show at most N surfaced messages; with --ack, consume only that page.")
+                    help="Show at most N surfaced messages; with --ack, consume only that page. With --ack and a "
+                         "--since ahead of the read position, earlier unread messages are marked read too.")
     pr.add_argument("--quiet", action="store_true")
     pr.add_argument("--include-control", action="store_true",
                     help="Also surface control-plane kinds ('composing') that the "

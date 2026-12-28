@@ -2127,7 +2127,7 @@ automation to depend on):
 | `4` | Unknown request id (`check`). |
 | `5` | Partial broadcast fan-out — see the delivered/missed manifest, or `--resume`. A rescind that lands during a fresh broadcast also stops it here; `--resume` then exits `3`. |
 | `6` | `wait` duplicate-wait class: `--refuse-stacked-wait` refusal, or superseded by a newer same-thread waiter. |
-| `7` | `wait`, `recv`, `drain` or `ack` refused: a running managed lead loop owns this mailbox. |
+| `7` | `wait`, `recv`, `drain` or `ack` refused: a running managed lead loop owns this mailbox. Also `wait --to-request` when the operator question on that thread is already resolved: it prints `AGENTTALK :: OPERATOR RESOLVED` and the details. |
 | `130` | `SIGINT` (Ctrl-C). |
 
 ### Versioning and releases
