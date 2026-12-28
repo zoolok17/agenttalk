@@ -1157,7 +1157,7 @@ def project_coordination_availability(
             "subtype": "malformed_liveness",
             "evidence_code": health_reason,
         }
-    if plan_state == "LAUNCHING":
+    if plan_state == "LAUNCHING" and plan.get("action") not in (WARN_ONLY, BACKOFF_WAIT):
         return {
             "agent": name,
             "state": AVAILABILITY_UNKNOWN,
@@ -9380,7 +9380,7 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
             "launched", "launching", "readiness_seen", "resume_available",
             "launcher_pid", "brain_pid", "managed_pids", "pending_launch_record", "owned_process_tree",
             "revoked_wrapper_runtime", "runtime_wrapper_generation", "session_id",
-            "consecutive_fails", "readiness_fails", "restart_budget_relaunches", "restart_budget_hold",
+            "readiness_fails", "restart_budget_relaunches", "restart_budget_hold",
             "consumed_rids",
         ))
     )
@@ -9931,7 +9931,7 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
         )
         if not runtime_valid:
             if first_start:
-                return _result(NONE, state="LAUNCHING", reason="not started yet")
+                return _result(NONE, state="CLI_CHILD_UNKNOWN", reason=f"not started yet; run `{remediation}`")
             return _result(
                 NONE,
                 state="CLI_CHILD_UNKNOWN",
@@ -10290,7 +10290,7 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
                 state="LAUNCHING" if first_start else child_recovery_state or "STUCK_OR_DEAD",
                 notify=True,
                 reason=(
-                    "not started yet" if first_start else
+                    "protected agent not started yet - start it yourself" if first_start else
                     f"protected agent {child_recovery_reason} - recover manually"
                     if child_recovery_reason is not None
                     else "protected agent heartbeat stale - recover manually"
@@ -10392,8 +10392,9 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
                            barrier_state=barrier_state)
         return _result(
             BACKOFF_WAIT,
-            state=child_recovery_state or "STUCK_OR_DEAD",
+            state="LAUNCHING" if first_start else child_recovery_state or "STUCK_OR_DEAD",
             reason=(
+                f"first start did not go through; next try at {backoff_next:.0f}" if first_start else
                 f"{child_recovery_reason}; backing off until {backoff_next:.0f}"
                 if child_recovery_reason is not None
                 else f"heartbeat stale; backing off until {backoff_next:.0f}"

@@ -7966,9 +7966,9 @@ class Store:
     def read_health_raw(self, agent: str) -> dict | None:
         """Return the raw health marker, or None if absent/corrupt/unreadable."""
         p = self.health_path(agent)
-        if not p.exists():
-            return None
         try:
+            if not p.exists():
+                return None
             raw = p.read_text(encoding="utf-8").strip()
         except (OSError, UnicodeDecodeError):  # bytes that are not text are a damaged marker too (#1207)
             return None

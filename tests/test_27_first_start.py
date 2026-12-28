@@ -46,7 +46,7 @@ def test_first_start_decision_table(hot_add, protected, started, heartbeat):
     elif heartbeat == "missing" and not started and protected:
         assert plan["action"] == sup.WARN_ONLY
         assert plan["state"] == "LAUNCHING"
-        assert plan["reason"] == "not started yet"
+        assert plan["reason"] == "protected agent not started yet - start it yourself"
     elif heartbeat == "fresh":
         assert plan["action"] == sup.NONE
     elif heartbeat == "unreadable":
@@ -74,6 +74,21 @@ def test_first_attempt_followed_by_failed_readiness_counts_as_recovery():
     ]["invented"]
     assert second["action"] == sup.STUCK_RECOVER
     assert second["next_state"]["restart_budget_relaunches"] == [1121]
+
+
+def test_actual_launch_in_grace_is_not_reported_unavailable():
+    cfg = {"agents": {"invented": {"auto_restart": True, "activity_hook": True}}}
+    row = {"heartbeat_evidence": "missing", "heartbeat_stale": True,
+           "wrapper_runtime": {"status": "absent", "error": "missing"}}
+    state = {"agents": {"invented": {"launching": True, "launched": True,
+                                     "last_launch_epoch": 1000, "launch_grace_until": 1120}}}
+    plan = sup.plan_actions({"agents": {"invented": row}}, state, cfg, now_epoch=1001, snapshot=[])["agents"][
+        "invented"
+    ]
+    assert (plan["state"], plan["action"]) == ("LAUNCHING", sup.NONE)
+    availability = sup.project_coordination_availability("invented", row, plan, cfg["agents"]["invented"])
+    assert availability["state"] == sup.AVAILABILITY_UNKNOWN
+    assert availability["subtype"] == "launch_grace"
 
 
 @pytest.mark.parametrize("status", ["invalid", "valid"])
@@ -115,8 +130,9 @@ def test_wrapped_absent_record_remains_unstarted_without_changing_launch_action(
     }
     plan = sup.plan_actions(report, {"agents": {}}, cfg, now_epoch=1000, snapshot=[])["agents"]["invented"]
     assert plan["action"] == sup.NONE
-    assert plan["state"] == "LAUNCHING"
-    assert plan["reason"] == "not started yet"
+    assert plan["state"] == "CLI_CHILD_UNKNOWN"
+    assert plan["reason"].startswith("not started yet; run `")
+    assert "agenttalk supervise --refresh-scripts" in plan["reason"]
 
 
 def test_first_start_event_file_has_no_recovery_words(tmp_path):
@@ -154,15 +170,37 @@ def test_refused_first_launch_uses_existing_backoff_schedule():
     }
     state = {"agents": {}}
     actions = []
-    for now in (1000, 1030, 1060, 1090, 1200):
+    for now in (1000, 1030, 1060, 1090, 1210, 1450, 1930):
         decision = sup.plan_actions(report, state, cfg, now_epoch=now, snapshot=[])["agents"]["invented"]
         actions.append(decision["action"])
         if now == 1000:
             assert decision["next_state"]["consecutive_fails"] == 0
             assert decision["barrier_state"]["consecutive_fails"] == 1
             assert decision["barrier_state"]["backoff_next_epoch"] == 1030
+        if decision["action"] == sup.BACKOFF_WAIT:
+            assert decision["state"] == "LAUNCHING"
+            assert decision["reason"].startswith("first start did not go through; next try at ")
+        if decision["action"] == sup.RELAUNCH:
+            assert decision["next_state"].get("restart_budget_relaunches", []) == []
+            assert decision["next_state"].get("readiness_fails", 0) == 0
         state["agents"]["invented"] = decision.get("barrier_state", decision["next_state"])
-    assert actions == [sup.RELAUNCH, sup.STUCK_RECOVER, sup.BACKOFF_WAIT, sup.STUCK_RECOVER, sup.BACKOFF_WAIT]
+    assert actions == [
+        sup.RELAUNCH, sup.RELAUNCH, sup.BACKOFF_WAIT, sup.RELAUNCH, sup.RELAUNCH, sup.RELAUNCH, sup.RELAUNCH,
+    ]
+
+
+def test_health_exists_error_returns_none(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    health_path = store.health_path("invented")
+    original = Path.exists
+
+    def exists(path):
+        if path == health_path:
+            raise PermissionError("unreadable")
+        return original(path)
+
+    monkeypatch.setattr(Path, "exists", exists)
+    assert store.read_health_raw("invented") is None
 
 
 @pytest.mark.parametrize("content", ['{"state":"crashed_or_exited"}', "{broken"])
