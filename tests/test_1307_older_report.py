@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from agenttalk import cli
+from agenttalk import cli, reply_transport
 from agenttalk.store import Store
 from agenttalk.wrapper import obligations
 import test_1258_allowance_stop_waits as allowance
@@ -33,24 +33,42 @@ from test_1258_allowance_stop_waits import (
     replies,
     serve,
 )
-from test_usage_park_loop import Stream
+from test_usage_park_loop import Crash, Stream
 
 
 class Writer(Model):
-    """The step ``report`` writes a finished report to the file the wrapper gave and then meets the limit."""
+    """More steps. ``report``: write a finished report and meet the limit. ``repeat``: write the first report's text
+    again and end without sending. ``big``: write a report over the size bound and meet the limit. ``inline``: send
+    the answer with ``-m``, not from the file."""
 
     def spawn(self, argv, stdin):
         owed = self.current.get("owed_action")
-        if owed is None or self.steps[min(len(self.turns), len(self.steps) - 1)] != "report":
+        step = self.steps[min(len(self.turns), len(self.steps) - 1)]
+        if owed is None or step not in ("report", "repeat", "big", "inline"):
             return super().spawn(argv, stdin)
         self.turns.append(owed)
-        Path(owed["draft_path"]).write_bytes(f"report {len(self.turns)}".encode())
-        return Stream(json.dumps(e) for e in self._ended([], limited=True))
+        draft, args, sent = Path(owed["draft_path"]), list(owed["argv"][3:]), []
+        if step == "report":
+            draft.write_bytes(f"report {len(self.turns)}".encode())
+        elif step == "repeat":
+            draft.write_bytes(b"report 1")
+        elif step == "big":
+            draft.write_bytes(BIG)
+        else:
+            at = args.index("--file")
+            args[at:at + 2] = ["-m", ANSWER]
+            code, text = allowance._cli(self.root, args)
+            assert code == 0, text
+            sent = self._ran(args, code)
+        return Stream(json.dumps(e) for e in self._ended(sent, limited=step in ("report", "big")))
 
     def _ended(self, items, *, limited):
         if limited and self.provider == "claude":  # every stop states a reset half an hour after the last one
             self.limit = claude_limit(T0 + 1800 * len(self.turns))
         return super()._ended(items, limited=limited)
+
+
+BIG = b"x" * (1024 * 1024 + 1)
 
 
 def _reports(store: Store) -> list[str]:
@@ -86,14 +104,13 @@ def gate(request, tmp_path, monkeypatch):
 def _no_copy(monkeypatch, fault: str) -> None:
     """The report cannot be copied: another program holds it, or the disk is full half-way through the copy."""
     if fault == "file-held":
-        real = Path.read_bytes
+        real = reply_transport._read_bounded_regular
 
-        def read_bytes(path):
-            if path.suffix == ".txt" and path.parent.parent.name == "drafts":
-                raise PermissionError("held by another program")
-            return real(path)
+        def held(path, limit):
+            raw = real(path, limit)
+            return None if path.parent.parent.name == "drafts" and (raw or b"").startswith(b"report") else raw
 
-        monkeypatch.setattr(Path, "read_bytes", read_bytes)
+        monkeypatch.setattr(reply_transport, "_read_bounded_regular", held)
     elif fault == "disk-full":
         class Failing:
             def __init__(self, target, mode):
@@ -125,7 +142,7 @@ def test_the_older_reports_stay_and_the_answer_goes_out_once(tmp_path, monkeypat
 
     assert len(model.turns) == 3
     assert replies(store, inbound) == [ANSWER]
-    assert _reports(store) == ["report 1", "report 2"]  # the sent one and its copies go, older ones stay
+    assert _reports(store) == ["report 1", "report 2"]  # the sent file goes, the older reports stay
 
 
 @FAULT
@@ -155,10 +172,10 @@ def test_a_try_that_wrote_nothing_leaves_the_next_one_the_same_file(tmp_path, pr
 
 
 @PROVIDER
-def test_a_report_that_is_sent_later_leaves_no_copy(tmp_path, provider):
+def test_a_report_that_is_sent_later_goes_out_once_and_its_copy_stays(tmp_path, provider):
     store, model, inbound = _served(tmp_path, provider, "report", "send")
 
-    assert len(model.turns) == 2 and replies(store, inbound) == ["report 1"] and _reports(store) == []
+    assert len(model.turns) == 2 and replies(store, inbound) == ["report 1"] and _reports(store) == ["report 1"]
 
 
 @PROVIDER
@@ -167,3 +184,68 @@ def test_repeated_stops_with_nothing_new_make_one_copy(tmp_path, provider):
 
     assert len(model.turns) == 4 and replies(store, inbound) == [ANSWER]
     assert _reports(store) == ["report 1"]
+
+
+def _named(tmp_path: Path, capsys) -> list[Path]:
+    capsys.readouterr()
+    cli.main(["--root", str(tmp_path), "wait", "--for", "alpha", "--to-request", "q-1", "--timeout", "1"])
+    lines = capsys.readouterr().out.splitlines()
+    return [Path(line.removeprefix("Kept report: ")) for line in lines if line.startswith("Kept report: ")]
+
+
+@PROVIDER
+def test_an_older_report_survives_an_answer_with_another_text(tmp_path, provider):
+    store, model, inbound = _served(tmp_path, provider, "report", "inline")
+
+    assert replies(store, inbound) == [ANSWER]
+    assert _reports(store) == ["report 1"]  # the copy; the file goes with the answer, as on the base
+
+
+@PROVIDER
+def test_a_crash_half_way_through_the_copy_leaves_no_part_report(tmp_path, monkeypatch, capsys, provider):
+    store = _store(tmp_path)
+    _question(store)
+    model, clock = Writer(tmp_path, provider, "report", "nothing"), Steps(T0)
+
+    class Dies:
+        def __init__(self, target, mode):
+            self.file = open(target, mode)  # noqa: SIM115
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.file.close()
+
+        def write(self, data):
+            self.file.write(data[:3])
+            self.file.flush()
+            raise Crash("the wrapper died during the copy")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(obligations, "open", Dies, raising=False)
+        with pytest.raises(Crash):
+            serve(store, model, clock, "wrapper-1", polls=60)
+    serve(store, model, clock, "wrapper-2", polls=60)
+
+    assert [p.read_text(encoding="utf-8") for p in _named(tmp_path, capsys)] == ["report 1"]
+
+
+@PROVIDER
+def test_an_original_of_a_later_try_is_named_before_an_earlier_copy(tmp_path, capsys, provider):
+    store, model, inbound = _served(tmp_path, provider, "report", "report", "nothing", "repeat")
+
+    named = _named(tmp_path, capsys)
+
+    assert sorted(p.read_text(encoding="utf-8") for p in named) == ["report 1", "report 2"]
+    assert Path(model.turns[-1]["draft_path"]) in named
+
+
+@PROVIDER
+def test_a_report_over_the_size_bound_is_not_copied_and_stays(tmp_path, capsys, provider):
+    store, model, inbound = _served(tmp_path, provider, "big", "nothing")
+
+    drafts = list((store.state_dir / "owed-action" / "drafts" / SEAT).iterdir())
+    assert [p.read_bytes() == BIG for p in drafts] == [True]
+    assert model.turns[0]["draft_path"] != model.turns[1]["draft_path"]
+    assert _named(tmp_path, capsys) == drafts

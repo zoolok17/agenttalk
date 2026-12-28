@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Callable
 
 from agenttalk import printed_commands as pc
-from agenttalk import threads
+from agenttalk import reply_transport, threads
 from agenttalk._atomic import write_text as _atomic_write_text
 from agenttalk.gates import TERMINAL_RESPONSE_STATUSES
 from agenttalk.interpreter_path import launch_path
@@ -143,6 +143,11 @@ CLOSED_ADMISSION_STATES = frozenset({
     "operator_resolved",
     "transferred",
 })
+
+
+def _report_bytes(path: Path) -> bytes | None:
+    """A report's bytes, from a plain file up to the reply size bound; None when it cannot be read that way."""
+    return reply_transport._read_bounded_regular(path, reply_transport.MAX_DRAFT_BYTES)
 
 
 class GateError(RuntimeError):
@@ -4520,23 +4525,24 @@ class DetectionCommitGate:
         draft = Path(str(row.get("draft_path", "")))
         if not os.path.lexists(draft):
             return False
-        mine = None
+        part = draft.with_name(f".{draft.name}.part")    # no search for reports matches a name starting with a dot
         try:
-            report = draft.read_bytes()
-            if not report or any(p.read_bytes() == report for p in draft.parent.glob(f"{draft.stem}.earlier*.md")):
+            report = _report_bytes(draft)
+            if report == b"" or report is not None and any(
+                    _report_bytes(p) == report for p in draft.parent.glob(f"{draft.stem}.earlier*.md")):
                 return False
-            target, n = draft.with_suffix(".earlier.md"), 1
-            while os.path.lexists(target):
-                n += 1
-                target = draft.with_suffix(f".earlier-{n}.md")
-            with open(target, "xb") as copy:
-                mine = target
-                copy.write(report)
-            return False
+            if report is not None:
+                target, n = draft.with_suffix(".earlier.md"), 1
+                while os.path.lexists(target):
+                    n += 1
+                    target = draft.with_suffix(f".earlier-{n}.md")
+                with open(part, "wb") as copy:
+                    copy.write(report)
+                part.rename(target)    # only a complete copy gets a report's name
+                return False
         except OSError:
-            if mine is not None:
-                with contextlib.suppress(OSError):
-                    mine.unlink()    # our own half-written copy
+            with contextlib.suppress(OSError):
+                part.unlink(missing_ok=True)
         n = 2
         while os.path.lexists(other := draft.with_name(f"{draft.stem}-{n}.txt")):
             n += 1
@@ -5236,12 +5242,6 @@ class DetectionCommitGate:
             late = state == ResolverState.BROADCAST_POLICY_SATISFIED.value and (    # a group member's late answer
                 self.store.read_operation_intent(self.agent, permit.nonce) or {}).get("state") == "published"
             if state == ResolverState.SATISFIED.value or late:
-                with contextlib.suppress(OSError):    # a copy with the text that went out goes too
-                    sent = permit.draft_path.read_bytes()
-                    for copy in permit.draft_path.parent.glob(f"*.{permit.nonce}*.earlier*.md"):
-                        with contextlib.suppress(OSError):
-                            if copy.read_bytes() == sent:
-                                copy.unlink()
                 permit.draft_path.unlink(missing_ok=True)
         except Exception:  # noqa: BLE001, S110 - a damaged record keeps the file; tidying never stops a turn  # nosec B110
             pass
@@ -8397,8 +8397,7 @@ class DetectionCommitGate:
         if not failures:
             return None
         # #1307: name the report files of every try that are still there and not empty, never their text.
-        kept: list[str] = []
-        texts: set[bytes] = set()
+        found: list[str] = []
         for row in failures:
             with contextlib.suppress(Exception):    # a damaged record is not named, and `wait` goes on
                 for nonce, tried in ledger["obligations"][row.get("key_digest")]["reservations"].items():
@@ -8407,16 +8406,16 @@ class DetectionCommitGate:
                         if not (isinstance(path, str) and path.endswith(".txt")):
                             continue
                         # the try's report, and any put aside before it ran again under the same reservation
-                        files = map(str, Path(path).parent.glob(f"{row['inbound_id']}.{nonce}*"))
-                        for file in sorted(files, key=lambda name: (not name.endswith(".txt"), name)):
-                            with contextlib.suppress(Exception):
-                                if os.path.isfile(file) and os.stat(file).st_size:
-                                    text = None    # one that cannot be read is named all the same
-                                    with contextlib.suppress(OSError):
-                                        text = Path(file).read_bytes()
-                                    if text not in texts:    # the same report once, the original before its copy
-                                        kept.append(file)
-                                        texts.update([] if text is None else [text])
+                        found += map(str, Path(path).parent.glob(f"{row['inbound_id']}.{nonce}*"))
+        kept: list[str] = []
+        texts: set[bytes | None] = set()
+        for file in sorted(found, key=lambda name: not name.endswith(".txt")):    # every original before any copy
+            with contextlib.suppress(Exception):
+                if file not in kept and os.path.isfile(file) and os.stat(file).st_size:
+                    text = _report_bytes(Path(file))    # None, too big or held: named all the same
+                    if text is None or text not in texts:
+                        kept.append(file)
+                        texts.add(text)
         failures = [dict(row, kept_reports=kept) if row.get("state") == "delivery_failed" else row for row in failures]
         admissions: list[tuple[ObligationKey, dict]] = []
         for admission in ledger["obligations"].values():
