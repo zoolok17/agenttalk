@@ -222,6 +222,9 @@ def _recorded_selection(store: Store, monkeypatch, *, now_id: str = "01") -> lis
     lifecycle._atomic_write_selection(lifecycle.selection_path(store), record)
     monkeypatch.setattr(psh, "native_file_identity", lambda path: identity(now_id))
     searched: list[str] = []
+    real_hint = psh.path_candidate_remediations  # the failure hint searches folders too: give it invented ones
+    monkeypatch.setattr(psh, "path_candidate_remediations",
+                        lambda environ=None: real_hint({"PATH": r"C:\Tools\search"}))
     monkeypatch.setattr(psh, "resolve_candidate",
                         lambda **kwargs: searched.append("search") or psh.Resolution(None, ()))
     return searched

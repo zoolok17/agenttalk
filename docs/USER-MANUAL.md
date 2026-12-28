@@ -578,7 +578,9 @@ $pwshPath = (agenttalk supervise --select-pwsh | ConvertFrom-Json).path
 ```
 
 Once a host is recorded, `--select-pwsh` without a path returns it as long as it
-still passes its identity check; if not, it says why and searches again.
+still passes its identity check. More than 24 hours after it was recorded it must
+also pass a fresh check. If either check fails, the command says why and searches
+again, even when the program file is unchanged.
 Use `--select-pwsh --pwsh 'C:\absolute\path\pwsh.exe'` for a nonstandard
 installation. That explicit candidate is terminal and never falls through to
 another installation. Selection and native file identity are same-user
