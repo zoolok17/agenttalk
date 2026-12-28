@@ -651,6 +651,68 @@ def _retired_with_work(store: Store) -> Path:
     return draft
 
 
+def _former_member_line(*, agents=1, requests=0, unread=0, drafts=0, saved=0):
+    return (f"{agents} agent(s) no longer on the team also have open work: {requests} request(s), "
+            f"{unread} unread message(s), {drafts} unsent reply draft(s), {saved} saved conversation state(s)")
+
+
+@pytest.mark.parametrize(("item", "retired", "expected"), [
+    ("unread", True, [_former_member_line(unread=1)]),
+    ("unread_both", True, [_former_member_line(agents=2, unread=3)]),
+    ("draft", True, [_former_member_line(drafts=1)]),
+    ("saved", True, [_former_member_line(saved=1)]),
+    ("owed", True, [_former_member_line(requests=1)]),
+    ("nothing", True, []),
+    ("unread", False, ["beta has 1 unread message(s)"]),
+    ("draft", False, ["beta has 1 unsent reply draft(s)"]),
+    ("saved", False, ["beta has a saved conversation state"]),
+    ("owed", False, ["request r: beta owes the answer"]),
+    ("waiting", False, ["request r: lead is waiting for the answer"]),
+    # An unread reply necessarily also counts as an unread message.
+    ("reply", False, ["request r: lead has a reply it has not read", "lead has 1 unread message(s)"]),
+    ("invalid", False, ["1 message file(s) cannot be read or are not valid"]),
+    ("unavailable", False, ["the message history cannot be read (read failed)"]),
+])
+def test_reset_warns_for_each_kind_of_work_alone(tmp_path, capsys, monkeypatch, item, retired, expected):
+    store = _team(tmp_path)
+    if item in ("unread", "unread_both", "nothing"):
+        store.send(sender="lead", recipient="beta", kind="note", body="news")
+        if item == "unread_both":
+            store.send(sender="lead", recipient="beta", kind="note", body="more news")
+        if item == "nothing":
+            _read_all(store)
+    elif item == "draft":
+        _with_draft(store)
+    elif item == "saved":
+        checkpoint.save_checkpoint(store, "beta", {"agent": "beta", "summary": "saved"})
+    elif item in ("owed", "waiting", "reply"):
+        question = store.send(sender="lead", recipient="beta", kind="question", body="?", meta={"request_id": "r"})
+        _read_all(store)
+        if item == "reply":
+            store.send(sender="beta", recipient="lead", kind="message", body="yes", meta={"request_id": "r"})
+        else:
+            # Only the other side of this read question should still have work.
+            store.close_thread("lead" if item == "owed" else "beta", "r", seen_msg_id=question.id)
+    elif item == "invalid":
+        (store.messages_dir / "20261227-000000-000000-abcd.json").write_text("{", encoding="utf-8")
+    elif item == "unavailable":
+        def fail_read(self, **kwargs):
+            raise OSError("read failed")
+
+        monkeypatch.setattr(Store, "_validated_message_snapshot", fail_read)
+    if retired:
+        store.retire_agent("beta")
+        store.add_agent("gamma")
+        if item == "unread_both":
+            store.send(sender="lead", recipient="gamma", kind="note", body="news")
+        store.retire_agent("gamma")
+
+    rc, out, err = _run(capsys, store, "reset")
+    assert rc == (2 if expected else 0), (out, err)
+    assert [line[4:] for line in err.splitlines() if line.startswith("  - ")] == expected, err
+    assert ("nothing was moved" in err) == bool(expected), err
+
+
 def test_a_retired_agents_open_work_is_one_line_for_all_of_them(tmp_path, capsys):
     store = _team(tmp_path)
     _retired_with_work(store)
