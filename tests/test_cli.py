@@ -2082,14 +2082,14 @@ def test_status_a_damaged_sign_of_running_still_counts_as_running(
 
 @pytest.mark.parametrize(
     "content",
-    ["2026-11-10T01", "zzz", "\x00\x00", " ", "\n", "\t", "\r\n", "\u2003"],
-    ids=["truncated", "garbage", "nul", "space", "newline", "tab", "crlf", "unicode-space"],
+    [" ", "\n", "\t", "\r\n", "\u2003"],
+    ids=["space", "newline", "tab", "crlf", "unicode-space"],
 )
-def test_status_a_torn_nonempty_cursor_file_is_a_sign_of_running(
+def test_status_a_blank_nonempty_cursor_file_is_a_sign_of_running(
     store: Store, store_root: Path, capsys: pytest.CaptureFixture, content: str
 ) -> None:
-    """`Store.cursor()` reads a truncated or blank cursor as "" on purpose, but a nonempty file (whitespace
-    included: only a zero-byte file is the sentinel the store writes) is something a seat wrote."""
+    """`Store.cursor()` reads a blank cursor as "" on purpose, but a nonempty file (whitespace included: only a
+    zero-byte file is the sentinel the store writes) is something a seat wrote."""
     (store.state_dir / "beta.cursor").write_bytes(content.encode("utf-8"))
     assert store.cursor("beta") == ""
     store.send(sender="alpha", recipient="beta", body="one", kind="message")
@@ -2097,6 +2097,19 @@ def test_status_a_torn_nonempty_cursor_file_is_a_sign_of_running(
     warnings, out = _beta_warnings(store, store_root, capsys)
 
     assert warnings == [_OLD] and "Possible causes" not in out
+
+
+@pytest.mark.parametrize("content", ["2026-11-10T01", "zzz", "\x00\x00"], ids=["truncated", "garbage", "nul"])
+def test_status_stops_on_a_damaged_cursor_file_until_it_can_show_unknown(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture, content: str
+) -> None:
+    """#1237 part 2a: damaged content is no longer read as "nothing read". Until part 2b shows "unknown" for that one
+    agent, status stops with the reason."""
+    (store.state_dir / "beta.cursor").write_bytes(content.encode("utf-8"))
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+    capsys.readouterr()
+    assert _run(["status", "--json"], store_root) == 2
+    assert "Cannot read this agent's position" in capsys.readouterr().err
 
 
 def _deny_reading(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
@@ -2111,33 +2124,19 @@ def _deny_reading(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
     monkeypatch.setattr(Path, "read_text", read)
 
 
-def test_status_an_unreadable_nonempty_cursor_file_is_a_sign_of_running(
-    store: Store, store_root: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("content", [b"2026-11-10T01", b""], ids=["written", "zero-byte"])
+def test_status_stops_on_a_cursor_file_that_cannot_be_opened_until_it_can_show_unknown(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch, content: bytes
 ) -> None:
+    """#1237 part 2a: a position that cannot be opened is not "nothing read", not even a zero-byte one (#726). Until
+    part 2b shows "unknown" for that one agent, status stops with the reason."""
     path = store.state_dir / "beta.cursor"
-    path.write_bytes(b"2026-11-10T01")  # something a seat wrote
+    path.write_bytes(content)
     _deny_reading(monkeypatch, path)
     store.send(sender="alpha", recipient="beta", body="one", kind="message")
-
-    warnings, _out = _beta_warnings(store, store_root, capsys)
-
-    assert warnings == [_OLD]
-
-
-def test_status_an_unreadable_zero_byte_cursor_file_is_the_stores_own_sentinel_and_no_sign(
-    store: Store, store_root: Path, capsys: pytest.CaptureFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """#726: `Store.init()` writes a zero-byte cursor file for every new seat. When a brief lock or a changed
-    permission stops it being read, its size still says nothing was ever written there: a seat that never started is
-    told the careful wording, not that it is "likely peeking"."""
-    path = store.state_dir / "beta.cursor"
-    assert path.stat().st_size == 0
-    _deny_reading(monkeypatch, path)
-    store.send(sender="alpha", recipient="beta", body="one", kind="message")
-
-    warnings, out = _beta_warnings(store, store_root, capsys)
-
-    assert warnings == [_NO_SIGN] and "likely peeking" not in out
+    capsys.readouterr()
+    assert _run(["status", "--json"], store_root) == 2
+    assert "Cannot read this agent's position" in capsys.readouterr().err
 
 
 def test_status_a_cursor_file_that_can_neither_be_read_nor_measured_stays_a_sign(

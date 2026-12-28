@@ -406,6 +406,16 @@ class ResetRefused(OSError):
                 "one of its request numbers can then be refused (#1381).")
 
 
+class CursorUnreadable(ValueError):
+    """#1237: an agent's read position cannot be read. It is never taken for "nothing read". ``busy``: it may read
+    at a later look (a write that may still be under way, or a file another program holds)."""
+
+    def __init__(self, path: Path, why: str, *, busy: bool) -> None:
+        super().__init__(f"Cannot read this agent's position ({pc.line(str(path))}: {why}); nothing was marked "
+                         "read. Check access or restore a known-good copy.")
+        self.busy = busy
+
+
 def _held_file(folder: Path) -> Path:
     """The first file in ``folder`` that another program holds, else the folder. Renaming a file onto itself changes
     nothing, and Windows refuses it for an open file."""
@@ -460,6 +470,12 @@ _ID_ALPHABET = string.ascii_letters + string.digits
 # but future-dated id from cross-machine clock skew still matches and is
 # a documented constraint, not fixed here.
 _ID_RE = re.compile(r"\A\d{8}-\d{6}-\d{6}-[" + re.escape(_ID_ALPHABET) + r"]{4}\Z")
+_ID_TEMPLATE = "00000000-000000-000000-" + _ID_ALPHABET[0] * 4  # #1237: completes the start of an id
+
+
+def _id_start(text: str) -> bool:
+    """#1237: ``text`` is the start of a message id, as a direct write that is not finished leaves it."""
+    return len(text) < len(_ID_TEMPLATE) and bool(_ID_RE.match(text + _ID_TEMPLATE[len(text):]))
 
 
 def _safe_int(value: object) -> int:
@@ -6427,7 +6443,7 @@ class Store:
         out: list[dict] = []
         for p in sorted(d.glob("*.json")):
             try:
-                cursor = self.cursor(p.stem)
+                cursor = self.cursor_unknown(p.stem)[0] or ""    # #1237: unknown: every notice shows
                 messages = (self.dead_letter_attempts(p.stem).get("messages") or {}).items()
             except ValueError:  # an unrelated *.json with an invalid agent stem: skip just it
                 continue
@@ -6558,6 +6574,7 @@ class Store:
         sink.mkdir(parents=True, exist_ok=True)
         mark = sink / f"{mid}.unfinished"     # there from before the move until the position is saved (#1294)
         attempt = self.attempt_record(agent, mid) or {}
+        position = self.cursor(agent)    # #1237: read first: an unreadable position moves nothing
         if src.exists():
             # SOURCE-IDENTITY: the live file stem == the record id by construction
             # (src is messages/<mid>.json). Move bytes FIRST so they are recoverable
@@ -6598,7 +6615,7 @@ class Store:
                 "class": failure_class, "last_reason": reason,
                 "size_bytes": len(body), "sha256": hashlib.sha256(body).hexdigest(),
                 "first_at": attempt.get("first_started_at"), "last_at": at,
-                "deadlettered_at": at, "cursor_at_deadletter": self.cursor(agent),
+                "deadlettered_at": at, "cursor_at_deadletter": position,
                 "payload_path": str(dst),
             }
             tail = normalize_child_output_tail(child_output_tail)
@@ -7480,22 +7497,39 @@ class Store:
         return None
 
     def cursor(self, agent: str) -> str:
-        p = self.state_dir / f"{agent}.cursor"
-        if not p.exists():
-            return ""
+        """The read position: "" (nothing read) only when the file is missing or stays empty. #1237: anything else
+        that cannot be read raises CursorUnreadable, never "nothing read"; every write and every wrapper decision
+        reads here. Under the Codex sandbox the position is written directly (see _atomic.write_text), so a reader
+        can catch it empty or half-written: an empty file gets one more look after 5 ms (a new agent's file is
+        empty and read often), a changing one or the start of an id up to three, 150 ms in all. A missing file gets
+        none."""
+        p, last, why = self.state_dir / f"{agent}.cursor", None, ""
+        for pause in (0.005, 0.05, 0.095, None):
+            try:
+                text = p.read_text(encoding="utf-8").strip()
+            except FileNotFoundError:
+                return ""
+            except UnicodeDecodeError:
+                raise CursorUnreadable(p, "it is not UTF-8 text", busy=False) from None
+            except OSError as exc:
+                text, why = None, pc.line(str(exc.strerror or exc))
+            if text is not None and (_ID_RE.match(text) or text == last == ""):
+                return text
+            if text is not None and text == last and not _id_start(text):
+                raise CursorUnreadable(p, "it does not hold a message id", busy=False)
+            if text is not None:
+                last, why = text, "it holds the start of a message id; a write may still be under way"
+            if pause is not None:
+                time.sleep(pause)
+        raise CursorUnreadable(p, why, busy=True)
+
+    def cursor_unknown(self, agent: str) -> tuple[str | None, str]:
+        """#1237, for display only: ``(position, "")``, or ``(None, why)`` when it cannot be read. Unknown is never
+        shown as "nothing read"; whatever writes or decides reads ``cursor``."""
         try:
-            raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
-            return ""
-        # Torn-read guard (0.28.1 / Codex sandbox): under the sandbox the cursor
-        # is direct-written (non-atomic, see _atomic.write_text), so a concurrent
-        # reader could catch a half-written id. A non-empty value that is NOT a
-        # valid message id is treated as NO cursor - a partial id is a strict
-        # PREFIX of the real id (lexicographically LOWER), so this biases toward
-        # re-seeing a message (DUPLICATE delivery), never SKIPPING one.
-        if raw and not _ID_RE.match(raw):
-            return ""
-        return raw
+            return self.cursor(agent), ""
+        except CursorUnreadable as exc:
+            return None, str(exc)
 
     def set_cursor(self, agent: str, msg_id: str) -> None:
         p = self.state_dir / f"{agent}.cursor"
@@ -7503,8 +7537,7 @@ class Store:
 
     def rewrite_cursor(self, agent: str) -> None:
         """Save the read position again as it stands. Raises when the file cannot be read or written."""
-        p = self.state_dir / f"{agent}.cursor"
-        self.set_cursor(agent, p.read_text(encoding="utf-8").strip() if p.exists() else "")
+        self.set_cursor(agent, self.cursor(agent))  # #1237: never a position that cannot be read
 
     def advance_cursor(self, agent: str, msg_id: str) -> None:
         """Set cursor to msg_id unless it would move backwards. Raises ValueError if it is not a message id."""

@@ -15705,6 +15705,12 @@ def cmd_reply(args: argparse.Namespace) -> int:
     cfg = store.load_config()
     roster = cfg.get("agents") or []
     sender = _resolve_self(args.sender, roster=roster)
+    try:
+        position = store.cursor(sender)    # #1237: read before anything is sent
+    except store_mod.CursorUnreadable as exc:
+        kept = f" It is kept in {pc.line(args.file)}." if getattr(args, "file", None) else ""
+        sys.stderr.write(f"agenttalk reply: your answer was not sent. {exc}{kept}\n")
+        return 2
     # Share the validated history with the reminder; do not scan it again.
     messages = store.valid_messages()
     inbox = [m for m in messages if m.recipient == sender]
@@ -15879,7 +15885,7 @@ def cmd_reply(args: argparse.Namespace) -> int:
         return 0
     _warn_unrecognized_task_verdict(msg)
     rows = th.derive_threads(
-        messages, agent=sender, cursor=store.cursor(sender),
+        messages, agent=sender, cursor=position,
         closed_rids=_closed_rids(store, sender), retired=set(store.retired_agents()),
     )
     for row in rows:

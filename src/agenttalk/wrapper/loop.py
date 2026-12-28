@@ -14,6 +14,7 @@ injected, so the loop is unit-testable with a fixture Store and NO real CLI.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import secrets
@@ -28,7 +29,7 @@ from pathlib import Path
 from agenttalk import attention
 from agenttalk import printed_commands as pc
 from agenttalk import reply_transport
-from agenttalk.store import LockContention, fresh_request_id
+from agenttalk.store import CursorUnreadable, LockContention, fresh_request_id
 
 from . import draft_proof, missing_answer, recv_api, usage_park
 
@@ -147,6 +148,34 @@ def _contention_backoff(attempt: int) -> float:
         LOCK_CONTENTION_BACKOFF_BASE_SECONDS * (2.0 ** min(max(attempt, 1) - 1, 16)),
     )
     return ceiling / 2.0 + _CONTENTION_JITTER.uniform(0.0, ceiling / 2.0)
+
+
+# #1237: a read position that looks like a write still under way (or a file another program holds) is looked at
+# again, once a second, for at most this many seconds; then the run ends with the error, reported and repairable.
+CURSOR_UNREADABLE_WAIT = 30.0
+CURSOR_UNREADABLE_PAUSE = 1.0
+
+
+def _read_position_patiently(step: Callable[[], object], beat: Callable[[], None], sleep: Callable[[float], None]):
+    """#1237: run ``step``; while the read position may still be being written, keep the heartbeat fresh and try
+    again, without a turn. A damaged position, or one still not readable after the stated time, ends the run."""
+    waited = 0.0
+    while True:
+        try:
+            return step()
+        except CursorUnreadable as exc:
+            if not exc.busy or waited >= CURSOR_UNREADABLE_WAIT:
+                raise
+        with contextlib.suppress(LockContention):
+            beat()
+        sleep(CURSOR_UNREADABLE_PAUSE)
+        waited += CURSOR_UNREADABLE_PAUSE
+
+
+def _gc_attempts(store, agent: str) -> None:
+    """#1237: tidy finished attempt files below the read position; skipped while the position cannot be read."""
+    with contextlib.suppress(CursorUnreadable):
+        store.gc_attempts_below(agent, store.cursor(agent))
 
 
 class _InPlaceGate:
@@ -1157,10 +1186,16 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         """
         nonlocal last_hb
         attempts = 0
+
+        def beat() -> None:
+            nonlocal last_hb
+            stamp()
+            last_hb = clock()
+
         while True:
             try:
                 store.on_lock_wait = stamp  # one wait can take 60 s (#171): the heartbeat must not grow old meanwhile
-                result = step(*args, **kwargs)
+                result = _read_position_patiently(lambda: step(*args, **kwargs), beat, sleep)
             except LockContention as exc:
                 attempts += 1
                 if on_health_contention is not None:
@@ -1299,7 +1334,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             return False
         _disposed(rec, site="landed_commit", resolution=finalization_resolution, counted_turn=True, landed=True)
         store.clear_attempt(agent, rec.get("id"))
-        store.gc_attempts_below(agent, store.cursor(agent))
+        _gc_attempts(store, agent)
         if outcome is not None and not outcome.ok:
             try:
                 commit_gate.record_landed_work_override(
@@ -1938,7 +1973,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             if stuck is None:
                 unfinished = None if cut is None else True
                 try:
-                    store.gc_attempts_below(agent, store.cursor(agent))
+                    _gc_attempts(store, agent)
                 except OSError:
                     pass
             elif again and _stand_down_behind_held_head(stuck):
@@ -2105,7 +2140,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                         _disposed(record, site="admission_terminal", resolution=resolution, finalized=finalized)
                     if consumed and landed:
                         store.clear_attempt(agent, record.get("id"))
-                        store.gc_attempts_below(agent, store.cursor(agent))
+                        _gc_attempts(store, agent)
                         if on_health_idle is not None:
                             on_health_idle()
                         turns += 1
@@ -2520,7 +2555,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     finalized=retained_finalized,
                 )
                 store.clear_attempt(agent, record.get("id"))
-                store.gc_attempts_below(agent, store.cursor(agent))
+                _gc_attempts(store, agent)
                 stamp()
                 last_hb = clock()
                 fail_sleep = idle_interval
@@ -2695,7 +2730,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                         finalized=finalized,
                     )
                     store.clear_attempt(agent, record.get("id"))
-                    store.gc_attempts_below(agent, store.cursor(agent))
+                    _gc_attempts(store, agent)
                     if (
                         finalized.landed_evidence_id is not None
                         and finalized.landed_evidence_id == finalized.evidence_id
@@ -2925,7 +2960,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     health_kwargs["warnings"] = stray_draft_warnings
                 on_health_idle(**health_kwargs)
             store.clear_attempt(agent, head_id)
-            store.gc_attempts_below(agent, store.cursor(agent))
+            _gc_attempts(store, agent)
             # #7-fix-7: a clean retry that writes no live draft and sends no
             # direct reply (so neither _deliver_reply_draft branch above GC'd
             # it) would otherwise leave an earlier attempt's preserved
@@ -3290,7 +3325,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         if max_wall is not None and (clock() - start) >= max_wall:
             return turns                # wall timeout: never spin forever
         polls += 1
-        env = recv_api.poll(store, agent, scoped_request_id=rid)
+        env = _read_position_patiently(lambda: recv_api.poll(store, agent, scoped_request_id=rid), _stamp, sleep)
         record = env.get("record")
         scoped = env.get("scoped") or {}
         now = clock()

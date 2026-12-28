@@ -35,6 +35,7 @@ from agenttalk.store import (
     LOCK_WAIT_UNTIL_ENV,
     OPENER_KINDS,
     PROC_DEAD,
+    CursorUnreadable,
     LockContention,
     Message,
     _process_liveness,
@@ -732,7 +733,7 @@ def stuck_questions(ledger: dict, store) -> list[dict]:
     def position(agent):
         try:
             return store.cursor(agent)
-        except UnicodeError:    # a damaged file is "not passed": its card shows, and no other card is lost
+        except CursorUnreadable:    # #1237: unknown is "not passed": its card shows, and no other card is lost
             return ""
     rows = [{"agent": row["key"]["responder"], "request_id": row["key"]["correlation_id"],
              "requester": row["key"]["requester"],

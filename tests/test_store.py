@@ -16,6 +16,7 @@ from agenttalk import store as store_mod
 from agenttalk.store import (
     COMPOSING_INTENT_STALE_SECONDS,
     CONTROL_KINDS,
+    CursorUnreadable,
     KNOWN_KINDS,
     Message,
     OPENER_KINDS,
@@ -1514,16 +1515,21 @@ def test_bus_writes_survive_blocked_rename_in_sandbox(
     assert any(m.body == "hi from the sandbox" for m in got)
 
 
-def test_cursor_rejects_torn_id_biasing_to_duplicate(tmp_path: Path) -> None:
-    """cursor() must reject a torn/partial id (non-empty + not the id regex) as
-    no-cursor - biasing to re-seeing a message (duplicate), never skipping."""
+def test_cursor_rejects_torn_id_without_taking_it_for_nothing_read(tmp_path: Path) -> None:
+    """cursor() rejects a torn/partial id (non-empty + not the id regex). #1237: it raises, never "" (no-cursor),
+    which would deliver read messages again."""
     s = Store(tmp_path)
     s.init(["alpha"])
     cp = s.state_dir / "alpha.cursor"
-    cp.write_text("20260619-114133-097", encoding="utf-8")  # truncated id (a prefix)
-    assert s.cursor("alpha") == ""                          # treated as no-cursor
+    cp.write_text("20260619-114133-097", encoding="utf-8")  # truncated id (a prefix): a write may be under way
+    with pytest.raises(CursorUnreadable) as torn:
+        s.cursor("alpha")
+    assert torn.value.busy
     cp.write_text("garbage not an id", encoding="utf-8")
-    assert s.cursor("alpha") == ""
+    with pytest.raises(CursorUnreadable) as damaged:
+        s.cursor("alpha")
+    assert not damaged.value.busy
+    cp.write_text("", encoding="utf-8")  # the reset state: nothing read
     # a VALID id round-trips
     msg = s.send(sender="alpha", recipient="alpha", body="x")
     s.advance_cursor("alpha", msg.id)

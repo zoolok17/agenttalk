@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from agenttalk import web
-from agenttalk.store import LockContention, Store
+from agenttalk.store import CursorUnreadable, LockContention, Store
 from agenttalk.wrapper import loop, obligations
 from test_1310_blocked_answer import Seat, run_cli
 from test_1314_stopped_agent_visible import cards, gate_status, output
@@ -326,7 +326,8 @@ def test_an_unreadable_position_is_not_overwritten_to_try_it(held, monkeypatch):
 
     with monkeypatch.context() as patched:
         patched.setattr(Path, "read_text", read_text)
-        held.start()
+        with pytest.raises(CursorUnreadable):    # #1237: stops reported, never "nothing read"
+            held.start()
 
     assert cursor.read_bytes() == before
     assert hold(held)["reason"] == obligations.CURSOR_ACCOUNTING_UNAVAILABLE

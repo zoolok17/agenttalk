@@ -269,10 +269,15 @@ def test_a_dead_lettered_message_changes_nothing(halfway):
     _accepted(store, "--id", unread, moves=None)
 
 
-def test_a_good_id_repairs_a_position_the_old_fault_broke(halfway):
+def test_a_position_the_old_fault_broke_is_kept_and_named_not_overwritten(halfway, capsys):
+    """#1237 part 2a: the broken position is no longer read as "nothing read", so ack cannot compare and changes
+    nothing; a person restores the position."""
     store, _, unread = halfway
     (store.state_dir / "beta.cursor").write_text("rq-1", encoding="utf-8")
-    _accepted(store, "--id", unread, moves=unread)
+    before = _state(store)
+    capsys.readouterr()
+    assert _ack(store, "--id", unread) == 2
+    assert "Cannot read this agent's position" in capsys.readouterr().err and _state(store) == before
 
 
 def test_ack_without_an_id_moves_to_the_newest_message(halfway):
