@@ -141,10 +141,7 @@ def inherit(store, record, plan, *, capture=False, bundle=None, snapshot=None):
                     from agenttalk import printed_commands as pc
                     A._fail(close._damaged_lenses_text(prior) +
                             f" The new close {pc.shown(record.get('close_id'))} was created but not frozen; "
-                            "it cannot be used. "
-                            f"Move the unfrozen close {pc.shown(record.get('close_id'))} out of .agenttalk/closes; "
-                            "it was never frozen and no other close records its hash, so this drops nothing. "
-                            "While it stays, every later acceptance open in this store is refused. A fresh attempt "
+                            "it cannot be used, and it may stay where it is. A fresh attempt under a new id "
                             f"is refused the same way until {pc.shown(prior.get('close_id'))} is restored "
                             "or moved aside.",
                             close.HOLD_MALFORMED)

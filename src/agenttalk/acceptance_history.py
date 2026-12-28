@@ -107,8 +107,7 @@ def successor(store, *, parent_id, close_id, plan_file, project_repo, revision, 
     if before["status"] != close.PUBLISHED:
         A._fail("successor requires a published acceptance parent")
     if not close._stored_lenses_valid(before):
-        route = before.get("acceptance_route") or {}
-        caps = A.schema(route.get("schema_version"))
+        caps = A.schema(A._route(before)["schema_version"])
         text = (close._damaged_lenses_text(before) + " No successor can be built from it, and nothing was changed. "
                 "After restoring it, start the successor again")
         if caps.cold:

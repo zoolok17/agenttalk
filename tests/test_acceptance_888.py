@@ -157,10 +157,7 @@ def test_888_inherit_refuses_before_retaining(case_v3, capsys, entry):
     err = capsys.readouterr().err
     assert_guidance(err, entry, index)
     assert "next" in err and "not frozen" in err and "fresh attempt" in err
-    move = err.split("Move the unfrozen close ", 1)[1].split(";", 1)[0]
-    assert pc.shown("next") in move
-    assert pc.shown("attempt") not in move
-    assert "out of .agenttalk/closes" in move
+    assert "may stay where it is" in err and "Move the unfrozen close" not in err
     assert path.read_bytes() == saved
     assert not (blobs / prior_hash).exists()
     assert not (blobs / catalog_hash).exists()
@@ -194,8 +191,7 @@ def test_888_successor_inherits_damaged_sibling(case_v3, capsys, entry):
     assert close.load_close(case_v3["store"], "next")["acceptance_route"] == {"pending": True}
 
 
-@pytest.mark.parametrize("move_pending", [False, True])
-def test_888_restoration_steps_allow_a_fresh_attempt(case_v3, capsys, move_pending):
+def test_888_restoring_the_damaged_close_allows_a_fresh_attempt(case_v3, capsys):
     assert open_attempt(case_v3) == 0
     complete_v3(case_v3)
     publish_hold(case_v3)
@@ -204,25 +200,11 @@ def test_888_restoration_steps_allow_a_fresh_attempt(case_v3, capsys, move_pendi
     damage(case_v3, "damaged")
     capsys.readouterr()
     assert open_attempt(case_v3, "--id", "next") == 3
-    err = capsys.readouterr().err
-    guidance = err.split("was created but not frozen;", 1)[1]
+    assert "publish" not in capsys.readouterr().err.split("was created but not frozen;", 1)[1].lower()
     path.write_bytes(backup)
-    if move_pending:
-        if "Publish this close as HOLD" in guidance:
-            assert command(case_v3, "publish", "--id", "next", "--from", "lead", "--verdict", "hold",
-                           "--reason", "test recovery") == 3
-        else:
-            assert f"Move the unfrozen close {pc.shown('next')} out of .agenttalk/closes" in guidance
-            close.close_path(case_v3["store"], "next").replace(case_v3["inputs"] / "unfrozen-next.json")
-    capsys.readouterr()
-    rc = open_attempt(case_v3, "--id", "retry")
-    if move_pending:
-        assert rc == 0, capsys.readouterr().err
-        assert close.load_close(case_v3["store"], "retry")["acceptance_route"] != {"pending": True}
-    else:
-        assert rc == 3
-        assert "cold exposure audit unavailable" in capsys.readouterr().err
-    assert "publish" not in guidance.lower()
+    # the advice says the unfinished close may stay: it does (#898)
+    assert open_attempt(case_v3, "--id", "retry") == 0, capsys.readouterr().err
+    assert close.load_close(case_v3["store"], "retry")["acceptance_route"] != {"pending": True}
 
 
 def test_888_two_damaged_entries_counted():
