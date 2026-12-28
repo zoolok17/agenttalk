@@ -1,6 +1,5 @@
 """A damaged cursor or message must not silently lose or replay inbox work."""
 
-import sys
 from pathlib import Path
 
 import pytest
@@ -42,7 +41,6 @@ def test_ack_of_read_message_does_not_write_or_read_twice(team, monkeypatch):
     assert len(reads) == 1
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="requires Windows case-insensitive file lookup")
 def test_ack_of_uppercase_extension_does_not_hide_older_unread(team):
     first = team.send(sender="alpha", recipient="beta", body="older unread")
     second = team.send(sender="alpha", recipient="beta", body="renamed file")
@@ -51,7 +49,8 @@ def test_ack_of_uppercase_extension_does_not_hide_older_unread(team):
     uppercase = team.messages_dir / f"{second.id}.JSON"
     canonical.replace(intermediate)
     intermediate.replace(uppercase)
-    assert canonical.exists(), "Windows case-insensitive lookup was not exercised"
+    if not canonical.exists():  # only a disk that ignores capitals (Windows, the macOS default) finds it
+        pytest.skip("this disk tells capitals apart, so the lowercase name does not resolve")
     visible = [m.id for m in team.unread_for("beta")]
     assert first.id in visible
     assert second.id not in visible
