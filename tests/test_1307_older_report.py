@@ -346,3 +346,18 @@ def test_a_new_name_needs_no_look_at_the_folder(tmp_path, monkeypatch):
 
     assert not Path(row["draft_path"]).exists()
     assert {path: path.read_bytes() for path in older} == older
+
+
+def test_a_later_name_is_no_longer_than_the_second_one(tmp_path, monkeypatch):
+    """No hard links on this disk: each stop needs another file, and its name must stay one that Windows takes."""
+    draft = tmp_path / ("20261228-000000-000000-ab-d." + "a" * 32 + ".txt")
+    draft.write_bytes(b"report 0")
+    row = {"draft_path": str(draft)}
+    monkeypatch.setattr(os, "link", lambda *_a, **_k: (_ for _ in ()).throw(OSError(95, "no hard links")))
+    names = []
+    for number in range(1, 26):
+        assert obligations.DetectionCommitGate._put_report_aside(None, row)
+        names.append(Path(row["draft_path"]).name)
+        Path(row["draft_path"]).write_bytes(b"report %d" % number)
+    assert {len(name) for name in names} == {len(draft.name) + 9} and len(set(names)) == 25, names
+    assert all(name.startswith(draft.stem + "-") for name in names)    # the notice finds them by this beginning
