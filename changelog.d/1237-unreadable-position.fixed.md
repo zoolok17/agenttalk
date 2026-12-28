@@ -8,8 +8,10 @@
   looks half-written, agenttalk looks again a few times within 150 milliseconds. When it is about to pick the next message
   or save a finished one, the wrapper then keeps trying once a second, without a turn, for up to 30 seconds. After that it stops and reports the error, so you can fix access or
   restore a copy you know is good. If a turn had already finished when this happens, the wrapper writes that down
-  first, so after a restart it finishes saving that turn and never runs it again. A one-time reviewer marks its
-  question read only after the read position could be read. A missing file still means "nothing read yet". An empty
+  first, so after a restart it finishes saving that turn and never runs it again. A one-time reviewer (a wrapped
+  agent started for one question) whose turn has finished still marks that question read, because the mark is its
+  only note that the turn is done and it does not change the read position. It then stops with the error, which
+  says that only that question was marked read, and after a restart it does not run the question again. A missing file still means "nothing read yet". An empty
   file gets one more look and, if it is still empty, also means "nothing read yet", as before.
   - Limits that stay for now: an empty file cannot tell a deliberate reset from a write that was cut off, so that
     case can still deliver messages again. Two programs that write the same agent's position at the same moment can

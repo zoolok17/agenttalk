@@ -214,7 +214,6 @@ def commit(store, agent: str, record: dict) -> None:
     the per-thread seen pointer (never the global cursor, never closes the thread).
     """
     if record.get("mode") == SCOPED:
-        store.cursor(agent)  # #1237: no thread is marked read while the global position cannot be read
         store.mark_thread_seen(agent, record["scoped"]["request_id"], record["id"])
     else:
         store.advance_cursor(agent, record["id"])

@@ -154,6 +154,7 @@ def _contention_backoff(attempt: int) -> float:
 # again, once a second, for at most this many seconds; then the run ends with the error, reported and repairable.
 CURSOR_UNREADABLE_WAIT = 30.0
 CURSOR_UNREADABLE_PAUSE = 1.0
+ONE_SHOT_MARKED = "only the question whose turn just finished was marked read"  # what a one-shot stop says
 
 
 def _read_position_patiently(step: Callable[[], object], beat: Callable[[], None], sleep: Callable[[float], None],
@@ -3785,8 +3786,12 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                     sleep(fail_sleep)
                     fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                     continue
-            else:   # SCOPED: thread-seen only, after the position is read (#1237: held while it may be written)
-                _read_position_patiently(lambda rec=record: recv_api.commit(store, agent, rec), _stamp, sleep, clock)
+            else:
+                recv_api.commit(store, agent, record)   # SCOPED: thread-seen only
+                try:  # #1237: the mark records the finished turn, so a restart never drives it; now read the position
+                    _read_position_patiently(lambda: store.cursor(agent), _stamp, sleep, clock)
+                except CursorUnreadable as exc:
+                    raise CursorUnreadable(exc.path, exc.why, busy=exc.busy, marked=ONE_SHOT_MARKED) from exc
             missing_answer.notify(store, agent, record, gate=legacy_gate_resolution,
                                   told=record.get("warned"), sleep=sleep)
             _runtime_idle()

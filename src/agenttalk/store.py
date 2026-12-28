@@ -410,10 +410,10 @@ class CursorUnreadable(ValueError):
     """#1237: an agent's read position cannot be read. It is never taken for "nothing read". ``busy``: it may read
     at a later look (a write that may still be under way, or a file another program holds)."""
 
-    def __init__(self, path: Path, why: str, *, busy: bool) -> None:
-        super().__init__(f"Cannot read this agent's position ({pc.line(str(path))}: {why}); nothing was marked "
-                         "read. Check access or restore a known-good copy.")
-        self.busy = busy
+    def __init__(self, path: Path, why: str, *, busy: bool, marked: str = "nothing was marked read") -> None:
+        super().__init__(f"Cannot read this agent's position ({pc.line(str(path))}: {why}); {marked}. Check access "
+                         "or restore a known-good copy.")
+        self.busy, self.path, self.why = busy, path, why
 
 
 def _held_file(folder: Path) -> Path:

@@ -16,7 +16,7 @@ import pytest
 
 from agenttalk import cli
 from agenttalk import store as store_mod
-from agenttalk.store import Store
+from agenttalk.store import CursorUnreadable, Store
 from agenttalk.wrapper import loop, obligations, recv_api
 
 CANNOT = "Cannot read this agent's position"
@@ -365,14 +365,15 @@ def test_a_finished_turn_whose_position_cannot_be_saved_is_not_driven_again_afte
     assert team.cursor("beta") == msg.id and team.attempt_record("beta", msg.id) is None
 
 
-def test_scoped_turn_is_not_marked_read_while_the_position_cannot_be_read(team, monkeypatch, run_loop):
-    """Review P1-2. Before, the thread was marked read although the position could not be read."""
+def test_scoped_turn_is_marked_read_and_the_stop_says_so_while_the_position_cannot_be_read(team, monkeypatch, run_loop):
+    """Review P1-2, round 2: the one-time reviewer's mark is its record of the finished turn, so it is written; the
+    run then stops, and its error says that this question was marked read (before, the run said nothing)."""
     msg = team.send(sender="alpha", recipient="beta", kind="question", body="work", meta={"request_id": "r-1"})
     broken = []
     _pauses(monkeypatch)
     _unreadable(monkeypatch, team, when=lambda: bool(broken))
     drive = Drive(then=lambda: broken.append(True))
-    with pytest.raises(store_mod.CursorUnreadable):
+    with pytest.raises(store_mod.CursorUnreadable, match=loop.ONE_SHOT_MARKED):
         run_loop(
             team,
             "beta",
@@ -383,7 +384,7 @@ def test_scoped_turn_is_not_marked_read_while_the_position_cannot_be_read(team, 
             max_turns=1,
             only_request_id="r-1",
         )
-    assert drive.bodies == ["work"] and team.thread_seen("beta", "r-1") != msg.id
+    assert drive.bodies == ["work"] and team.thread_seen("beta", "r-1") == msg.id
 
 
 def test_scoped_mark_waits_for_the_position_and_then_marks(team, monkeypatch, run_loop):
@@ -429,3 +430,55 @@ def test_the_wait_for_a_write_in_progress_is_counted_by_elapsed_time(team, monke
     with pytest.raises(store_mod.CursorUnreadable, match="write may still be under way"):
         run_loop(team, "beta", Drive(), clock=clock, sleep=waits.append, max_polls=3)
     assert sum(waits) < loop.CURSOR_UNREADABLE_WAIT
+
+
+# ------------------------------------------- round 2 review: a finished one-shot turn is not driven again (codex-rev)
+
+
+@pytest.mark.parametrize("use_gate", [False, True])
+def test_completed_one_shot_is_not_repeated(tmp_path, monkeypatch, use_gate):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.send(sender="alpha", recipient="beta", kind="question", body="work", meta={"request_id": "r1"})
+    if use_gate:
+        store.write_waiting(
+            "beta", {"mode": "wrapper-loop", "wrapper_generation": "w1", "wait_token": "w1", "pid": 1234}
+        )
+
+    def gate():
+        return obligations.DetectionCommitGate.from_environment(store, "beta", fence="w1") if use_gate else None
+
+    broken = [False]
+    real = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path == store.state_dir / "beta.cursor" and broken[0]:
+            raise PermissionError(13, "denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(store_mod.time, "sleep", lambda _: None)
+    calls = []
+
+    def drive(record):
+        calls.append(record["body"])
+        if len(calls) == 1:
+            broken[0] = True
+        return loop.DriveOutcome(ok=True)
+
+    with pytest.raises(CursorUnreadable):
+        loop.run_loop(
+            store,
+            "beta",
+            drive,
+            commit_gate=gate(),
+            sleep=lambda _: None,
+            max_polls=5,
+            max_turns=1,
+            only_request_id="r1",
+        )
+    broken[0] = False
+    loop.run_loop(
+        store, "beta", drive, commit_gate=gate(), sleep=lambda _: None, max_polls=5, max_turns=1, only_request_id="r1"
+    )
+    assert calls == ["work"]
