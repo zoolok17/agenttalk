@@ -118,6 +118,7 @@ import threading
 import time
 import urllib.parse
 from collections import Counter, deque
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -126,6 +127,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from agenttalk import __version__
+from agenttalk import wrapper_runtime
 from agenttalk import attention as _attention
 from agenttalk import avatars as _avatars
 from agenttalk import capacity as _capacity
@@ -1839,6 +1841,28 @@ def _agent_entries(store: Store, cfg: dict, msgs: list[Message],
     return out
 
 
+_turn_lock = threading.Lock()
+_turn_reads: dict[Path, Future] = {}
+
+
+def _page_turns(store: Store, agents: list[dict]) -> dict:
+    """Share only in-flight checks. Never reuse a completed turn on a later refresh."""
+    mine = Future()
+    with _turn_lock:
+        pending = _turn_reads.setdefault(store.root, mine)
+    if pending is mine:
+        results = {}
+        try:
+            for agent in agents:
+                name = agent["name"]
+                results[name] = wrapper_runtime.observe_turn(store.state_dir, name)[1]
+        finally:
+            mine.set_result(results)
+            with _turn_lock:
+                del _turn_reads[store.root]
+    return pending.result()
+
+
 def _root_state(desc: RootDescriptor,
                 history: "HealthTimelineRing | None" = None, snapshots=None) -> dict:
     """One root's full snapshot — or its degraded errors-as-data form.
@@ -1922,6 +1946,10 @@ def _root_state(desc: RootDescriptor,
             threads_rows=threads_rows, owned_domains=owned_domains,
             avatar_prefs=avatar_prefs, history=history, root_label=label,
             managed_loop=managed_loop, cli_child_verdicts=cli_child_verdicts)
+        turns = _page_turns(store, out["agents"])
+        for agent in out["agents"]:
+            if facts := turns.get(agent["name"]):
+                agent["turn_facts"] = facts
         out["retired"] = store.retired_agents()
         out["threads"] = threads_rows
         out["broadcasts"] = broadcasts

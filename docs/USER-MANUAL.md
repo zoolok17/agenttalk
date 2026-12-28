@@ -369,6 +369,20 @@ is still the total. Use `unread_messages` to check for messages and
 `unread_control` to count notices. Checking these counts leaves the read
 position unchanged.
 
+For a wrapped agent, `status`, `doctor` and both dashboards also show what
+agenttalk can verify about the current turn. “AI program running” means
+the program agenttalk started is still present. Its start time stays fixed
+as the last reported progress changes. A quiet program may still be busy.
+If that program ends, another program may carry on the work. “Cannot tell”
+means agenttalk could not verify which program is running. Waiting and a
+successful finish are shown separately.
+
+In `status --json`, look for `turn_facts` on the agent. The same object
+appears in the dashboard data and under `data` in the agent's `doctor`
+heartbeat check. It contains `state` and `text`. For a running program,
+`started_at` and `last_progress_at` give UTC times when known and are
+`null` otherwise. Agents without a turn record omit `turn_facts`.
+
 Use `recv` to peek and `drain` to consume:
 
 ```powershell

@@ -2004,6 +2004,11 @@
   }
 
   // Agent Card (clickable -> Agent Detail).
+  function appendTurn(node, agent) {
+    var text = agent.turn_facts && agent.turn_facts.text;
+    if (typeof text === 'string') node.appendChild(titled(el('div', 'tc-agent-role', text), text));
+  }
+
   function agentCard(root, a) {
     var info = agentStateInfo(a);
     var card = el('div', 'tc-agent-card');
@@ -2045,6 +2050,7 @@
       { nullText: 'no hb', noHb: info.noHb,
         title: "Last check-in (heartbeat) — how long since this agent reported it's alive; \"no hb\" = it hasn't" }));
     card.appendChild(r4);
+    appendTurn(card, a);
 
     // Row 5: RATE + CTX mini-meters (v0.76.0: hover explains what each gauge means).
     var meters = el('div', 'tc-agent-meters');
@@ -4254,6 +4260,7 @@
         { prefix: 'since ' }));
     }
     hInfo.appendChild(metaRow);
+    appendTurn(hInfo, a);
     headerCard.appendChild(hInfo);
     headerCard.appendChild(el('div', 'tc-spacer'));
 

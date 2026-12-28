@@ -602,6 +602,10 @@
     // already computed against that reading, not the live clock), and says so - never a frozen
     // number presented as if it were current.
     if (ctx.asOfLabel) view.line += ' · as of ' + ctx.asOfLabel;
+    if (isObj(agent.turn_facts) && typeof agent.turn_facts.text === 'string') {
+      view.turnText = agent.turn_facts.text + (ctx.asOfLabel ? ' · as of ' + ctx.asOfLabel : '');
+      view.title += ' · ' + view.turnText;
+    }
     return view;
   }
 
