@@ -2579,7 +2579,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             if (wrapper_generation is not None
                     and isinstance(promoted_gen, str) and promoted_gen
                     and promoted_gen != wrapper_generation and head_id not in config_blocked_ids
-                    and missing_answer.withdrawn(store, agent, record) is False):
+                    and missing_answer.withdrawn(store, agent, record) is not True):
                 reprobe_generation_consumed = wrapper_generation
             else:
                 config_blocked_ids.add(head_id)

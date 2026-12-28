@@ -304,8 +304,8 @@ def test_manually_closed_head_can_cost_one_turn(team):
     assert team.cursor("beta") >= head.id
 
 
-@pytest.mark.parametrize("withdrawn", [False, True])
-def test_repeated_launch_failures_keep_their_existing_restart_limit(team, monkeypatch, withdrawn):
+@pytest.mark.parametrize("history", ["open", "withdrawn", "damaged"])
+def test_repeated_launch_failures_keep_their_existing_restart_limit(team, monkeypatch, history):
     head = team.send(sender="lead", recipient="beta", kind="task", body="work", meta={"request_id": "r1"})
     never_started = loop.DriveOutcome(ok=False, failure_class=loop.CLASS_AMBIGUOUS,
                                       summary=f"{loop.NEVER_STARTED_SUMMARY_PREFIX}: missing executable")
@@ -313,10 +313,15 @@ def test_repeated_launch_failures_keep_their_existing_restart_limit(team, monkey
     assert start(team, never_started) == [head.id, head.id]
     saved = team.attempt_record("beta", head.id)
     assert saved["promoted_by_generation"]
-    if withdrawn:
+    if history == "withdrawn":
         withdraw(team)
         assert start(team) == []
         assert team.attempt_record("beta", head.id) == saved
+    elif history == "damaged":
+        later = team.send(sender="beta", recipient="lead", kind="message", body="unrelated")
+        (team.messages_dir / f"{later.id}.json").write_bytes(b"{")
+        assert missing_answer.withdrawn(team, "beta", recv_api.next_record(team, "beta")) is None
+        assert start(team) == [head.id]
     else:
         assert start(team, never_started) == [head.id]
         assert start(team) == [head.id]
