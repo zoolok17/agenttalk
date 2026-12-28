@@ -1157,7 +1157,7 @@ def project_coordination_availability(
             "subtype": "malformed_liveness",
             "evidence_code": health_reason,
         }
-    if plan_state == "LAUNCHING":
+    if plan_state == "LAUNCHING" and plan.get("action") not in (WARN_ONLY, BACKOFF_WAIT):
         return {
             "agent": name,
             "state": AVAILABILITY_UNKNOWN,
@@ -8661,6 +8661,13 @@ def build_report(store: Store, *, now_epoch: float,
         )
         if unreadable:
             heartbeat_evidence = HEARTBEAT_EVIDENCE_UNREADABLE
+        try:
+            store.health_path(a).stat()
+            health_record_present = True
+        except FileNotFoundError:
+            health_record_present = False
+        except OSError:
+            health_record_present = True
         stale = hb_age is None or hb_age > threshold_a
         health = store.read_health(
             a,
@@ -8679,6 +8686,7 @@ def build_report(store: Store, *, now_epoch: float,
             "heartbeat_age_seconds": hb_age,
             "heartbeat_stale": stale,
             "heartbeat_evidence": heartbeat_evidence,
+            "health_record_present": health_record_present,
             "stuck_after_seconds": threshold_a,
             "health": health,
             "waiting": marker is not None,
@@ -8696,7 +8704,7 @@ def build_report(store: Store, *, now_epoch: float,
             "session_id": st.get("session_id"),  # supervisor-local; None unless state passed
         }
         sup_agent = sup_agents.get(a) if isinstance(sup_agents.get(a), dict) else {}
-        if bool(sup_agent.get("wrapped", False)):
+        if bool(sup_agent.get("wrapped", False)) or heartbeat_evidence == HEARTBEAT_EVIDENCE_MISSING:
             agents[a]["wrapper_runtime"] = runtime_obs.read_runtime(
                 store.state_dir,
                 a,
@@ -9392,6 +9400,26 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
         readiness_fails = 0   # readiness REACHED -> clear the give-up counter
     in_grace = launching and (not readiness_seen) and now_epoch < grace_until
 
+    runtime_view = rpt.get("wrapper_runtime")
+    first_start = (
+        rpt.get("heartbeat_evidence") == HEARTBEAT_EVIDENCE_MISSING
+        and rpt.get("health_record_present") is not True
+        and isinstance(runtime_view, dict)
+        and runtime_view.get("status") == runtime_obs.STATUS_ABSENT
+        and runtime_view.get("error") == "missing"
+        and all(type(st.get(key, False)) is bool for key in (
+            "launched", "launching", "readiness_seen", "resume_available",
+        ))
+        and st.get("last_launch_epoch") is None
+        and not any(st.get(key) for key in (
+            "launched", "launching", "readiness_seen", "resume_available",
+            "launcher_pid", "brain_pid", "managed_pids", "pending_launch_record", "owned_process_tree",
+            "revoked_wrapper_runtime", "runtime_wrapper_generation", "session_id",
+            "readiness_fails", "restart_budget_relaunches", "restart_budget_hold",
+            "consumed_rids",
+        ))
+    )
+
     runtime_record = (
         liveness.get("runtime_record")
         if isinstance(liveness.get("runtime_record"), dict)
@@ -9937,6 +9965,8 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
             + pc.cmd("agenttalk request-restart --for {n}", n=name)
         )
         if not runtime_valid:
+            if first_start:
+                return _result(NONE, state="CLI_CHILD_UNKNOWN", reason=f"not started yet; run `{remediation}`")
             return _result(
                 NONE,
                 state="CLI_CHILD_UNKNOWN",
@@ -10292,9 +10322,10 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
             nxt["last_warn_epoch"] = now_epoch
             return _result(
                 WARN_ONLY,
-                state=child_recovery_state or "STUCK_OR_DEAD",
+                state="LAUNCHING" if first_start else child_recovery_state or "STUCK_OR_DEAD",
                 notify=True,
                 reason=(
+                    "protected agent not started yet - start it yourself" if first_start else
                     f"protected agent {child_recovery_reason} - recover manually"
                     if child_recovery_reason is not None
                     else "protected agent heartbeat stale - recover manually"
@@ -10325,10 +10356,10 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
                                "confirm stuck; not killed")
             if now_epoch - last_warn >= suspect_interval:
                 nxt["last_warn_epoch"] = now_epoch
-                return _result(SUSPECT_WARN, state="ACTIVE_OR_BUSY",
-                               notify=unsafe_low_codex, reason=warn_reason)
-            return _result(NONE, state="ACTIVE_OR_BUSY",
-                           reason="suspect (warn rate-limited)")
+                return _result(SUSPECT_WARN, state="LAUNCHING" if first_start else "ACTIVE_OR_BUSY",
+                               notify=unsafe_low_codex, reason="not started yet" if first_start else warn_reason)
+            return _result(NONE, state="LAUNCHING" if first_start else "ACTIVE_OR_BUSY",
+                           reason="not started yet" if first_start else "suspect (warn rate-limited)")
         # RESTART BUDGET HOLD: sticky until an audited restart-request or
         # operator clear (section 0); neither backoff expiry nor health lifts it.
         if budget_hold is not None:
@@ -10375,6 +10406,12 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
             kt = _targets(include_launcher=True)
             barrier_state = _barrier_backoff_state()
             _relaunch_state()
+            if first_start:
+                nxt["consecutive_fails"] = fails
+                nxt["backoff_next_epoch"] = backoff_next
+                return _result(RELAUNCH, state="LAUNCHING", reason="first start",
+                               kill_first=bool(kt), kill_orphans=True, kill_targets=kt,
+                               barrier_state=barrier_state)
             nxt["readiness_fails"] = (readiness_fails + 1) if never_ready else 1
             # Charged only in next_state: a launch-barrier refusal applies
             # barrier_state instead and costs no budget.
@@ -10390,8 +10427,9 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
                            barrier_state=barrier_state)
         return _result(
             BACKOFF_WAIT,
-            state=child_recovery_state or "STUCK_OR_DEAD",
+            state="LAUNCHING" if first_start else child_recovery_state or "STUCK_OR_DEAD",
             reason=(
+                f"first start did not go through; next try at {backoff_next:.0f}" if first_start else
                 f"{child_recovery_reason}; backing off until {backoff_next:.0f}"
                 if child_recovery_reason is not None
                 else f"heartbeat stale; backing off until {backoff_next:.0f}"
