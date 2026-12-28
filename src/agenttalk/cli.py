@@ -16923,10 +16923,17 @@ def _skip_advice(store, agent: str, mid) -> str:
     with contextlib.suppress(Exception):
         if isinstance(by := (store.attempt_record(agent, mid) or {}).get("promoted_by_generation"), str) and by:
             return ""
-    return (f"\nIf {agent} parks on the same message again, skip it with the command at the end. An agent in a "
-            "wrapped turn is refused it and asks the person. If a managed lead loop owns the mailbox, have the person "
-            "stop its supervisor first if one runs, then stop the controller, and run the command once the mailbox "
-            "is released. Only after it succeeds, restart what you stopped and have the work sent again. To skip: "
+    held = True    # the two calls that refuse the command (_guard_lead_loop_consumer); unreadable counts as held
+    with contextlib.suppress(Exception):
+        held = store.is_managed_lead_loop(agent) and store.lead_loop_active_owner(agent) is not None
+    again, steps = " and have the work sent again", ""
+    if held:
+        again, steps = "", ("If a managed lead loop owns the mailbox, have the person stop its supervisor first if "
+                            "one is running, then stop the controller. Run the skip command once the controller has "
+                            "released the mailbox. Only after it succeeds, restart what you stopped and have the work "
+                            "sent again. ")
+    return (f"\nIf {agent} parks on the same message again, skip that message{again}. An agent in a wrapped turn is "
+            f"refused this command and asks the person to run it. {steps}To skip: "
             + pc.cmd("agenttalk ack --for {n} --id {m}", n=agent, m=mid))
 
 

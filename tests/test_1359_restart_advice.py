@@ -233,9 +233,14 @@ def test_the_skip_command_of_a_parked_notice_lets_the_agent_take_the_next_messag
             assert command == ["agenttalk", "ack", "--for", "beta", "--id", stuck.id]
             skip = ["--root", str(store.root), *command[1:]]
             if held:
-                assert "run the command once the mailbox is released" in notices[0].body
+                assert notices[0].body.count("have the work sent again") == 1
+                assert "Only after it succeeds, restart what you stopped and have the work sent again. To skip: " in (
+                    notices[0].body)
                 assert cli.main(skip) == 7 and store.cursor("beta") < stuck.id
                 assert store.release_lead_loop_lease("beta", lease_id="controller")
+            else:
+                assert "lead loop" not in notices[0].body
+                assert "skip that message and have the work sent again. " in notices[0].body
             assert cli.main(skip) == 0
 
     loop.run_loop(store, "beta", drive, sleep=while_parked, clock=lambda: 0.0, max_polls=6, wrapper_generation="one",
@@ -252,3 +257,14 @@ def test_a_damaged_retry_marker_does_not_hide_the_skip_command(tmp_path, monkeyp
     monkeypatch.setattr(Store, "attempt_record", lambda *_args: {"promoted_by_generation": marker})
     _reader, body = _notice(store, "parked", "beta")
     assert "To skip: agenttalk ack --for beta --id " in body, body
+
+
+def test_a_lead_loop_check_that_cannot_be_read_prints_the_steps(tmp_path, monkeypatch):
+    store = _team(tmp_path, monkeypatch, liaison="desk")
+
+    def fail(*_args):
+        raise OSError("cannot read")
+
+    monkeypatch.setattr(Store, "is_managed_lead_loop", fail)
+    _reader, body = _notice(store, "parked", "beta")
+    assert "If a managed lead loop owns the mailbox" in body and "To skip: agenttalk ack --for beta" in body, body
