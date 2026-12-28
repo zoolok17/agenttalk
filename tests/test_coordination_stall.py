@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -163,6 +162,14 @@ def test_wrapped_explicit_wait_to_down_peer_emits_one_plain_stall(tmp_path: Path
         "Reassign the request or restore dev-2."
     )
     assert item["advisory"] is True
+
+
+def test_never_started_peer_is_not_claimed_unavailable(tmp_path: Path) -> None:
+    store, config = _team(tmp_path)
+    _open_wait(store)
+    _poll_availability(store, config)
+    _poll_availability(store, config, now=NOW + 1)
+    assert _snapshot(store, config)["items"] == []
 
 
 @pytest.mark.parametrize(
@@ -531,7 +538,10 @@ def test_hmac_invalid_opener_cannot_establish_a_wait_edge(
     assert _snapshot(store, config)["items"] == []
 
 
-def test_manual_scoped_wait_remains_supported(tmp_path: Path) -> None:
+def test_manual_scoped_wait_remains_supported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(supervisor, "_process_alive", lambda pid: pid == 4242)
+    monkeypatch.setattr(stalls, "_process_alive", lambda pid: pid == 4242)
+    monkeypatch.setattr("agenttalk.store._process_alive", lambda pid: pid == 4242)
     store, config = _team(tmp_path)
     rid = "q-manual"
     store.send(
@@ -545,7 +555,7 @@ def test_manual_scoped_wait_remains_supported(tmp_path: Path) -> None:
         "codex",
         {
             "agent": "codex",
-            "pid": os.getpid(),
+            "pid": 4242,
             "kind": "scoped",
             "to_request": rid,
             "wait_token": "manual-wait",

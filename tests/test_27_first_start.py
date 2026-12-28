@@ -1,7 +1,9 @@
 import json
+from pathlib import Path
 
 import pytest
 
+from agenttalk import cli
 from agenttalk import supervisor as sup
 from agenttalk import wrapper_runtime as runtime
 from agenttalk.store import Store
@@ -134,3 +136,91 @@ def test_first_start_event_file_has_no_recovery_words(tmp_path):
     sup.append_supervisor_events(store, [sup._decision_event("invented", plan, now_epoch=1000)])
     contents = sup.supervisor_events_path(store).read_text(encoding="utf-8").lower()
     assert not any(word in contents for word in ("stuck", "dead", "stop", "restart"))
+
+
+def test_refused_first_launch_uses_existing_backoff_schedule():
+    cfg = {
+        "agents": {"invented": {"auto_restart": True, "activity_hook": True}},
+        "backoff": {"base_seconds": 30, "cap_seconds": 900, "reset_after_seconds": 180},
+    }
+    report = {
+        "agents": {
+            "invented": {
+                "heartbeat_evidence": "missing",
+                "heartbeat_stale": True,
+                "wrapper_runtime": {"status": "absent", "error": "missing"},
+            }
+        }
+    }
+    state = {"agents": {}}
+    actions = []
+    for now in (1000, 1030, 1060, 1090, 1200):
+        decision = sup.plan_actions(report, state, cfg, now_epoch=now, snapshot=[])["agents"]["invented"]
+        actions.append(decision["action"])
+        if now == 1000:
+            assert decision["next_state"]["consecutive_fails"] == 0
+            assert decision["barrier_state"]["consecutive_fails"] == 1
+            assert decision["barrier_state"]["backoff_next_epoch"] == 1030
+        state["agents"]["invented"] = decision.get("barrier_state", decision["next_state"])
+    assert actions == [sup.RELAUNCH, sup.STUCK_RECOVER, sup.BACKOFF_WAIT, sup.STUCK_RECOVER, sup.BACKOFF_WAIT]
+
+
+@pytest.mark.parametrize("content", ['{"state":"crashed_or_exited"}', "{broken"])
+def test_existing_health_file_is_not_treated_as_first_start(tmp_path, content):
+    store = Store(tmp_path)
+    store.init(["invented"])
+    store.health_path("invented").write_text(content, encoding="utf-8")
+    cfg = {"agents": {"invented": {"auto_restart": True, "activity_hook": True}}}
+    report = sup.build_report(store, now_epoch=1000, supervisor_config=cfg, state={})
+    plan = sup.plan_actions(report, {}, cfg, now_epoch=1000, snapshot=[])["agents"]["invented"]
+    assert plan["action"] == sup.STUCK_RECOVER
+    assert plan["state"] == "STUCK_OR_DEAD"
+
+
+def test_unreadable_health_file_is_not_treated_as_first_start(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["invented"])
+    health_path = store.health_path("invented")
+    original_stat = Path.stat
+
+    def stat(path, *args, **kwargs):
+        if path == health_path:
+            raise PermissionError("unreadable health record")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    cfg = {"agents": {"invented": {"auto_restart": True, "activity_hook": True}}}
+    report = sup.build_report(store, now_epoch=1000, supervisor_config=cfg, state={})
+    plan = sup.plan_actions(report, {}, cfg, now_epoch=1000, snapshot=[])["agents"]["invented"]
+    assert plan["action"] == sup.STUCK_RECOVER
+    assert plan["state"] == "STUCK_OR_DEAD"
+
+
+def test_plan_command_reports_first_start_without_an_activity_hook(tmp_path, capsys):
+    store = Store(tmp_path)
+    store.init(["invented"])
+    config = {"root": str(tmp_path), "agents": {"invented": {"auto_restart": True, "cli": "codex"}}}
+    (store.dir / "supervisor.json").write_text(json.dumps(config), encoding="utf-8")
+    state = store.dir / "supervisor-state.json"
+    state.write_text(json.dumps({"agents": {"invented": {}}}), encoding="utf-8")
+    snapshot = store.dir / "supervisor-snapshot.json"
+    snapshot.write_text("[]", encoding="utf-8")
+    assert (
+        cli.main(
+            [
+                "--root",
+                str(tmp_path),
+                "supervise",
+                "--plan",
+                "--state-file",
+                str(state),
+                "--snapshot-file",
+                str(snapshot),
+                "--now",
+                "1000",
+            ]
+        )
+        == 0
+    )
+    plan = json.loads(capsys.readouterr().out)["agents"]["invented"]
+    assert (plan["action"], plan["state"], plan["reason"]) == (sup.SUSPECT_WARN, "LAUNCHING", "not started yet")

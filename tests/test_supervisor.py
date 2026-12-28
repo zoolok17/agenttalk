@@ -5142,7 +5142,8 @@ def test_supervise_plan_exact_generated_command_runs(tmp_path: Path, capsys) -> 
     assert rc == 0
     plan = json.loads(capsys.readouterr().out)   # must be valid JSON
     assert plan["agents"]["worker"]["action"] == sup.SUSPECT_WARN
-    assert plan["agents"]["worker"]["state"] == "ACTIVE_OR_BUSY"
+    assert plan["agents"]["worker"]["state"] == "LAUNCHING"
+    assert plan["agents"]["worker"]["reason"] == "not started yet"
 
 
 def _pick_powershell() -> str | None:

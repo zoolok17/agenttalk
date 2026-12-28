@@ -8661,6 +8661,13 @@ def build_report(store: Store, *, now_epoch: float,
         )
         if unreadable:
             heartbeat_evidence = HEARTBEAT_EVIDENCE_UNREADABLE
+        try:
+            store.health_path(a).stat()
+            health_record_present = True
+        except FileNotFoundError:
+            health_record_present = False
+        except OSError:
+            health_record_present = True
         stale = hb_age is None or hb_age > threshold_a
         health = store.read_health(
             a,
@@ -8679,6 +8686,7 @@ def build_report(store: Store, *, now_epoch: float,
             "heartbeat_age_seconds": hb_age,
             "heartbeat_stale": stale,
             "heartbeat_evidence": heartbeat_evidence,
+            "health_record_present": health_record_present,
             "stuck_after_seconds": threshold_a,
             "health": health,
             "waiting": marker is not None,
@@ -9360,6 +9368,7 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
     runtime_view = rpt.get("wrapper_runtime")
     first_start = (
         rpt.get("heartbeat_evidence") == HEARTBEAT_EVIDENCE_MISSING
+        and rpt.get("health_record_present") is not True
         and isinstance(runtime_view, dict)
         and runtime_view.get("status") == runtime_obs.STATUS_ABSENT
         and runtime_view.get("error") == "missing"
@@ -10360,7 +10369,7 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
                 }
                 return _budget_hold_result()
             kt = _targets(include_launcher=True)
-            barrier_state = copy.deepcopy(nxt) if first_start else _barrier_backoff_state()
+            barrier_state = _barrier_backoff_state()
             _relaunch_state()
             if first_start:
                 nxt["consecutive_fails"] = fails
