@@ -1311,6 +1311,8 @@ or `--tags` implies lesson-only retrieval; combining either with a non-lesson
 Reading only lessons (`--type lesson`, `--scope` or `--tags`) does not. When Git cannot read the
 repository, pointer notes with a base commit, or with a file, symbol or commit anchor, count as stale
 and are left out; add `--include-stale` to see them with the reason.
+Lessons left out only because the description of their area changed are counted under the result of
+`search`; confirm them with `knowledge curate verify`, or for a shipped pack load it again.
 
 Mixed `--json` returns `knowledge-view-v1` with separate `notes`, `lessons`,
 pre-limit `totals`, `truncation`, and `problems`. Explicit `--type ... --json`

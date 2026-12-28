@@ -43,7 +43,7 @@ import json
 import re
 import shutil
 import subprocess  # nosec B404 - one fixed read-only git argv, shell disabled
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -520,12 +520,15 @@ def load(store, name: str, *, registry: RegistryHashes, now: datetime | None = N
                 latest = view["latest"]
                 if _retracted_by_loader(latest) or not kn.is_curated(latest):
                     action = "published"                    # reopen our own retraction, or finish a cut-short load
-                elif _matches(latest, lesson):
+                elif _matches(latest, lesson) and latest.get("domain_definition_hash") == hashes[1]:
                     report.unchanged.append(key)
                     keys[key] = _ledger_entry(latest, lesson.source_hash, _STATE_LOADED)
                     continue
                 else:
                     action = "updated"
+                    if _matches(latest, lesson):            # only the area changed: the dates stay
+                        due = kn._parse_iso_datetime(latest["lesson"]["review_after"], "review_after")
+                        lesson = replace(lesson, confirmed_at=due - timedelta(days=REVIEW_AFTER_DAYS))
             publish, curate = _publish_events(lesson, hashes=hashes, at=at)
             writes.extend([publish, curate])
             keys[key] = _ledger_entry(publish, lesson.source_hash, _STATE_LOADED)
@@ -600,8 +603,8 @@ def unload(store, name: str, *, registry: RegistryHashes, now: datetime | None =
     return report
 
 
-def _counts(views: dict[tuple, dict], superseded: set[str], pack_id: str) -> dict[str, int]:
-    live = retracted_by_loader = retracted_by_team = changed_by_team = 0
+def _counts(views: dict[tuple, dict], superseded: set[str], pack_id: str, area: str | None) -> dict[str, int]:
+    live = retracted_by_loader = retracted_by_team = changed_by_team = out_of_date = 0
     for key in _store_keys(views, pack_id):
         latest = views[(kn.PROCESS_DOMAIN, key)].get("latest") or {}
         if _team_touched(views[(kn.PROCESS_DOMAIN, key)], superseded, key):
@@ -613,11 +616,12 @@ def _counts(views: dict[tuple, dict], superseded: set[str], pack_id: str) -> dic
             retracted_by_loader += 1
         elif kn.is_curated(latest):
             live += 1
+            out_of_date += area not in (None, latest.get("domain_definition_hash"))
     return {"live": live, "retracted_by_pack": retracted_by_loader, "retracted_by_team": retracted_by_team,
-            "changed_by_team": changed_by_team}
+            "changed_by_team": changed_by_team, **({"out_of_date": out_of_date} if out_of_date else {})}
 
 
-def describe(store) -> list[dict[str, Any]]:
+def describe(store, area: str | None = None) -> list[dict[str, Any]]:
     """One row per available pack, then one per outside pack this store has loaded: its version and size,
     and what this store holds now. The counts are folded from the store (what is live, what the team
     retracted or changed), not read from the ledger. An outside pack's folder is not read again, so its
@@ -629,13 +633,13 @@ def describe(store) -> list[dict[str, Any]]:
     for name in available():
         pack = read_pack(name)
         entry = ledger.get(name)
-        counts = _counts(views, superseded, name)
+        counts = _counts(views, superseded, name, area)
         rows.append({"name": name, "origin": "shipped", "version": pack.version, "lessons": len(pack.lessons),
                      "loaded_version": entry["version"] if entry else None,
                      "loaded": bool(entry) and counts["live"] > 0, **counts})
     for pack_id in sorted(p for p in ledger if p.startswith(OUTSIDE_PREFIX)):
         entry, source = ledger[pack_id], ledger[pack_id].get("source", {})
-        counts = _counts(views, superseded, pack_id)
+        counts = _counts(views, superseded, pack_id, area)
         rows.append({"name": pack_id[len(OUTSIDE_PREFIX):], "origin": "outside", "version": entry["version"],
                      "lessons": None, "loaded_version": entry["version"], "loaded": counts["live"] > 0,
                      **counts, "from": source.get("folder"), "commit": source.get("commit"),

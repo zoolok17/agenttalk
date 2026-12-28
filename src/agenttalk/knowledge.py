@@ -1197,6 +1197,7 @@ def select_knowledge_view(
     needle = (query or "").casefold()
     note_rows: list[tuple[dict, dict]] = []
     lesson_rows: list[tuple[dict, dict]] = []
+    area_changed = 0  # lessons left out for that reason alone
 
     for (candidate_domain, candidate_key), rec in views.items():
         if domain_id and candidate_domain != domain_id:
@@ -1259,6 +1260,7 @@ def select_knowledge_view(
                 ),
             )
         if verdict.get("hard_stale") and not include_stale:
+            area_changed += note_type == TYPE_LESSON and verdict["stale_reasons"] == [STALE_DOMAIN_DEFINITION_CHANGED]
             continue
         if view_kind == "proposal" and not include_uncurated:
             continue
@@ -1292,6 +1294,7 @@ def select_knowledge_view(
         "totals": totals,
         "truncation": truncation,
         "problems": list(semantic_problems or []),
+        "area_changed_count": area_changed,
     }
 
 

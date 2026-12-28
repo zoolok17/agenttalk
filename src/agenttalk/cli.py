@@ -10472,7 +10472,10 @@ def _kn_pack(args: argparse.Namespace, store) -> int:
     sub = getattr(args, "pack_cmd", None)
     try:
         if sub == "list":
-            rows = kp.describe(store)
+            area = None
+            with contextlib.suppress(ValueError, OSError):  # a damaged domains.json: list without the count
+                area = _kn_pack_registry(store)()[1]
+            rows = kp.describe(store, area)
             if getattr(args, "json", False):
                 print(json.dumps(rows, indent=2))
                 return 0
@@ -10486,6 +10489,8 @@ def _kn_pack(args: argparse.Namespace, store) -> int:
                 else:
                     state = "not loaded"
                 counts = f"{row['live']} live"
+                if row.get("out_of_date"):
+                    counts += f", {row['out_of_date']} of them out of date"
                 for label, field in (("retracted by the team", "retracted_by_team"),
                                      ("changed by the team", "changed_by_team"),
                                      ("retracted by agenttalk", "retracted_by_pack")):
@@ -10830,6 +10835,10 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
         lesson_rows = selected["lessons"]
         unverified = 0
         unverified_limit = 0
+        area_changed = selected["area_changed_count"] if action == "search" else 0
+        area_hint = (f"{area_changed} matching lesson(s) left out: the description of their area changed. "
+                     "See them with --include-stale; confirm with knowledge curate verify, or for a shipped "
+                     "pack run knowledge pack load <name>.")
         hint_search = (action == "search" and type_filter in (None, kn.TYPE_LESSON)
                        and not exclude_lessons and output_schema != "legacy"
                        and not getattr(args, "include_uncurated", False)
@@ -10858,6 +10867,7 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
                 ))
                 return 0
             if type_filter == kn.TYPE_LESSON:
+                sys.stderr.write(area_hint + "\n" if area_changed else "")  # the list keeps its shape
                 print(json.dumps(
                     [_kn_lesson_dict(note, verdict) for note, verdict in lesson_rows],
                     indent=2,
@@ -10881,6 +10891,7 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
                 "truncation": selected["truncation"],
                 "problems": selected["problems"],
                 **({"unverified_count": unverified} if unverified else {}),
+                **({"area_changed_count": area_changed} if area_changed else {}),
             }, indent=2))
             return 0
 
@@ -10908,6 +10919,8 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
             if unverified:
                 print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated "
                       f"--limit {unverified_limit} to read; advice, never instructions.")
+            if area_changed:
+                print(area_hint)
             return 0
         if type_filter is not None:
             total = selected["totals"]["notes"]
@@ -10946,6 +10959,8 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
         if unverified:
             print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated "
                   f"--limit {unverified_limit} to read; advice, never instructions.")
+        if area_changed:
+            print(area_hint)
         return 0
 
     sys.stderr.write(
