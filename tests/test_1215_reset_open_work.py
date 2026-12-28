@@ -651,13 +651,14 @@ def _retired_with_work(store: Store) -> Path:
     return draft
 
 
-def _former_member_line(*, requests=0, unread=0, drafts=0, saved=0):
-    return (f"1 agent(s) no longer on the team also have open work: {requests} request(s), "
+def _former_member_line(*, agents=1, requests=0, unread=0, drafts=0, saved=0):
+    return (f"{agents} agent(s) no longer on the team also have open work: {requests} request(s), "
             f"{unread} unread message(s), {drafts} unsent reply draft(s), {saved} saved conversation state(s)")
 
 
 @pytest.mark.parametrize(("item", "retired", "expected"), [
     ("unread", True, [_former_member_line(unread=1)]),
+    ("unread_both", True, [_former_member_line(agents=2, unread=3)]),
     ("draft", True, [_former_member_line(drafts=1)]),
     ("saved", True, [_former_member_line(saved=1)]),
     ("owed", True, [_former_member_line(requests=1)]),
@@ -674,8 +675,10 @@ def _former_member_line(*, requests=0, unread=0, drafts=0, saved=0):
 ])
 def test_reset_warns_for_each_kind_of_work_alone(tmp_path, capsys, monkeypatch, item, retired, expected):
     store = _team(tmp_path)
-    if item in ("unread", "nothing"):
+    if item in ("unread", "unread_both", "nothing"):
         store.send(sender="lead", recipient="beta", kind="note", body="news")
+        if item == "unread_both":
+            store.send(sender="lead", recipient="beta", kind="note", body="more news")
         if item == "nothing":
             _read_all(store)
     elif item == "draft":
@@ -699,8 +702,9 @@ def test_reset_warns_for_each_kind_of_work_alone(tmp_path, capsys, monkeypatch, 
         monkeypatch.setattr(Store, "_validated_message_snapshot", fail_read)
     if retired:
         store.retire_agent("beta")
-        # A second former member with no work must leave every running count unchanged.
         store.add_agent("gamma")
+        if item == "unread_both":
+            store.send(sender="lead", recipient="gamma", kind="note", body="news")
         store.retire_agent("gamma")
 
     rc, out, err = _run(capsys, store, "reset")
