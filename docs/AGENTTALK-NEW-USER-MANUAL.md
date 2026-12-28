@@ -1069,7 +1069,7 @@ agenttalk threads --for <agent> --all
 | --- | --- | --- |
 | Command sees the wrong team | Wrong root | Use `agenttalk --root <project> ...`; check `whoami` |
 | Agent has unread replies | Cursor not advanced | `drain --for <agent>` or scoped `wait --to-request` |
-| You are waiting on a stale request | Request was superseded, sent before the latest epoch barrier, or unknown | `check --for <agent> --to-request <id> --epoch` |
+| You are waiting on a stale request | Request was superseded, sent before the latest epoch barrier, or unknown | `check --for <agent> --to-request <id> --epoch --gates` |
 | Dashboard reply box needs more context | Attention card shows a bounded excerpt, not the whole transcript | Open Conversations or Sessions for the full thread; use typed escalation fields |
 | Lead chat unavailable | Liaison heartbeat stale or missing | Start `wait`, run wrapped, or install activity hook |
 | Duplicate wrappers/windows | Same mailbox consumed twice | Stop duplicate; use `wait --refuse-stacked-wait`; inspect supervisor. Exit 6 can also mean an older scoped wait was superseded by a newer same-thread waiter; it did not consume the reply. |

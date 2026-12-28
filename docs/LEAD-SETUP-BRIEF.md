@@ -2148,6 +2148,11 @@ is not enough: the assistant under it, and a command it was running, can keep go
 that a seat started and detached keeps running after a clean release: the clean exit does not
 end its process tree.
 
+On Windows the `python.exe` of a virtual environment is a small launcher that starts the real Python as a
+second process. So the number in a seat's PID file, or the one `Start-Process` gives you for a dashboard,
+is the launcher's, not that of the process that holds the port: your human ends the whole process tree
+under that number, not the single process.
+
 ## Step 6. Your rhythm as lead
 
 You are not a background program. A person drives your window, and you drive the team.
@@ -2631,7 +2636,10 @@ top of such a boundary, not instead of it.
    command that starts with a variable, even with a matching allow rule (reported, and measured).
    So the usual form, `"$AGENTTALK_PY" -I -m agenttalk ...`, cannot run there. The Python
    interpreter's path written out does run with a matching rule: in Bash with forward slashes,
-   quoted or not (measured). The reporting team had seen two other spellings of the path refused.
+   quoted or not (measured). The reporting team first reported two other spellings as refused and later
+   withdrew that: the run refused every agenttalk command, and on a new test a rule written in the same
+   spelling as the command allowed it
+   ([its correction](https://github.com/zoolok17/agenttalk/issues/823#issuecomment-6947872995), reported).
    - **With a current agenttalk version**, the wrapper does this for you. In installed mode,
      a strict Claude seat's instructions show `"<py>" -I -m agenttalk ...`, where `<py>` is the
      interpreter's full path with forward slashes, and at start the wrapper prints one line with
@@ -2712,6 +2720,14 @@ top of such a boundary, not instead of it.
 - **A deny rule wins over an allow rule**
   ([documented](https://code.claude.com/docs/en/permissions#manage-permissions)). That is how the agenttalk command is
   allowed while its admin commands in the deny list are refused.
+- **`:*` means "starts with", and only at the end of a rule.** A rule that ends in `:*` and also has a `*`
+  earlier matched nothing, with no message, as an allow rule and as a deny rule: the deny rule
+  `Bash(git notes add -m <word> *C:*)` did not refuse a command naming `C:/`, and the allow rule
+  `Bash(git tag -m <word> *C:*)` did not allow one (seen by agenttalk's maintainers with Claude Code 2.1.358
+  on Windows 11; the team's rule `Bash(agenttalk *--file C:*)` never matched either, reported). Anywhere
+  else in a rule the colon is an ordinary character
+  ([documented](https://code.claude.com/docs/en/permissions#wildcard-patterns)). For a drive letter write
+  `*:/*`. Search every rules file for `:*`.
 
 **The profile.** It differs from the reporting team's in the places this page names: the command
 form from #828, the space before `*` in allow rules, the exact `branch` rules, the `transcript`
@@ -2883,6 +2899,11 @@ the operating system enforces for the shell commands a seat runs
 ([documented](https://code.claude.com/docs/en/sandboxing)); agenttalk's maintainers have not tried
 it with wrapped seats.
 
+**Seat logs can hold secrets.** A deny rule on reading a file does not stop a search from printing a secret
+that sits in an ordinary file, and the seat's log then holds it, because the wrapper's log records what
+tools returned (reported). Treat seat logs as sensitive, and tell seats to search such files for a count
+of matches only.
+
 **Test your own rules.** Do it the way the team did: let Claude Code itself report what it
 refused.
 
@@ -2905,7 +2926,10 @@ refused.
    calls it refused (reported; agenttalk's maintainers also read their measured results from this
    list). Trust it, not the model's account of what it did. It lists only what was refused,
    so also check, in the session's record of tool calls, that each action was really tried and
-   what it did.
+   what it did. If everything was refused, first check that the rules file is valid JSON: the team saw a file with a
+   broken escape ignored with no message, which looks like a rule problem (reported). With the default text
+   output, Claude Code's documentation says a `-p` run lists skipped settings files on stderr
+   ([documented](https://code.claude.com/docs/en/settings#broken-settings-in-a-p-run)).
 5. Compare with what you expected, fix the rules and run the list again. Then confirm on a live
    seat with the first-day task (step 11).
 

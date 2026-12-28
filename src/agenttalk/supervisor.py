@@ -8840,6 +8840,39 @@ def _configured_launch_has_unresolved_placeholder(value: str) -> bool:
     )
 
 
+def _plain_seconds(value: float) -> str:
+    """The shortest decimal that reads back to the same number, without a final ``.0``."""
+    return repr(float(value)).removesuffix(".0")
+
+
+def _bootstrap_check_stuck_floor(checks: list[dict], config: dict, cfg_agent: dict,
+                                 name: str) -> None:
+    """Warn when a wrapped Codex's threshold turns off its restart on a stale heartbeat."""
+    if cfg_agent.get("allow_low_stuck_after") is True:
+        return
+    from agenttalk.wrapper import turn_watchdog as _twd
+    watchdog = _twd.resolve_turn_watchdog(config, cfg_agent, default_enabled=True)
+    stuck_after = resolve_stuck_after(config, cfg_agent)
+    floor = None
+    if _twd.watchdog_effectively_live(watchdog):
+        floor = watchdog.turn_elapsed_seconds + _WATCHDOG_STUCK_AFTER_MARGIN
+    if floor is not None and floor >= _WRAPPED_CODEX_MIN_STUCK_AFTER:
+        if stuck_after > floor:
+            return
+        needed = f"above {_plain_seconds(floor)}"
+    elif stuck_after < _WRAPPED_CODEX_MIN_STUCK_AFTER:
+        needed = f"at least {_plain_seconds(_WRAPPED_CODEX_MIN_STUCK_AFTER)}"
+    else:
+        return
+    _bootstrap_add(
+        checks, "supervisor_agent_stuck_after_too_low", "warn",
+        f"stuck_after_seconds is {_plain_seconds(stuck_after)}: a stale heartbeat alone will not restart "
+        f"this agent; the value must be {needed}",
+        agent=name,
+        suggestion="raise stuck_after_seconds, or set allow_low_stuck_after to true to keep the low value",
+    )
+
+
 def bootstrap_check(store: Store, *, now_epoch: float,
                     supervisor_config: dict | None = None,
                     state: dict | None = None) -> dict:
@@ -9019,6 +9052,8 @@ def bootstrap_check(store: Store, *, now_epoch: float,
             )
 
         wrapped = bool(cfg_agent.get("wrapped"))
+        if wrapped and cfg_agent.get("cli") == "codex":
+            _bootstrap_check_stuck_floor(checks, supervisor_config, cfg_agent, name)
         if wrapped:
             _bootstrap_add(checks, "supervisor_agent_wrapped", "ok",
                            "wrapped agent configured", agent=name)

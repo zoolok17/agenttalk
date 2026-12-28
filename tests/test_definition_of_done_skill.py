@@ -138,12 +138,50 @@ def test_the_migration_profile_carries_the_newest_source_rules() -> None:
     assert "must exercise the changed component" in migration and "stubs the component" in migration
     assert "probed for everything it can now answer" in migration and "write the expected answer" in migration
     assert "against the vendor's own advisory page" in migration and "never released" in migration
+    assert "published vulnerability in a dependency" in migration
+    assert "A missing advisory is never a reason to dismiss a finding" in migration
+
+
+def test_the_quick_start_example_pins_everything_pinning_asks_for() -> None:
+    start = " ".join(_section(_text(), "QUICK START").split())
+    pinning = " ".join(_section(_text(), "PINNING").split())
+    normative = re.search(r"`policy: (definition-of-done@<label> tree <id> evidence <blob> \(agenttalk <release>\))`",
+                          pinning).group(1)
+    example = normative.replace("<label>", "1.1")
+    assert example + ", profile-ref <blob>" in start
+    assert "profile-ref <blob>" in pinning
+    # the obligations changed (#542), so every place that names the label names the new one
+    for text in (_text(), _read_overlay()):
+        assert set(re.findall(r"definition-of-done@([0-9][0-9.]*[0-9]|[0-9])", text)) == {"1.1"}
+
+
+def test_local_work_need_not_be_pushed() -> None:
+    text = " ".join(_text().split())
+    assert "finished and pushed" not in text and "on the pushed revision" not in text
+    assert "local work stays local" in text
+
+
+def test_the_evidence_section_follows_the_task_kind_and_keeps_dirty_artifacts() -> None:
+    evidence = " ".join(_section(_text(), "Evidence").split())
+    assert "Emit the profile of the task's kind" in evidence and "`dirty_artifact`" in evidence
+    where = _section(_text(), "WHERE THE RECORD GOES")
+    assert "`head_ref` (or the dirty artifact)" in where
+
+
+def test_both_overlay_pin_forms_can_be_read_back() -> None:
+    overlay = " ".join(_read_overlay().split())
+    assert "`git show <blob id>`, or `git show <commit id>:<path>`" in overlay
+
+
+def _read_overlay() -> str:
+    return (SKILL_DIR / "references" / "project-overlay.md").read_text(encoding="utf-8")
 
 
 def test_the_replay_evidence_is_linked_not_a_local_path() -> None:
     technical = _section(_text(), "Technical detail")
-    assert "https://github.com/zoolok17/agenttalk/blob/master/docs/research/DOD-REPLAY-2026-10.md" in technical
-    assert "https://github.com/zoolok17/agenttalk/blob/master/docs/research/DOD-REPLAY-2026-10-ledger.csv" in technical
+    kept = "https://github.com/zoolok17/agenttalk/blob/v0.103.0/docs/research/"  # a release tag, not a branch
+    assert kept + "DOD-REPLAY-2026-10.md" in technical
+    assert kept + "DOD-REPLAY-2026-10-ledger.csv" in technical
     stripped = re.sub(r"https://\S+", "", _text())
     assert "docs/research/" not in stripped, "a local path would not exist in an installed skill"
 
