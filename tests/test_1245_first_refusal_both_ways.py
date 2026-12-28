@@ -113,3 +113,30 @@ def test_an_agent_started_by_hand_shows_its_version_then_the_task_goes_with_forc
     code, _, err = run(project, capsys, *TASK, "--force")
     assert code == 0 and "refusing" not in err, err
     assert [m.kind for m in project.valid_messages()] == ["task"]
+
+
+ALL = ("broadcast", "--from", "lead", "--all", "--kind", "task", "-m", "work")
+
+
+@pytest.mark.parametrize("command", [TASK, ALL], ids=["task", "broadcast"])
+def test_after_a_heartbeat_the_refusal_still_names_both_ways(project, capsys, command):
+    ways = first_refusal(project, capsys)
+    assert run(project, capsys, "heartbeat", "--for", "alpha")[0] == 0
+    code, _, err = run(project, capsys, *command)
+    assert code == 2 and "has not started" not in err, err
+    assert tuple(re.findall(r"^  - if (.+)$", err, re.MULTILINE)) == ways
+    if command is TASK:
+        assert "alpha has a heartbeat but no health record, so it is not known whether it runs" in err
+    else:
+        assert "alpha (no health record). --force sends to all of them unchecked." in err
+    assert project.valid_messages() == []
+
+
+@pytest.mark.parametrize("command", [TASK, ALL], ids=["task", "broadcast"])
+def test_a_damaged_health_record_keeps_its_own_words(project, capsys, command):
+    project.health_path("alpha").parent.mkdir(parents=True, exist_ok=True)
+    project.health_path("alpha").write_text("{", encoding="utf-8")
+    code, _, err = run(project, capsys, *command)
+    assert code == 2 and "could not read its health record" in err, err
+    assert "use --force to send without that check" in err and "  - if " not in err
+    assert project.valid_messages() == []
