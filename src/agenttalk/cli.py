@@ -12878,7 +12878,7 @@ def cmd_barrier(args: argparse.Namespace) -> int:
         print(json.dumps({"epoch": msg.id, "scope": "global"}, indent=2))
     else:
         print(f"barrier: global epoch bumped — new epoch id {msg.id}")
-        print("  run `agenttalk check --to-request <rid> --epoch --gates` before acting "
+        print("  run `agenttalk check --for <seat> --to-request <rid> --epoch --gates` before acting "
               "on anything opened before this point.")
     return 0
 
