@@ -348,9 +348,10 @@ def test_a_new_name_needs_no_look_at_the_folder(tmp_path, monkeypatch):
     assert {path: path.read_bytes() for path in older} == older
 
 
-def test_a_later_name_is_no_longer_than_the_second_one(tmp_path, monkeypatch):
+@pytest.mark.parametrize("nonce", ["a" * 32, "-" + "a" * 31])    # both are accepted as the number of a try
+def test_a_later_name_is_no_longer_than_the_second_one(tmp_path, monkeypatch, nonce):
     """No hard links on this disk: each stop needs another file, and its name must stay one that Windows takes."""
-    draft = tmp_path / ("20261228-000000-000000-ab-d." + "a" * 32 + ".txt")
+    draft = tmp_path / ("20261228-000000-000000-ab-d." + nonce + ".txt")
     draft.write_bytes(b"report 0")
     row = {"draft_path": str(draft)}
     monkeypatch.setattr(os, "link", lambda *_a, **_k: (_ for _ in ()).throw(OSError(95, "no hard links")))

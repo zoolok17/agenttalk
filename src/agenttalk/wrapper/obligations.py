@@ -4550,7 +4550,7 @@ class DetectionCommitGate:
                 with contextlib.suppress(OSError):
                     part.unlink(missing_ok=True)
         head, dot, number = draft.stem.rpartition(".")    # `<message>.<try>`: a third name is no longer than a second
-        other = draft.with_name(f"{head}{dot}{number.split('-')[0]}-{uuid.uuid4().hex[:8]}.txt")
+        other = draft.with_name(f"{head}{dot}{number[:32]}-{uuid.uuid4().hex[:8]}.txt")
         logger.warning("No copy of the earlier report could be made, the next try gets another file: %s", draft)
         row["draft_path"] = str(other)
         return True
