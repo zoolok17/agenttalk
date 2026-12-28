@@ -509,7 +509,11 @@ folder, links included, with no commit and no prune, even when there is
 nothing to remove; a count after the prune that cannot be read prints
 `registered worktrees after prune: unknown (<reason>)` and fails the sweep.
 Doctor warns that the checkouts could not be checked, and its JSON reports
-`outside_worktrees` as `null` (not `0`); its other keys do not change. Nothing
+`outside_worktrees` as `null` (not `0`); its other keys do not change. Under an
+active store fence (`AGENTTALK_STORE_FENCE`), doctor does not ask Git for this
+list at all: it always warns that the registered checkouts could not be checked
+within the current store fence, with `outside_worktrees` `null`, and still
+checks the scratch folders (#1005). Nothing
 retries the list or falls back to the plain text form. A Git that fails to run in any way counts as a list that
 could not be had: the same "unknown", never an error message of its own. The janitor sets no time limit on Git, so a
 Git that hangs still makes it wait (#931).
