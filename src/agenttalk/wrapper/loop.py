@@ -156,15 +156,18 @@ CURSOR_UNREADABLE_WAIT = 30.0
 CURSOR_UNREADABLE_PAUSE = 1.0
 
 
-def _read_position_patiently(step: Callable[[], object], beat: Callable[[], None], sleep: Callable[[float], None]):
+def _read_position_patiently(step: Callable[[], object], beat: Callable[[], None], sleep: Callable[[float], None],
+                             clock: Callable[[], float] = time.monotonic):
     """#1237: run ``step``; while the read position may still be being written, keep the heartbeat fresh and try
-    again, without a turn. A damaged position, or one still not readable after the stated time, ends the run."""
-    waited = 0.0
+    again, without a turn. A damaged position, or one still not readable after the stated time, ends the run. The
+    time is what the clock shows, and at least the pauses taken (a clock that does not move still ends the wait)."""
+    waited, start = 0.0, None
     while True:
         try:
             return step()
         except CursorUnreadable as exc:
-            if not exc.busy or waited >= CURSOR_UNREADABLE_WAIT:
+            start = clock() if start is None else start  # the clock is read only once a look has failed
+            if not exc.busy or max(waited, clock() - start) >= CURSOR_UNREADABLE_WAIT:
                 raise
         with contextlib.suppress(LockContention):
             beat()
@@ -1195,7 +1198,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         while True:
             try:
                 store.on_lock_wait = stamp  # one wait can take 60 s (#171): the heartbeat must not grow old meanwhile
-                result = _read_position_patiently(lambda: step(*args, **kwargs), beat, sleep)
+                result = _read_position_patiently(lambda: step(*args, **kwargs), beat, sleep, clock)
             except LockContention as exc:
                 attempts += 1
                 if on_health_contention is not None:
@@ -1281,8 +1284,13 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                                    LOCK_CONTENTION_PHASE_PUBLICATION))
 
     def _commit(rec: dict, gate_resolution=None) -> bool:
-        return _await_lock(
-            LOCK_CONTENTION_PHASE_FINALIZATION, _commit_once, rec, gate_resolution)
+        try:
+            return _await_lock(
+                LOCK_CONTENTION_PHASE_FINALIZATION, _commit_once, rec, gate_resolution)
+        except CursorUnreadable:
+            with contextlib.suppress(OSError):  # #1237: the turn is done; a restart commits it, never drives it
+                store.mark_attempt_finished(agent, rec.get("id"), at=now_iso())
+            raise
 
     def _commit_once(rec: dict, gate_resolution=None) -> bool:
         # Idempotent end to end, so _commit may retry it whole: the ownership check
@@ -2815,8 +2823,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         record = _with_reply_draft(store, agent, record)
         attempt_id = uuid.uuid4().hex[:12]
         offered = None
+        finished = rec.get("turn_finished_at")  # #1237: done before its position could be saved: commit only
         reminder_warnings, candidates = _scan_reminders(record, None)
-        for old_draft, old_digest in candidates:
+        for old_draft, old_digest in [] if finished else candidates:
             if unsent_drafts.offer(store, agent, old_draft, old_digest, attempt_id, owner_id=reminder_owner):
                 offered = (old_draft, old_digest)
                 record = dict(record)
@@ -2824,10 +2833,13 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 break
         if usage_probe is not None:
             _drop_marker()                  # change the parked view before the probe starts
-        store.record_attempt_start(agent, record, attempt_id=attempt_id,
-                                   at=now_iso(),
-                                   **({} if usage_probe is None else {"usage_probe": usage_probe}))
-        outcome = _as_outcome(drive(record))
+        if finished:
+            outcome = DriveOutcome(ok=True)
+        else:
+            store.record_attempt_start(agent, record, attempt_id=attempt_id,
+                                       at=now_iso(),
+                                       **({} if usage_probe is None else {"usage_probe": usage_probe}))
+            outcome = _as_outcome(drive(record))
         if (outcome.ok or outcome.failure_class != CLASS_INFRA) and _outage_state():
             _outage_state("clear")
         if offered is not None:
@@ -3325,7 +3337,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         if max_wall is not None and (clock() - start) >= max_wall:
             return turns                # wall timeout: never spin forever
         polls += 1
-        env = _read_position_patiently(lambda: recv_api.poll(store, agent, scoped_request_id=rid), _stamp, sleep)
+        env = _read_position_patiently(lambda: recv_api.poll(store, agent, scoped_request_id=rid), _stamp, sleep, clock)
         record = env.get("record")
         scoped = env.get("scoped") or {}
         now = clock()
@@ -3773,8 +3785,8 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                     sleep(fail_sleep)
                     fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                     continue
-            else:
-                recv_api.commit(store, agent, record)   # SCOPED: thread-seen only
+            else:   # SCOPED: thread-seen only, after the position is read (#1237: held while it may be written)
+                _read_position_patiently(lambda rec=record: recv_api.commit(store, agent, rec), _stamp, sleep, clock)
             missing_answer.notify(store, agent, record, gate=legacy_gate_resolution,
                                   told=record.get("warned"), sleep=sleep)
             _runtime_idle()

@@ -6387,6 +6387,15 @@ class Store:
         self._write_attempts(agent, data)
         return True
 
+    def mark_attempt_finished(self, agent: str, msg_id: str, *, at: str) -> None:
+        """#1237: the turn for ``msg_id`` finished, but its read position could not be saved. A restart then
+        finishes the commit and never drives the message again (no longer "in progress", so no crash either)."""
+        data = self.dead_letter_attempts(agent)
+        rec = data["messages"].get(msg_id)
+        if isinstance(rec, dict):
+            rec.update(in_progress=False, turn_finished_at=at)
+            self._write_attempts(agent, data)
+
     def mark_attempt_escalated(self, agent: str, msg_id: str, *, routed: bool = False) -> None:
         """Latch that the high-attempt backstop escalation fired for ``msg_id`` and record
         whether the operator notice actually ROUTED. An escalated-but-unrouted record is
@@ -7532,8 +7541,8 @@ class Store:
             return None, str(exc)
 
     def set_cursor(self, agent: str, msg_id: str) -> None:
-        p = self.state_dir / f"{agent}.cursor"
-        _atomic_write_text(p, msg_id)
+        self.cursor(agent)  # #1237: a position that cannot be read raises here and is never overwritten
+        _atomic_write_text(self.state_dir / f"{agent}.cursor", msg_id)
 
     def rewrite_cursor(self, agent: str) -> None:
         """Save the read position again as it stands. Raises when the file cannot be read or written."""

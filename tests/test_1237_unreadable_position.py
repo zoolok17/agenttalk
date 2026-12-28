@@ -341,3 +341,91 @@ def test_tidying_attempts_is_skipped_while_the_position_cannot_be_read(team):
     _position(team).write_bytes(b"\xff\xfe")
     loop._gc_attempts(team, "beta")
     assert team.attempt_record("beta", msg.id)
+
+
+# ------------------------------------------------------- round 1 review: a finished turn, the scoped mark, the setter
+
+
+def test_a_finished_turn_whose_position_cannot_be_saved_is_not_driven_again_after_a_restart(
+    team, monkeypatch, run_loop
+):
+    """Review P1-1. The turn finished, then the position could not be read to save it: the run stops. Before, the
+    attempt still said "in progress", so the restart took it for a crash and drove the same message again."""
+    msg = team.send(sender="alpha", recipient="beta", body="only")
+    broken = []
+    _pauses(monkeypatch)
+    _unreadable(monkeypatch, team, when=lambda: bool(broken))
+    drive = Drive(then=lambda: broken.append(True))
+    with pytest.raises(store_mod.CursorUnreadable):
+        run_loop(team, "beta", drive, clock=lambda: 0.0, sleep=lambda _d: None, max_polls=5)
+    assert team.attempt_record("beta", msg.id)["turn_finished_at"]
+    broken.clear()  # access comes back; the wrapper is started again
+    run_loop(team, "beta", drive, clock=lambda: 0.0, sleep=lambda _d: None, max_polls=5, max_turns=1)
+    assert drive.bodies == ["only"]
+    assert team.cursor("beta") == msg.id and team.attempt_record("beta", msg.id) is None
+
+
+def test_scoped_turn_is_not_marked_read_while_the_position_cannot_be_read(team, monkeypatch, run_loop):
+    """Review P1-2. Before, the thread was marked read although the position could not be read."""
+    msg = team.send(sender="alpha", recipient="beta", kind="question", body="work", meta={"request_id": "r-1"})
+    broken = []
+    _pauses(monkeypatch)
+    _unreadable(monkeypatch, team, when=lambda: bool(broken))
+    drive = Drive(then=lambda: broken.append(True))
+    with pytest.raises(store_mod.CursorUnreadable):
+        run_loop(
+            team,
+            "beta",
+            drive,
+            clock=lambda: 0.0,
+            sleep=lambda _d: None,
+            max_polls=5,
+            max_turns=1,
+            only_request_id="r-1",
+        )
+    assert drive.bodies == ["work"] and team.thread_seen("beta", "r-1") != msg.id
+
+
+def test_scoped_mark_waits_for_the_position_and_then_marks(team, monkeypatch, run_loop):
+    msg = team.send(sender="alpha", recipient="beta", kind="question", body="work", meta={"request_id": "r-1"})
+    broken = []
+    _pauses(monkeypatch)
+    _unreadable(monkeypatch, team, when=lambda: bool(broken))
+    waits: list[float] = []
+
+    def sleep(seconds):  # the wrapper's own wait: access comes back meanwhile
+        waits.append(seconds)
+        broken.clear()
+
+    drive = Drive(then=lambda: broken.append(True))
+    turns = run_loop(
+        team, "beta", drive, clock=lambda: 0.0, sleep=sleep, max_polls=5, max_turns=1, only_request_id="r-1"
+    )
+    assert (turns, drive.bodies, team.thread_seen("beta", "r-1")) == (1, ["work"], msg.id)
+    assert waits[0] == loop.CURSOR_UNREADABLE_PAUSE
+
+
+def test_set_cursor_never_overwrites_a_position_that_cannot_be_read(team):
+    """Review P2: the setter itself refuses, not only the callers that read first."""
+    msg = team.send(sender="alpha", recipient="beta", body="one")
+    _position(team).write_text("damaged", encoding="utf-8")
+    with pytest.raises(store_mod.CursorUnreadable):
+        team.set_cursor("beta", msg.id)
+    assert _position(team).read_text(encoding="utf-8") == "damaged"
+
+
+def test_the_wait_for_a_write_in_progress_is_counted_by_elapsed_time(team, monkeypatch, run_loop):
+    """Review P3: slow looks count too, so the wait ends at the stated time, not after that many pauses."""
+    first = _handled_one_unread_one(team)
+    _position(team).write_text(first.id[:15], encoding="utf-8")
+    _pauses(monkeypatch)
+    now = [0.0]
+
+    def clock():  # every look at the clock is ten seconds later
+        now[0] += 10.0
+        return now[0]
+
+    waits: list[float] = []
+    with pytest.raises(store_mod.CursorUnreadable, match="write may still be under way"):
+        run_loop(team, "beta", Drive(), clock=clock, sleep=waits.append, max_polls=3)
+    assert sum(waits) < loop.CURSOR_UNREADABLE_WAIT

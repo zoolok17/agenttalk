@@ -7,12 +7,14 @@
   that your answer was not sent and is still in its file. A wrapped agent does not start a turn. If the file only
   looks half-written, agenttalk looks again a few times within 150 milliseconds. When it is about to pick the next message
   or save a finished one, the wrapper then keeps trying once a second, without a turn, for up to 30 seconds. After that it stops and reports the error, so you can fix access or
-  restore a copy you know is good. A missing file still means "nothing read yet". An empty file gets one more look
-  and, if it is still empty, also means "nothing read yet", as before.
+  restore a copy you know is good. If a turn had already finished when this happens, the wrapper writes that down
+  first, so after a restart it finishes saving that turn and never runs it again. A one-time reviewer marks its
+  question read only after the read position could be read. A missing file still means "nothing read yet". An empty
+  file gets one more look and, if it is still empty, also means "nothing read yet", as before.
   - Limits that stay for now: an empty file cannot tell a deliberate reset from a write that was cut off, so that
     case can still deliver messages again. Two programs that write the same agent's position at the same moment can
     still move it backward, as before. `status` and other views stop on a damaged position file, as they already did
     for one that is not text; now they also stop on one they cannot open or that does not hold a message id, where
     they used to carry on as if nothing was read. A later part will show "unknown" for that one agent instead.
     `ack --id` no longer repairs a position that an older fault (#1199) left damaged: it says so and changes nothing,
-    and a person restores the position.
+    and a person restores the position. A small follow-up is planned to bring that repair back.
