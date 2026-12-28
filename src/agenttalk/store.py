@@ -8011,6 +8011,21 @@ class Store:
 
     # ------------------------------------------------------ wrapper health
 
+    def wrap_crash_path(self, agent: str) -> Path:
+        path = self.state_dir / "wrap-crashes" / f"{validate_agent_name(agent)}.txt"
+        if any(os.path.lexists(p) and not _is_plain_folder(p.lstat()) for p in (self.dir, self.state_dir, path.parent)):
+            raise ValueError("The crash report needs a plain folder.")
+        return path
+
+    def save_wrap_crash(self, agent: str, report: str) -> str:
+        path = self.wrap_crash_path(agent)
+        limit, marker = 65_536, b"[Earlier text omitted]\n"
+        raw = report.encode("utf-8", "backslashreplace")
+        if len(raw) > limit:
+            raw = marker + raw[len(marker) - limit:]
+        _atomic_write_text(path, raw.decode("utf-8", "ignore"), require_replace=True)
+        return path.relative_to(self.root).as_posix()
+
     def health_path(self, agent: str) -> Path:
         """Adjacent advisory health marker for a wrapped agent."""
         return self.state_dir / f"{agent}.health.json"

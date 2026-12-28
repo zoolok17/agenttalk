@@ -425,7 +425,10 @@ def _clone_tree(store_dir: Path, staging: Path, *, use_hardlinks: bool) -> _Clon
     # ``left``: the real path of each left-out name, so a link leading to one is left out without any file number.
     secrets, left, anywhere, inside = {}, set(), False, os.path.join(os.path.realpath(store_dir), "")
     rels = [p.relative_to(store_dir) for p in files]
-    for parts in sorted({rel.parts[:3] for rel in rels if _is_codex_secret(rel)}):
+    private = {rel.parts[:3] for rel in rels if _is_codex_secret(rel)}
+    private.update(rel.parts for rel in rels if len(rel.parts) in (3, 5) and rel.parts[-2].casefold() == "wrap-crashes"
+                   and rel.parts[-3].casefold().partition(".")[0] == "state")
+    for parts in sorted(private):
         for name in _secret_names(store_dir.joinpath(*parts)):  # the whole secret folder, also when it is a link
             left.add(os.path.realpath(name))
             if known := _identity(name):

@@ -1124,6 +1124,9 @@ def _gather_status(store: Store) -> dict:
             "waiting": waiting,
             "waiting_stale": waiting_stale,
         }
+        with contextlib.suppress(OSError, ValueError, RuntimeError):
+            if stat.S_ISREG((crash := store.wrap_crash_path(a)).lstat().st_mode):
+                row["last_wrap_crash"] = crash.relative_to(store.root).as_posix()
         if notice := startup_item(store, a, health):
             row["startup_notice"] = notice["title"] + " " + (notice.get("recommendation") or "")
         if last_progress_note is not None:
@@ -2574,6 +2577,7 @@ def cmd_status(args: argparse.Namespace) -> int:
                      }.get(cap["state"], f" capacity=unknown({pc.line(str(reason))})")
         if isinstance(a.get("conversation_size"), dict):
             seen += " " + convsize.format_size(a["conversation_size"])
+        seen += f" last saved manual wrap crash: {report}" if (report := a.get("last_wrap_crash")) else ""
         role = f" role={a['role']}" if a.get("role") else ""
         of = " [operator-facing]" if a.get("operator_facing") else ""
         print(f"  {a['name']:<10}{role}{of} cursor={cursor:<32} "
@@ -14966,7 +14970,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
     print(f"  files:      {result.file_count} ({result.total_bytes} bytes)")
     print(f"  mode:       {recovery_mod.mode_summary(result)}")
     if result.items_left_out:
-        print(f"  left out:   {result.items_left_out} Codex sign-in and secret item(s); a linked folder is one")
+        print(f"  left out:   {result.items_left_out} private item(s) (a linked folder counts as one)")
     print(f"  sequence:   {result.sequence_at_snapshot}")
     print(f"  fence:      {result.fence_seconds:.3f}s")
     return 0
@@ -18229,6 +18233,7 @@ def cmd_wrap(args: argparse.Namespace) -> int:
             expected_nonce=getattr(args, "supervisor_launch_nonce", None),
         )
         args._wrapper_lifecycle_log = lifecycle_log
+        args._wrapper_store = None
         try:
             with capture_termination_signals(lifecycle_log):
                 result = _cmd_wrap_with_logging(args)
@@ -18337,12 +18342,17 @@ def cmd_wrap(args: argparse.Namespace) -> int:
             # (it would have let the original type propagate uncaught),
             # so this is not a new divergence to justify - it is the
             # STATUS QUO main() always had, kept intact.
+            if not lifecycle_log.enabled and args._wrapper_store is not None:
+                with contextlib.suppress(BaseException):  # Keep the original error even on a full disk.
+                    report = args._wrapper_store.save_wrap_crash(lifecycle_log.agent, traceback.format_exc())
+                    sys.stderr.write(f"agenttalk wrap: crash report saved in {report}\n")
             if not lifecycle_log.terminal_emitted:
                 lifecycle_log.wrapper_exception(exc)
-                traceback.print_exc(file=sys.stderr)
+                with contextlib.suppress(BaseException):
+                    traceback.print_exc(file=sys.stderr)
             raise
         finally:
-            del args._wrapper_lifecycle_log
+            del args._wrapper_lifecycle_log, args._wrapper_store
         if not lifecycle_log.terminal_emitted:
             lifecycle_log.wrapper_exited(
                 int(result),
@@ -18366,6 +18376,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
     # so the wrapper's render of the child's UTF-8 progress is clean without a
     # per-command reconfigure here.)
     store = _get_store(args)
+    args._wrapper_store = store  # A lane launch can change the working folder before a crash.
     roster = store.load_config().get("agents") or []
     agent = _resolve_self(args.agent, roster=roster)
     lifecycle_log = getattr(args, "_wrapper_lifecycle_log", None)
@@ -24135,7 +24146,8 @@ def console_main(argv: list[str] | None = None) -> int:
     except BaseException:
         from .wrapper_logs import print_bounded_uncaught_exception
 
-        print_bounded_uncaught_exception()
+        with contextlib.suppress(OSError, ValueError):  # A closed error stream must not replace the crash.
+            print_bounded_uncaught_exception()
         return 1
     finally:
         call_argv = argv if argv is not None else sys.argv[1:]
