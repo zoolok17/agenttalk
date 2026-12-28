@@ -283,7 +283,8 @@ In order:
    a known cache directory: `__pycache__`, `.pytest_cache`, `.ruff_cache`, or
    `*.egg-info`. This shared list lives in `janitor.IGNORED_CACHE_DIR_PATTERNS`.
    A `.env` file or `.agenttalk` directory anywhere inside a worktree keeps it,
-   even inside a cache or when not ignored by Git. The report gives the keep
+   even inside a cache or when not ignored by Git. This search does not look
+    inside `.git` and does not follow links. The report gives the keep
    reason, and no WIP commit is made there. An unreadable contents check also
    keeps the worktree. Cache names are an explicit cleanup policy: do not put
    irreplaceable files inside those directories.

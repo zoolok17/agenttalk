@@ -409,9 +409,12 @@ agents launched with that environment act as themselves. Then set
 `"activity_hook": true` on a manual-listen agent's block to enable
 stuck-recovery.
 
-Check each result first. A settings file that cannot be read or is malformed ends
-the command with exit `1`. Repair the named file, or name another Claude file
-with `--settings-file`, and run it again.
+Read each result first. A settings file that cannot be read, is not valid JSON
+or is a list at the top level ends the command with exit `1`. Some damage inside
+a readable file, such as a `hooks` value that is not a table, only prints
+`skipped (malformed hooks)` and exits `0`. Repair the named file and run it
+again. `--settings-file` names another Claude file; it does not replace a damaged
+Codex file.
 
 Use `--interactive-for <lead>` only for the human's current
 operator-facing Claude liaison window. It writes the three Claude hooks with
@@ -511,13 +514,14 @@ after you changed something:
 agenttalk request-restart --for codex-dev --from <liaison-or-sole-lead> --reason "reload after config change"
 ```
 
-This writes a small restart-request marker. Normally on its next poll the monitor
+This writes a small restart-request marker. It stops the running copy, so ask only
+if you want that. Normally on its next poll the monitor
 relaunches `codex-dev` **resuming its session** (the exact mechanism
 depends on the agent — see section 1; for a manual Codex this is
 `resume --last` in its `CODEX_HOME`), then clears the marker. The agent
 comes back remembering its prior turn — the branch, the files it had open,
-the work in flight. (Restarting a *protected* agent needs `--force-protected`,
-and a refused request can take effect later: see
+the work in flight. (A *protected* agent needs `--force-protected`, without which
+nothing is queued. A queued request can wait and stop a running copy later: see
 [user manual, supervisor](USER-MANUAL.md#8-supervisor-and-unattended-operation).)
 
 ### The restart budget
@@ -820,7 +824,7 @@ without ever rebuilding state.
 | `agenttalk supervise --install-activity-hook [--codex\|--codex-only]` | Merge the identity-neutral heartbeat `PostToolUse` plus checkpoint `PreCompact` and `SessionStart/compact` hooks into the **project** `.claude/settings.json`. Codex modes write only the heartbeat hook to `.codex/hooks.json`. Writes another Claude file only if you name it with `--settings-file PATH`; never clobbers unrelated settings. |
 | `agenttalk supervise --install-activity-hook --interactive-for <lead>` | Merge the three Claude hooks with a fallback identity for the current operator-facing human liaison; `AGENTTALK_SELF` still takes precedence. Refuses Codex hook modes. |
 | `agenttalk wrap --for A --cli claude\|codex [--loop] [--no-render] -- <real exe> <base args>` | Run an agent through the progress wrapper: visibility + working-turn heartbeat + degraded detection. `--loop` = long-running supervised wrapper, one turn per inbound message. |
-| `agenttalk request-restart --for A --from L [--reason ...] [--force-protected] [--acknowledge-live-protected-kill]` | `L` is the liaison or sole lead. Queue a manual restart (resumes the session - mechanism per section 1). Healthy idle agents are restarted at the next supervisor poll. `--force-protected` restarts a protected agent; add `--acknowledge-live-protected-kill` when that protected agent still has a fresh heartbeat. Also re-arms the restart budget (section 7). |
+| `agenttalk request-restart --for A --from L [--reason ...] [--force-protected] [--acknowledge-live-protected-kill]` | `L` is the liaison or sole lead. Queue a manual restart (resumes the session - mechanism per section 1). Healthy idle agents are normally restarted at the next supervisor poll; a recent restart or another wait can delay that. A protected agent needs `--force-protected`, without which nothing is queued. While it has a fresh heartbeat the request waits, and can stop a running copy later; only the liaison can skip the wait with `--acknowledge-live-protected-kill`. Also re-arms the restart budget (section 7). |
 | `agenttalk request-restart --for A --clear-restart-budget [--reason ...]` | Lift a `RESTART_BUDGET_EXHAUSTED` hold without restarting the agent (section 7). |
 | `agenttalk heartbeat [--for A] [--min-interval 5]` | Stamp the activity heartbeat (wired as a hook for manual agents; the wrapper does this for you). Hook identity comes from `--for`, then `AGENTTALK_SELF`; the interactive installer uses a hook-only fallback for the liaison window. Throttled, so the per-tool-call hook is nearly free. |
 

@@ -133,7 +133,7 @@ heartbeats. If it cannot look at the settings file or folder, it stops and
 changes nothing, also with `--force`; check your rights to the path it names. Use `agenttalk reset` only when you intentionally want to clear
 active bus state.
 
-A reset takes more than the messages. The agents' saved notes for going on after a restart (`checkpoints/`), the list of lanes, unsent reply drafts and the report files under `state/` go too. A reset deletes none of it: it moves all of it to `archived/<session-id>/` and prints that folder's path. A plain reset leaves the exported transcripts (`sessions/`) where they are; `--archive` moves them there too. The old session needs disk space until a person removes that folder. An older message that names such a report file then points to a path that no longer exists; the file is under `archived/<session-id>/state/`. Something that changed after you confirmed the list, for example a reply draft written in the last moment, is kept as well, and the reset names it in one line with the place where it lies now. If a folder cannot be moved, the reset stops, says what was moved and what was not, and deletes nothing instead. If a reset stops half-way (a power cut, a closed window, or a file held open by another program), the next `agenttalk reset` says that a reset was interrupted and names the folders that lie aside; starting an agent finishes the stopped reset, and so does the next reset.
+A reset takes more than the messages. The agents' saved notes for going on after a restart (`checkpoints/`), the list of lanes, unsent reply drafts and the report files under `state/` go too. A reset deletes none of it: it moves all of it to `archived/<session-id>/` and prints that folder's path. A plain reset leaves the exported transcripts (`sessions/`) where they are; `--archive` moves them there too. The old session needs disk space until a person removes that folder. An older message that names such a report file then points to a path that no longer exists; the file is under `archived/<session-id>/state/`. Something that changed after you confirmed the list, for example a reply draft written in the last moment, is kept as well, and the reset names it in one line with the place where it lies now. If a folder cannot be moved, the reset stops, says what was moved and what was not, and deletes nothing instead. If a reset stops half-way (a power cut, a closed window, or a file held open by another program), the next `agenttalk reset` says that a reset was interrupted and names the folders that lie aside; starting an agent finishes the stopped reset. So does another `agenttalk reset`, but first it stops with exit `2` and moves nothing until you confirm its list (see below).
 
 Stop the agents first: while reset holds publication, a send waiting there fails after 10 seconds. A send may first wait for retirement for up to 60 seconds while other turns finish, or stop after two quiet 10-second waits; a send already holding a store lock keeps one wait. Backup snapshots (`agenttalk backup`) and reset share one lock, so the second of the two waits for the first. If it cannot get the lock within 10 seconds it fails; a reset that fails this way leaves the store unchanged. Retry after the other operation has finished.
 
@@ -318,11 +318,10 @@ request ID usually reopens the conversation. agenttalk refuses it instead when
 the member already answered that request and reopening could leave the
 member's next reply unclear: when either the earlier task or the new one has
 work tags. Send such a task with a fresh request ID. When neither task has
-work tags, it reopens as before. The check reads only live messages;
+work tags, it reopens as before. The check reads live messages and what resets
+have moved aside since this version, but not compacted history;
 [the work board guide](https://github.com/zoolok17/agenttalk/blob/master/docs/WORK-BOARD-FEED.md)
-explains what compaction changes. These rules apply to old messages too.
-Sends also check what resets have moved aside since this version; the same
-guide says what that means.
+explains both. These rules apply to old messages too.
 
 A second task or review request under a request ID that is still in use is also
 refused (exit `2`, nothing sent) when either message has work tags and the two are
@@ -1449,7 +1448,9 @@ Common cases:
   kill, restart, release, reroute, or change a gate.
 - Stale open threads. Run `agenttalk sync --for <agent>` and
   `agenttalk threads --for <agent> --all`. Use `reply`, `rescind`, or
-  `ack --to-request` only when the thread is actually handled.
+  `ack --to-request` only when the thread is actually handled. If `ack` says a
+  record file is busy, run it again; if it says the file is damaged, let
+  `agenttalk doctor` name it and restore a good copy.
 - Dead letter. A wrapped agent hit its retry ceiling for a valid message.
   Inspect with `agenttalk dead-letter list` and
   `agenttalk dead-letter show --agent <agent> --id <id>`. Requeue only when the cause is fixed, or
