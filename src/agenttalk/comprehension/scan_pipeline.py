@@ -323,6 +323,23 @@ _PROBLEM_SEVERITY_BY_REASON_CODE = {
 _DEFAULT_PROBLEM_SEVERITY = "warning"
 
 
+NO_SUPPORTED_SOURCE_REASON = "no_supported_source"
+NO_SUPPORTED_SOURCE_NOTE = (
+    "No supported source files were parsed, so this run read none of the code it found; only a fixed list of "
+    "programming languages and code file types (such as Python) counts, other file types do not.")
+
+
+def no_supported_source_note(degraded_by: Any) -> str | None:
+    """#496: the plain line for the text output, when the run was degraded for reading no code."""
+    return NO_SUPPORTED_SOURCE_NOTE if NO_SUPPORTED_SOURCE_REASON in (degraded_by or ()) else None
+
+
+def _parsed_source_count(scan_doc: dict[str, Any]) -> dict[str, int]:
+    """#496: the added status and report field; absent for an older run, never a made-up number."""
+    value = scan_doc.get("supported_source_files_parsed")
+    return {"supported_source_files_parsed": value} if type(value) is int else {}
+
+
 def _problem_record(
     reason_code: str, path: str | None, detail: str, *, qualified_name: str | None = None,
     conflict_id: str | None = None,
@@ -629,6 +646,7 @@ class ScanOutcome:
     status: str
     index: dict[str, Any]
     run_dir: Path
+    degraded_by: tuple[str, ...] = ()
 
 
 def _resolved_run_dir(comprehension_dir: Path, scan_id: str) -> Path:
@@ -1653,6 +1671,13 @@ def run_scan(
         # or when, before clearing it. Named as its own distinct detail
         # rather than silently reusing the pid/acquired_at wording with
         # fabricated-looking ``None`` values.
+        supported_source_files_parsed = worker.count_parsed_supported_source_files(worker_result.java_results)
+        no_supported_source_problems = (
+            [_problem_record(NO_SUPPORTED_SOURCE_REASON, None, NO_SUPPORTED_SOURCE_NOTE)]
+            if supported_source_files_parsed == 0
+            and any(worker.is_unsupported_code_bearing_problem(p) for p in worker_result.problems)
+            else []
+        )
         forced_lock_recovery_problems = [
             _problem_record(
                 "scan_lock_forcibly_recovered", None,
@@ -1752,7 +1777,7 @@ def run_scan(
         ] + duplicate_qualified_name_problems + binary_excluded_code_bearing_problems + (
             binary_excluded_root_sniffed_xml_problems) + reactor_rule_problems + (
             externality_suppressed_problems) + forced_lock_recovery_problems + (
-            descriptor_registrability_problem_records)
+            descriptor_registrability_problem_records) + no_supported_source_problems
         # FIX ROUND 36 (thirtieth cold read, F2 MAJOR, part (c)): refuse
         # to publish if any problem_id's own repeated occurrences are NOT
         # byte-identical (a genuine stable-ID corruption - see
@@ -1827,6 +1852,7 @@ def run_scan(
             # `degrades_run=True` (this source has no such flag to
             # default from, since it is not a WorkerProblem at all).
             or descriptor_registrability_problems
+            or no_supported_source_problems
         ) else "complete"
         # FIX ROUND 35 (twenty-ninth cold read, F5 MINOR, completeness):
         # `degraded` on its own never told a consumer WHICH of the (up to
@@ -1869,6 +1895,7 @@ def run_scan(
         # add whenever this run found at least one.
         if descriptor_registrability_problems:
             degraded_by.add("unsupported_entry_point_shape")
+        degraded_by.update(p["reason_code"] for p in no_supported_source_problems)
         # JUDGE (declared, not chased this round): a per-PROBLEM-ROW
         # `degrades_run` field (problems.json) was also considered -
         # deliberately not added. `WorkerProblem.degrades_run` is decided
@@ -2076,6 +2103,7 @@ def run_scan(
             # of reason codes that actually drove this run's own
             # degradation, empty for a `complete` run.
             "degraded_by": sorted(degraded_by),
+            "supported_source_files_parsed": supported_source_files_parsed,
             "generator_version": GENERATOR_VERSION,
             "adapters": [{
                 "name": java_adapter.ADAPTER_NAME, "version": java_adapter.ADAPTER_VERSION,
@@ -2239,7 +2267,8 @@ def run_scan(
         record_counts=record_counts, now=now, privacy_result=privacy_result,
     )
     run_dir = paths.run_dir(comprehension_dir, scan_id)
-    return ScanOutcome(scan_id=scan_id, status=status, index=index, run_dir=run_dir)
+    return ScanOutcome(
+        scan_id=scan_id, status=status, index=index, run_dir=run_dir, degraded_by=tuple(sorted(degraded_by)))
 
 
 class NotScanned(ComprehensionError):
@@ -2489,6 +2518,7 @@ def get_status(root: Path, *, run_id: str | None = None) -> dict[str, Any]:
         # a second `report` call. Read the identical way get_report
         # already does, never a second, independently-drifting copy.
         "degraded_by": _scan_field(scan_doc, "degraded_by", scan_id),
+        **_parsed_source_count(scan_doc),
         "record_counts": _scan_field(scan_doc, "record_counts", scan_id),
         "root_binding": _scan_field(scan_doc, "root_binding", scan_id),
         "root_binding_verification_caveat": ROOT_BINDING_VERIFICATION_CAVEAT,
@@ -2753,6 +2783,7 @@ def get_report(
     # degrades_run themselves. Layered onto the projection the same way
     # every other scan.json-level field above already is.
     payload["degraded_by"] = _scan_field(records["scan"], "degraded_by", scan_id)
+    payload["counts"].update(_parsed_source_count(records["scan"]))
     return payload
 
 

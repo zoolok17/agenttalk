@@ -3842,6 +3842,9 @@ def cmd_comprehension(args: argparse.Namespace) -> int:
             print(f"root: {pc.line(str(root))}")
             print(f"status:  {outcome.status}")
             print(f"run_dir: {pc.line(str(outcome.run_dir))}")
+            note = scan_pipeline.no_supported_source_note(outcome.degraded_by)
+            if note is not None:
+                print(f"note:    {note}")
         return 0
 
     if action == "status":
@@ -3881,6 +3884,9 @@ def cmd_comprehension(args: argparse.Namespace) -> int:
             # artifact_integrity_hint right below.
             print(f"boundaries: {payload['boundary_count']}")
             print(f"degraded_by: {', '.join(payload['degraded_by']) or '(none)'}")
+            note = scan_pipeline.no_supported_source_note(payload["degraded_by"])
+            if note is not None:
+                print(f"note:     {note}")
             _print_scan_json_integrity_if_not_verified(payload)
             # FIX ROUND 29 (twenty-fifth cold read, F8b polish): the
             # round-7c parity precedent (default human output must not
@@ -3901,6 +3907,9 @@ def cmd_comprehension(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk: {exc}\n")
             return 2
         print(json.dumps(payload, indent=2))
+        note = scan_pipeline.no_supported_source_note(payload.get("degraded_by"))
+        if note is not None and not args.json:  # stderr, so that the printed report stays readable JSON
+            print(f"note: {note}", file=sys.stderr)
         return 0
 
     if action == "validate":
@@ -21743,7 +21752,11 @@ def build_parser() -> argparse.ArgumentParser:
                     "every scan walks the whole repository root with no narrowing or "
                     "configuration overrides. This slice does not require the project root "
                     "to already be initialized (`agenttalk init`) - it creates "
-                    ".agenttalk/comprehension/ under whatever root resolves either way.",
+                    ".agenttalk/comprehension/ under whatever root resolves either way. "
+                    "Status complete means no degrading problem was found, not that all code was understood; "
+                    "a run that read no supported source file but found source files of a fixed list of "
+                    "programming languages and code file types (such as Python) is degraded "
+                    "(no_supported_source); a file type not on that list does not count.",
     )
     cscan.add_argument(
         "--work-id",

@@ -243,6 +243,27 @@ _TIER_2_XML_ROOT_ELEMENT_LABELS = {
 _LEGITIMATELY_TYPELESS_BASENAMES = frozenset({"package-info.java", "module-info.java"})
 
 
+#: #496: languages that do not degrade a run next to Java (a ``.py`` helper), but mean "no code was read" when no
+#: supported source file was parsed. Left out: shell, batch and make ``.d`` files, mostly tooling or generated text.
+#: Known limit: only the name is read, so a Qt translation (``.ts``) or a FreeMind mind map (``.mm``) counts as code.
+_UNSUPPORTED_SOURCE_EXTENSIONS = tuple(
+    ".py .pyw .js .mjs .cjs .jsx .ts .tsx .pl .pm .lua .dart .c .h .cc .cpp .cxx .hpp .rs .swift .zig .nim .cr .vala "
+    ".m .mm .ex .exs .erl .hrl .hs .lhs .ml .mli .clj .cljs .cljc .elm .rkt .scm .ss .lisp .lsp .el .kts .fs .fsx "
+    ".fsi .vb .jl .r .f90 .f95 .f03 .f08 .adb .ads .pas .v .sol".split()
+)
+
+
+def count_parsed_supported_source_files(java_results: dict[str, Any]) -> int:
+    """#496: parsed SOURCE files; ``java_results`` also holds the ``pom.xml`` and ``web.xml`` descriptors."""
+    return sum(rel.lower().endswith(tuple(_ADAPTER_EXTENSIONS)) for rel in java_results)
+
+
+def is_unsupported_code_bearing_problem(problem: WorkerProblem) -> bool:
+    """#496: a selected file that is code and that no adapter reads."""
+    return problem.reason_code == "unsupported_language" and (
+        problem.degrades_run or problem.relative_path.lower().endswith(_UNSUPPORTED_SOURCE_EXTENSIONS))
+
+
 def is_a_code_bearing_extension_worth_degrading_when_silently_excluded(
     relative_path: str,
 ) -> bool:
