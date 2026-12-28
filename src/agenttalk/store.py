@@ -2192,15 +2192,16 @@ class Store:
         archive_path.mkdir(parents=True, exist_ok=True)  # #1215: before anything changes; a file in the way stops here
         index = self.dir / "reset-index.json"
         before = index.read_bytes() if index.exists() else None  # as bytes: a damaged list gets its own message
-        if fresh := not cfg.get("session_id"):  # #1381: saved before a move: a half undone reset is finished under it
-            # Also before the list: when the settings cannot be saved, the list must not name what never moved.
-            _atomic_write_text(self.config_path, json.dumps({**cfg, "session_id": old_session_id}, indent=2))
+        fresh = not cfg.get("session_id")
         try:
             self._write_reset_index(old_session_id, self.valid_messages() if msgs is None else msgs)  # #1215: first
             # A computer switched off between writing the list and putting the folders back leaves the entry (accepted).
+            if fresh:  # #1381: saved before a move: a half undone reset is finished under it
+                _atomic_write_text(self.config_path, json.dumps({**cfg, "session_id": old_session_id}, indent=2))
             self._reset_set_aside(old_session_id, keep=archive)    # all of them or none
-        except OSError as exc:  # the list could not be saved, or a folder could not be moved (ResetRefused)
-            if not getattr(exc, "left", None):  # every folder is in its place: the list and the settings are as before
+        except OSError:  # a file could not be saved, or a folder could not be moved or read
+            # Looked up, not guessed from the error: a folder still aside goes into the archive, and needs its entry.
+            if not any(of == old_session_id for *_, of in self._reset_asides()):  # list and settings are as before
                 if before is None:
                     index.unlink(missing_ok=True)
                 elif index.read_bytes() != before:  # latin-1: each byte is one character, so the old list byte for byte
