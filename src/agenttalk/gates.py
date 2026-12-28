@@ -407,12 +407,10 @@ def validate_review_result_evidence(kind: str, meta: dict[str, Any]) -> None:
         errors.append("missing evidence or artifacts")
     risk_class = str(meta.get("risk_class", "")).strip()
     if risk_class and not is_valid_risk_class(risk_class):
-        errors.append(
-            "risk_class must be one of the core classes or a namespaced extension like project:name"
-        )
+        errors.append(risk_class_refusal(risk_class))
     release_blocker = str(meta.get("release_blocker", "")).strip()
     if release_blocker and release_blocker not in VALID_RELEASE_BLOCKERS:
-        errors.append("release_blocker must be yes, no, or unknown")
+        errors.append(f"release_blocker must be yes, no, or unknown, got {release_blocker!r}")
     for key in (*required, "evidence", "artifacts"):
         if _is_na(meta.get(key)) and not _na_reason(meta, key):
             errors.append(f"{key}=n/a needs a na_reason")
@@ -423,6 +421,20 @@ def validate_review_result_evidence(kind: str, meta: dict[str, Any]) -> None:
             + ". For a lightweight approval use risk_class=none, release_blocker=no, "
             "n/a evidence fields, and a na_reason."
         )
+
+
+def risk_class_refusal(value: str) -> str:
+    import difflib
+
+    shown = repr(value)[:64]
+    classes = sorted(CORE_RISK_CLASSES)
+    message = f"risk_class {shown} is not allowed. Use one of: {', '.join(classes)}"
+    matches = difflib.get_close_matches(value.lower().replace("_", "-"), classes, n=1, cutoff=0.8)
+    if matches:
+        message += f"; did you mean {matches[0]}?"
+    elif _RISK_EXTENSION_RE.fullmatch(f"project:{value}"):
+        message += f"; if none fits, use a project class such as project:{value}"
+    return message
 
 
 def is_valid_risk_class(value: object) -> bool:

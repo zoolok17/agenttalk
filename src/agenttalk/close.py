@@ -45,7 +45,8 @@ from typing import Any
 from agenttalk import gates, printed_commands as pc
 from agenttalk.acceptance_schema import capabilities
 from agenttalk.coverage_contract import COVERAGE_GATE_NAMES, coverage_profile_from_gate
-from agenttalk.gates import CORE_RISK_CLASSES, is_valid_risk_class
+from agenttalk.gates import CORE_RISK_CLASSES as CORE_RISK_CLASSES
+from agenttalk.gates import is_valid_risk_class
 
 SCHEMA_VERSION = 1
 ACCEPTANCE_SCHEMA_VERSION = 2
@@ -877,9 +878,7 @@ def validate_risk_class(value: object) -> str:
         raise CloseError("risk_class must be a non-empty string")
     if is_valid_risk_class(value):
         return value
-    raise CloseError(
-        f"risk_class {value!r} is not in the core envelope {sorted(CORE_RISK_CLASSES)} "
-        "or a namespaced extension like project:name")
+    raise CloseError(gates.risk_class_refusal(value))
 
 
 def _refset(raw: object) -> dict:
