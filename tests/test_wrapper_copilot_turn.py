@@ -438,7 +438,9 @@ def test_the_environment_keeps_the_login_and_drops_what_widens_the_rights():
             "COPILOT_PROVIDER_BASE_URL": "u", "COPILOT_OFFLINE": "true"}  # fmt: skip
     dropped = ["COPILOT_ALLOW_ALL", "Copilot_Allow_All", "COPILOT_CUSTOM_INSTRUCTIONS_DIRS", "COPILOT_SOME_NEW_NAME",
                "COPILOT_PROVIDER_API_KEY_COMMAND", "COPILOT_PROVIDER_NEW_NAME", "COPILOT_PROVIDERS_CONFIG",
-               "GITHUB_COPILOT_PROMPT_MODE_REPO_HOOKS", "GITHUB_COPILOT_PROMPT_MODE_WORKSPACE_MCP"]  # fmt: skip
+               "GITHUB_COPILOT_PROMPT_MODE_REPO_HOOKS", "GITHUB_COPILOT_PROMPT_MODE_WORKSPACE_MCP",
+               "OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT", "Otel_Instrumentation_GenAI_Capture_Message_Content",
+               "OTEL_EXPORTER_OTLP_ENDPOINT", "otel_exporter_otlp_headers"]  # fmt: skip
     env = copilot_turn.child_env({**kept, **dict.fromkeys(dropped, "true"), "COPILOT_HOME": "own"}, Path("new"))
     assert env == {**kept, "COPILOT_HOME": "new"}
 
@@ -841,6 +843,233 @@ def test_a_lead_loop_refused_for_a_copilot_session_gives_its_lease_back(ask, cap
                      "--", sys.executable]) == 2  # fmt: skip
     assert "another agent name" in capsys.readouterr().err
     assert not (ask.store.read_lead_loop_lease("beta") or {}).get("lease_id")
+
+
+HELPER = """
+import subprocess
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], stdin=subprocess.DEVNULL,
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+"""
+LOGIN_FAILS = f"print({NO_LOGIN!r})\nprint({json.dumps(NO_CALL)!r})\nsys.exit(1)\n"
+
+
+def _asked(store):
+    return store.send(sender="alpha", recipient="beta", kind="question", subject="S", body="b",
+                      meta={"request_id": "q-1"})  # fmt: skip
+
+
+def _answer_directly(store, message):
+    store.send(sender="beta", recipient="alpha", kind="message", subject="", body="direct",
+               meta={"request_id": "q-1", "in_reply_to": message.id})  # fmt: skip
+
+
+@_in_windows_job
+def test_an_answer_does_not_count_while_a_helper_of_copilot_still_runs(ask, capsys):
+    """The helper stands for a program that wrote the first half and pauses."""
+    first = f"if len(open({str(ask.store.root / 'prompts.txt')!r}).read().split(chr(0))) < 3:\n"
+    half = "    open(draft, 'w').write('forty')\n" + "".join(f"    {line}\n" for line in HELPER.splitlines() if line)
+    whole = "else:\n    open(draft, 'w').write('forty-two')\n"
+    assert ask(DRAFT + first + half + whole + END) == (0, "answered")
+    assert ask.answers() == ["forty-two"] and len(ask.prompts()) == 2
+    said = capsys.readouterr().err
+    assert "attempt 1 of 3 gave no answer: a program that Copilot started was still running" in said
+    kept = Path(said.split("If there is one: ")[1].splitlines()[0])
+    assert kept.read_text(encoding="utf-8") == "forty"
+
+
+@_in_windows_job
+def test_a_helper_stopped_by_the_time_limit_did_not_end_by_itself(ask, monkeypatch, capsys):
+    finish, count, starts = copilot_turn.CopilotStart.finish, git_job.GitJob.count_after_stop, []
+
+    def time_runs_out_first(job, deadline):
+        starts[-1]._time_up()
+        return count(job, deadline)
+
+    monkeypatch.setattr(copilot_turn.CopilotStart, "finish", lambda start: starts.append(start) or finish(start))
+    monkeypatch.setattr(git_job.GitJob, "count_after_stop", time_runs_out_first)
+    assert ask(ANSWER + HELPER + END, max_attempts=1) == (1, "copilot_attempts_used")
+    assert ask.answers() == [] and "it took too long" in capsys.readouterr().err
+
+
+@_in_windows_job
+def test_an_interrupted_count_still_stops_every_program(ask, monkeypatch):
+    count, stop, order = git_job.GitJob.count_after_stop, git_job.GitJob.stop, []
+
+    def interrupted(job, deadline):
+        order.append("count")
+        if len(order) == 1:
+            raise KeyboardInterrupt
+        return count(job, deadline)
+
+    monkeypatch.setattr(git_job.GitJob, "count_after_stop", interrupted)
+    monkeypatch.setattr(git_job.GitJob, "stop", lambda job: order.append("stop") or stop(job))
+    with pytest.raises(KeyboardInterrupt):
+        ask(ANSWER + HELPER + END)
+    assert order[:2] == ["count", "stop"] and ask.answers() == [] and ask.queued()
+
+
+@_in_windows_job
+@pytest.mark.parametrize("how", ["refused", "not-confirmed", "file-gone"])
+def test_a_complete_answer_that_is_not_stored_is_kept_and_not_tried_again(ask, monkeypatch, capsys, how):
+    def refused(*_args, **_kwargs):
+        raise ValueError("the store says no")
+
+    def lost(_store, _agent, record):
+        if how == "file-gone":
+            Path(record["reply_draft"]["path"]).unlink()
+
+    if how == "refused":
+        monkeypatch.setattr(ask.store, "send_operation", refused)
+    else:
+        monkeypatch.setattr(copilot_turn.loop, "_deliver_reply_draft", lost)
+    assert ask(ANSWER + END) == (1, "reply_unsent")
+    assert len(ask.prompts()) == 1 and ask.queued() and ask.tried() == [1] and ask.answers() == []
+    said = capsys.readouterr().err
+    assert ("the store says no" in said) == (how == "refused") and ("Its file is gone" in said) == (how == "file-gone")
+    if how != "file-gone":
+        kept = Path(said.split("The answer is in ")[1].splitlines()[0])
+        assert kept.read_text(encoding="utf-8") == "forty-two"
+
+
+@_in_windows_job
+@pytest.mark.parametrize(("content", "why"), [
+    ('b""', "empty"), ('b" \\n"', "empty"), ('b"\\xff\\xfe\\x00"', "UnicodeDecodeError"),
+    ('b"x" * (1024 * 1024 + 1)', "over the 1048576-byte bound"),
+], ids=["empty", "blank", "no-text", "too-large"])  # fmt: skip
+def test_an_answer_file_that_cannot_be_used_is_not_called_missing(ask, capsys, content, why):
+    assert ask(DRAFT + f'open(draft, "wb").write({content})\n' + END, max_attempts=1) == (1, "copilot_attempts_used")
+    said = capsys.readouterr().err
+    assert "the answer file cannot be used" in said and why in said and "missing" not in said
+    assert ask.answers() == [] and len(ask.notices()) == 1
+
+
+@_in_windows_job
+def test_a_stored_answer_counts_also_when_the_login_fails(ask):
+    message = _asked(ask.store)
+    program = REPLY.format(root=str(ask.store.root), id=message.id) + LOGIN_FAILS
+    assert ask(program, send=False) == (0, "answered")
+    assert ask.answers() == ["direct"] and not ask.queued() and ask.tried() == []
+
+
+@_in_windows_job
+def test_a_failed_login_gives_no_attempt_back_while_a_program_may_be_alive(ask, monkeypatch):
+    monkeypatch.setattr(git_job.GitJob, "count_after_stop", lambda *_args: None)
+    assert ask(LOGIN_FAILS) == (1, "copilot_still_running")
+    assert ask.queued() and ask.tried() == [1]
+
+
+@_in_windows_job
+def test_earlier_attempts_survive_when_an_attempt_cannot_be_taken_back(ask, monkeypatch, capsys):
+    message = _asked(ask.store)
+    for _ in range(2):
+        ask.store.record_attempt_start("beta", {"id": message.id}, attempt_id="0" * 12, at="t")
+    write = ask.store._write_attempts
+
+    def full(agent, ledger):
+        if [r["attempts_started"] for r in ledger["messages"].values()] == [2]:
+            raise OSError("disk full")
+        write(agent, ledger)
+
+    monkeypatch.setattr(ask.store, "_write_attempts", full)
+    assert ask(LOGIN_FAILS, send=False) == (1, "copilot_set_up_problem")
+    said = capsys.readouterr().err
+    assert ask.tried() == [3] and ask.queued() and "counts as an attempt" in said and "no attempt was used" not in said
+
+
+@pytest.mark.skipif(os.name != "nt", reason="refused elsewhere")
+@pytest.mark.parametrize("content", [
+    "", "{", "[]", "{}", '{"messages": []}', '{"messages": {"ID": []}}', '{"messages": {"ID": {}}}',
+    '{"messages": {"ID": {"attempts_started": "3"}}}', '{"messages": {"ID": {"attempts_started": true}}}',
+    '{"messages": {"ID": {"attempts_started": -1}}}', '{"messages": {"ID": null}}', "\xff"])  # fmt: skip
+def test_a_damaged_counter_starts_nothing_and_is_not_replaced(ask, capsys, content):
+    message = _asked(ask.store)
+    counter = ask.store._attempts_path("beta")
+    counter.parent.mkdir(parents=True, exist_ok=True)
+    raw = content.replace("ID", message.id).encode("latin-1")  # the last case is not UTF-8
+    counter.write_bytes(raw)
+    assert ask(ANSWER + END, send=False) == (1, "copilot_store_error")
+    said = capsys.readouterr().err
+    assert str(counter) in said and "the question stays in the queue" in said
+    assert ask.prompts() == [] and ask.queued()
+    assert counter.read_bytes() == raw
+    _answer_directly(ask.store, message)
+    assert ask(ANSWER + END, send=False) == (0, "answered") and not ask.queued()
+
+
+@_in_windows_job
+def test_a_counter_that_is_unreadable_for_a_moment_loses_no_attempts(ask, monkeypatch):
+    message, save = _asked(ask.store), session.save_session
+    for known in (message.id, message.id, "another-question"):
+        ask.store.record_attempt_start("beta", {"id": known}, attempt_id="0" * 12, at="t")
+
+    def then_unreadable(*args):  # the counter was read and found good before this
+        save(*args)
+        monkeypatch.setattr(ask.store, "dead_letter_attempts", lambda agent: {"agent": agent, "messages": {}})
+
+    monkeypatch.setattr(session, "save_session", then_unreadable)
+    assert ask(LOGIN_FAILS, send=False) == (1, "copilot_set_up_problem")
+    counts = json.loads(ask.store._attempts_path("beta").read_text(encoding="utf-8"))["messages"]
+    assert {key: entry["attempts_started"] for key, entry in counts.items()} == {message.id: 2, "another-question": 1}
+
+
+@_in_windows_job
+def test_a_stored_answer_counts_also_when_the_answer_file_cannot_be_read(ask, monkeypatch):
+    def locked(_draft):
+        raise PermissionError("locked")
+
+    message = _asked(ask.store)
+    monkeypatch.setattr(reply_transport, "read_reply_draft", locked)
+    program = REPLY.format(root=str(ask.store.root), id=message.id) + ANSWER + END
+    assert ask(program, send=False) == (0, "answered")
+    assert ask.answers() == ["direct"] and not ask.queued()
+
+
+def _used_up(ask):
+    message = _asked(ask.store)
+    ask.store.record_attempt_start("beta", {"id": message.id}, attempt_id="0" * 12, at="t")
+    return message
+
+
+@pytest.mark.skipif(os.name != "nt", reason="refused elsewhere")
+@pytest.mark.parametrize(("at", "text"), [("commit", "the question stays in the queue"),
+                                          ("clear", "no longer in the queue"),
+                                          ("unreadable", "could not be read whether")])  # fmt: skip
+def test_after_ctrl_c_the_text_says_where_the_question_really_is(ask, monkeypatch, capsys, at, text):
+    def ctrl_c(*_args):
+        if at == "unreadable":
+            (ask.store.state_dir / "beta.threadstate.json").write_text("{", encoding="utf-8")
+        raise KeyboardInterrupt
+
+    _used_up(ask)
+    monkeypatch.setattr(*((recv_api, "commit") if at == "commit" else (ask.store, "clear_attempt")), ctrl_c)
+    with pytest.raises(KeyboardInterrupt):
+        ask(END, send=False, max_attempts=1)
+    said = capsys.readouterr().err
+    assert text in said and "is set aside" not in said
+    assert ("stays in the queue" in said) == (at == "commit")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="refused elsewhere")
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_counter_that_cannot_be_removed_does_not_change_the_end(ask, monkeypatch, capsys, answered):
+    def full(*_args):
+        raise OSError("disk full")
+
+    message = _used_up(ask)
+    if answered:
+        _answer_directly(ask.store, message)
+    monkeypatch.setattr(ask.store, "clear_attempt", full)
+    assert ask(END, send=False, max_attempts=1) == ((0, "answered") if answered else (1, "copilot_attempts_used"))
+    said = capsys.readouterr().err
+    assert "counter of attempts could not be removed: disk full" in said and "stays in the queue" not in said
+    assert not ask.queued()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="refused elsewhere")
+def test_an_answer_stored_during_the_notice_counts(ask):
+    message = _used_up(ask)
+    late = ask(END, send=False, max_attempts=1, sleep=lambda _s: _answer_directly(ask.store, message))
+    assert late == (0, "answered") and ask.prompts() == [] and not ask.queued()
 
 
 def _live_asked(env):

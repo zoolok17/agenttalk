@@ -456,6 +456,7 @@ NOT_COVERED = {
     ".lead-routine.lock": "a lock file; its small owner record is read with a 4,096-byte limit",
     ".unsent-drafts.lock": "a lock file; its small owner record is read with a 4,096-byte limit",
     'folder "codex-home"': "the seat's own Codex home folder, not agenttalk state",
+    'folder "copilot-home"': "a settings folder for one start of Copilot; agenttalk reads nothing in it",
     'folder "drafts"': "the wrapper's own reply drafts and ledger, with their own rebuild path",
     'folder "reply-drafts"': "drafts are Markdown; their bounded recovery records have separate tests",
     "folder _te.default_turn_events_root(store.root)": "turn events: left out; the optional journal has its own "

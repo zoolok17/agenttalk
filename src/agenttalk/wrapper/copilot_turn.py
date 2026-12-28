@@ -29,9 +29,9 @@ from .obligations import POLICY_ENV
 MAX_TURN_SECONDS = 1800.0
 TOOLS = "view,grep,glob,create,edit,apply_patch"  # no shell, no web, no agents
 
-# The one list of what Copilot may take over from the environment. Every other name of these two groups is dropped,
+# The one list of what Copilot may take over from the environment. Every other name of these groups is dropped,
 # also one that a later version adds: some approve tools, run project hooks or name another settings folder.
-_GROUPS = ("COPILOT_", "GITHUB_COPILOT_")
+_GROUPS = ("COPILOT_", "GITHUB_COPILOT_", "OTEL_")  # OTEL_: can send questions and answers to another server
 _KEPT = frozenset({
     "COPILOT_GITHUB_TOKEN", "COPILOT_GH_HOST", "COPILOT_MODEL",  # login and model
     "COPILOT_CACHE_HOME", "COPILOT_SYSTEM_PROXY", "COPILOT_PROXY_KERBEROS", "COPILOT_PAC_EVALUATION_TIMEOUT_MS",
@@ -109,6 +109,7 @@ class CopilotStart:
         self._no_model_call: list[bool] = []  # one for each result line
         self.problem = ""  # a set-up problem: the turn did not take place, and the user has to do something
         self.gone = True  # nothing of this start is alive any more; False also when that is not known
+        self.ended_itself = False  # Copilot and all it started ended before anything was stopped here
 
     def __call__(self, argv: list[str], stdin_text: str | None) -> run._ProcStream:
         if self._used:
@@ -127,7 +128,12 @@ class CopilotStart:
         """End what is left of the start and remove its settings folder. False: something may still be running, so
         there must be no new try, and the folder stays."""
         self._used = True
-        self._stop()  # first, so that an interruption of the wait below leaves nothing running
+        try:  # before the stop: a program that still runs may have written only a part of the answer
+            if self._proc and self._job and self._proc.poll() is not None:
+                count = self._job.count_after_stop(git_job.Deadline())
+                self.ended_itself = count == 0 and not self.too_long  # the timer may have stopped the rest
+        finally:
+            self._stop()  # before the next wait, so that an interruption of it leaves nothing running
         self._timer.cancel()
         if self._timer.ident is not None:
             self._timer.join()  # it must not use the job once that is closed
@@ -260,25 +266,41 @@ def answer_question(store, agent: str, request_id: str, state, argv: list[str], 
     if why := _refused_start(options["max_attempts"]):
         _say(why)
         return 2, "copilot_start_refused"
+    taken: list[dict] = []
     try:
-        return _answer(store, agent, request_id, state, argv, **options)
+        return _answer(store, agent, request_id, state, argv, taken, **options)
     except KeyboardInterrupt:
-        _say("interrupted. If no answer was sent yet, the question stays in the queue, and a started attempt counts")
+        _say(f"interrupted; {_where(store, agent, taken)}")
         raise
     except OSError as exc:  # nothing is started when the attempt or the ID could not be saved
-        _say(f"stopped, because agenttalk's own files could not be read or written: {exc}")
+        _say(f"stopped, because agenttalk's own files could not be read or written: {exc}; "
+             f"{_where(store, agent, taken)}")  # fmt: skip
         return 1, "copilot_store_error"
 
 
-def _answer(store, agent, request_id, state, argv, *, max_wall: float, max_attempts: int, stream_options=None,
+def _where(store, agent: str, taken: list[dict]) -> str:
+    """Where the question is after a stop at any point: read from the store, not concluded from the point."""
+    if not taken:
+        return "no question was taken up"
+    if store._threadstate_or_none(agent) is None:
+        return "it could not be read whether the question is still in the queue"
+    if recv_api.consume_boundary_complete(store, agent, taken[-1]):
+        return "the question is done and no longer in the queue"
+    return ("the question stays in the queue, and a started attempt counts. If an answer was stored already, the next "
+            "start finds it")  # fmt: skip
+
+
+def _answer(store, agent, request_id, state, argv, taken, *, max_wall: float, max_attempts: int, stream_options=None,
             sleep=time.sleep, **drive_options) -> tuple[int, str]:  # fmt: skip
     deadline = time.monotonic() + max_wall  # for the question to arrive; the turns have their own limits
     while True:
         store.write_heartbeat(agent)
         env = recv_api.poll(store, agent, scoped_request_id=request_id)
         record, scoped = env["record"], env["scoped"]
-        if record and _answered(store, agent, record):
-            return 0, "answered"
+        if record:
+            taken.append(record)
+            if _answered(store, agent, record):
+                return 0, "answered"
         if scoped["closed"] or scoped["superseded"]:
             if record:
                 recv_api.commit(store, agent, record)
@@ -292,6 +314,7 @@ def _answer(store, agent, request_id, state, argv, *, max_wall: float, max_attem
             continue
         # _with_reply_draft hides a folder that cannot be made, and the question would look like no plain one.
         reply_transport.reply_draft_dir(store, agent).mkdir(parents=True, exist_ok=True)
+        ledger = _attempts(store, agent, record["id"])  # first: the store's own reading of a damaged file can fail
         offered = loop._with_reply_draft(store, agent, record) if record["kind"] == "question" else record
         if "reply_draft" not in offered:
             _say(f"GitHub Copilot CLI answers plain questions only; this {record['kind']} stays in the queue")
@@ -303,49 +326,106 @@ def _answer(store, agent, request_id, state, argv, *, max_wall: float, max_attem
         if why := refused_draft(draft):
             _say(why)
             return 2, "copilot_start_refused"
-        before = store.attempt_record(agent, record["id"])
-        tried = (before or {}).get("attempts_started") or 0
+        before = dict(ledger["messages"].get(record["id"], {}))  # a copy: the start changes the entry itself
+        tried = before.get("attempts_started", 0)
         if tried >= max_attempts:
-            _say(f"no answer after {tried} attempts, so the question is set aside")
+            _say(f"no answer after {tried} attempts, so the question will be set aside")
             # The notice waits some seconds. Until it is through, the question stays, so Ctrl+C loses nothing.
             missing_answer.notify(store, agent, record, gate=None, told=None, sleep=sleep)
-            # Not store.dead_letter: it moves the cursor of the whole inbox, past other unread messages.
-            recv_api.commit(store, agent, record)
-            store.clear_attempt(agent, record["id"])
+            if _answered(store, agent, record):
+                return 0, "answered"
+            _close(store, agent, record)
+            _say("the question is set aside")
             return 1, "copilot_attempts_used"
         session.reset_conversation(state, str(uuid.uuid4()))
         session.save_session(store, agent, state)
-        store.record_attempt_start(agent, record, attempt_id=attempt_id, at=loop._iso_now())
+        store.record_attempt_start(agent, record, attempt_id=attempt_id, at=loop._iso_now(), ledger=ledger)
         outcome, start = _one_turn(store, agent, record, draft, state, argv, stream_options or {}, drive_options)
-        if start.problem and not outcome.ok:
-            _say(f"{start.problem}. The question stays in the queue")
-            store.clear_attempt(agent, record["id"])  # no turn took place, so no attempt is used
-            if before:
-                ledger = store.dead_letter_attempts(agent)
-                ledger["messages"][record["id"]] = before
-                store._write_attempts(agent, ledger)
-            return 1, "copilot_set_up_problem"
-        if outcome.ok and start.gone and loop._deliver_reply_draft(store, agent, offered) == "reply_unsent":
-            _say("the answer could not be sent and was kept; the question stays in the queue")
-            return 1, "reply_unsent"
-        if _answered(store, agent, record):
-            return 0, "answered"
-        if not start.gone:
-            _say("a program of this turn may still be running, so nothing was sent and no new attempt starts. The "
-                 f"question stays in the queue. If Copilot wrote an answer, it is in {draft}")
-            return 1, "copilot_still_running"
-        why = "it took too long and was stopped" if start.too_long else outcome.summary or "the answer file is missing"
-        _say(f"attempt {tried + 1} of {max_attempts} gave no answer: {why}")
+        code, reason = _end_of_turn(store, agent, offered, draft, outcome, start, before)
+        if code is not None:
+            return code, reason
+        _say(f"attempt {tried + 1} of {max_attempts} gave no answer: {reason}")
         if tried + 1 < max_attempts:
             sleep(5 * (tried + 1))
+
+
+def _end_of_turn(store, agent, record, draft: Path, outcome, start: CopilotStart, before) -> tuple[int | None, str]:
+    """The one place where the end of a turn is decided. No exit code: a new attempt may follow, and why.
+
+    The order: a stored answer, then the question, then its counter, and the words last, from what really happened."""
+    if _answered(store, agent, record):  # before the file is read, because that can fail
+        return 0, "answered"
+    whole = outcome.ok and start.gone and start.ended_itself
+    deliverable = whole and reply_transport.read_reply_draft(draft) is not None
+    if deliverable:
+        loop._deliver_reply_draft(store, agent, record)
+        if _answered(store, agent, record):
+            return 0, "answered"
+    if not start.gone:
+        _say(f"{start.problem or 'a program of this turn may still be running'}. Nothing was sent and no new attempt "
+             f"starts. The question stays in the queue. If Copilot wrote an answer, it is in {draft}")  # fmt: skip
+        return 1, "copilot_still_running"
+    if start.problem and not outcome.ok:
+        ledger = _attempts(store, agent, record["id"])
+        ledger["messages"].pop(record["id"], None)
+        if before:
+            ledger["messages"][record["id"]] = before
+        counts = "no attempt was used"
+        try:
+            store._write_attempts(agent, ledger)  # one write, so that a failed one loses no earlier attempt
+        except OSError as exc:
+            counts = f"this start counts as an attempt, because that could not be taken back: {exc}"
+        _say(f"{start.problem}. The question stays in the queue; {counts}")
+        return 1, "copilot_set_up_problem"
+    if deliverable:
+        kept = next(draft.parent.glob(f"{draft.stem}*.md"), None)  # a refusal or a time-out renames it
+        _say(f"the answer is complete but could not be stored, or that could not be confirmed: "
+             f"{record.get('refused') or 'no reason known'}. The question stays in the queue; no new attempt starts. "
+             + (f"The answer is in {kept}" if kept else f"Its file is gone: {draft}"))  # fmt: skip
+        return 1, "reply_unsent"
+    if start.too_long:
+        return None, "it took too long and was stopped"
+    if not outcome.ok:
+        return None, outcome.summary or "the turn failed"
+    if not whole:
+        return None, ("a program that Copilot started was still running when Copilot ended, or that could not be "
+                      f"checked, so an answer may be cut off and was not sent. If there is one: {draft}")  # fmt: skip
+    if os.path.lexists(draft):
+        return None, f"the answer file cannot be used: {reply_transport._classify_unreadable_draft(draft)}"
+    return None, "the answer file is missing"
+
+
+def _attempts(store, agent: str, message_id: str) -> dict:
+    """The counters of all questions, with this one checked. The store takes a broken file for no attempts; here it is
+    an error, because a question whose attempts are used up would start again."""
+    path = store._attempts_path(agent)
+    try:
+        ledger = json.loads(path.read_text(encoding="utf-8"))
+        tried = ledger["messages"].get(message_id, {"attempts_started": 0})["attempts_started"]
+        if type(tried) is int and tried >= 0:
+            return ledger
+    except FileNotFoundError:
+        return store.dead_letter_attempts(agent)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        pass
+    raise OSError(f"the file that counts the attempts is damaged: {path}")
+
+
+def _close(store, agent: str, record: dict) -> None:
+    """Take the question out of the queue, then drop its counter."""
+    # Not store.dead_letter: it moves the cursor of the whole inbox, past other unread messages.
+    recv_api.commit(store, agent, record)
+    try:
+        store.clear_attempt(agent, record["id"])
+    except (OSError, UnicodeError) as exc:  # harmless: nothing asks for the counter of a question that is done
+        _say(f"the question is done, but its counter of attempts could not be removed: {exc}")
 
 
 def _answered(store, agent: str, record: dict) -> bool:
     """Whether an answer is stored, whoever sent it and however the turn ended. If so, the question is done."""
     if not reply_transport.landed_reply_exists(store, agent=agent, record=record):
         return False
-    recv_api.commit(store, agent, record)
-    store.clear_attempt(agent, record["id"])
+    _close(store, agent, record)
     return True
 
 

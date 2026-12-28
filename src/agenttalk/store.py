@@ -6092,7 +6092,7 @@ class Store:
         return rec if isinstance(rec, dict) else None
 
     def record_attempt_start(self, agent: str, record: dict, *, attempt_id: str,
-                             at: str, usage_probe: dict | None = None) -> dict:
+                             at: str, usage_probe: dict | None = None, ledger: dict | None = None) -> dict:
         """WRITE-AHEAD: increment ``attempts_started`` + mark ``in_progress`` BEFORE
         ``drive()``. A hard crash mid-turn still leaves a durable started attempt the
         next run reads (-> crash_mid_turn). EXACTLY one call per drive() = one attempt.
@@ -6106,12 +6106,15 @@ class Store:
         the real caller's generator (``uuid.uuid4().hex[:12]``) can ever produce. Checked
         HERE, before anything is read or written, not left for a reader (or a test's
         golden-record masking) to discover later: a malformed value never reaches disk,
-        so it can never collide with the placeholder a well-formed one is masked into."""
+        so it can never collide with the placeholder a well-formed one is masked into.
+
+        ``ledger`` is the whole ledger when the caller has read and checked it already; it is
+        changed in place. Without it the file is read here, and a broken one counts as empty."""
         if not isinstance(attempt_id, str) or not _ATTEMPT_ID_RE.fullmatch(attempt_id):
             raise ValueError(
                 f"attempt_id must be exactly twelve lowercase hex characters, got {attempt_id!r}"
             )
-        data = self.dead_letter_attempts(agent)
+        data = self.dead_letter_attempts(agent) if ledger is None else ledger
         mid = record.get("id")
         rec = data["messages"].get(mid)
         if not isinstance(rec, dict):
