@@ -1707,12 +1707,19 @@ switch controls it together with the usage-limit park above.
   "What counts" below). The first such failure starts the same cool-down as "throttled". When the
   allowance is back, the seat does the waiting message by itself, up to 60 minutes later; nobody has to
   send it again.
+- **The provider cannot be reached, or has a server error** (Claude only, and only for a question the
+  wrapper checks an answer for, under the commit-gate policy). This covers a server error from 500 to
+  599, 529 included, and a lost connection that Claude reports. The question stays waiting and is tried
+  again after 15, 30 and then every 60 minutes. The lead is told if it goes on. A lost connection is
+  waited for at most two hours from the first failure, because a wrong address or broken DNS looks the
+  same; after that the failure is handled as any other. Codex connection errors are not covered.
 
 **What you will notice**
 
 - `agenttalk status` flags the seat `provider_wait_parked(kind=overloaded,retry=<time>)` or
   `provider_wait_parked(kind=throttled,retry=<time>)`. The time is in UTC and is the seat's own saved
-  next try. The flag reads `retry=soon` while a try is running and `wrapper_not_responding` when the
+  next try. For an unreachable provider the flag says `kind=outage`. The flag reads `retry=soon` while
+  a try is running and `wrapper_not_responding` when the
   wrapper stopped refreshing its status. `status --json` carries the same facts as `kind`,
   `next_try_epoch` and `park_rev` inside `usage_limit_park` (older records have none of the three and
   read as a usage limit). The supervisor row and the `doctor` data carry `kind` and `next_try_epoch` only.
@@ -1725,6 +1732,7 @@ switch controls it together with the usage-limit park above.
 - The liaison gets one notice when a message starts cooling down, and one more each time the kind
   changes, in plain words. Not one per try. Its subject is "provider-wait park notice" (a proven usage
   limit keeps "usage-limit park notice"), and it names only the saved next try, never a schedule after it.
+  For an unreachable provider the notice comes only when the trouble goes on, from the third failed try.
 
 **What the seat does by itself**
 
@@ -1801,7 +1809,8 @@ Capital letters count; the apostrophe may be straight or curly.
   `cooldown_step` shortens or lengthens a wait within the schedule's 15, 30 or 60 minutes; a plausible
   future `wake_epoch` can delay a try within the accepted 62-minute window (the longest wait plus a two-minute margin); a changed "already used" marker can
   cause one extra try or hide an unused retry.
-- The wait has no outer limit yet (that is a later change). A message that keeps meeting a suspected limit
+- Apart from a lost connection (above), the wait has no outer limit yet (that is a later change). A
+  message that keeps meeting a suspected limit
   is never thrown away: it is tried every hour for as long as it takes, and the messages behind it wait.
   It is visible in every screen, and `agenttalk doctor` warns after 24 hours (counted from the start of
   the whole wait, also across a change of kind).
