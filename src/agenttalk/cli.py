@@ -3305,7 +3305,8 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     # One rescind per distinct opener recipient (a broadcast fanned out
     # one opener copy per member; the rescind mirrors that so every
     # waiter wakes). NOT a broadcast itself — no broadcast_id.
-    recipients = list(dict.fromkeys(m.recipient for m in openers))
+    # The sender is a receiver only after a question sent back; its own copy goes last, after somebody was told.
+    recipients = sorted(dict.fromkeys(m.recipient for m in openers), key=sender.__eq__)
     have = {m.recipient for m in store.valid_messages() if m.kind == "rescind" and m.sender == sender
             and (m.meta or {}).get("request_id") == rid and (m.meta or {}).get("target_msg_id") in (None, args.to_id)}
     left: list[str] = []  # receivers who are no longer in the team (#287): nobody to tell

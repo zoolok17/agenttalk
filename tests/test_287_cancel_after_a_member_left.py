@@ -99,6 +99,36 @@ def test_after_a_question_back_those_still_in_the_team_are_told(tmp_path):
     assert told(store) == ["beta", "gamma", "lead"]  # the canceller's own copy, as before
 
 
+@pytest.mark.parametrize("gone", [["alpha", "beta", "gamma"], ["alpha"]], ids=["all", "one"])
+def test_a_question_asked_back_halfway_through_the_send_keeps_the_cancellers_copy_last(tmp_path, monkeypatch, gone):
+    store = Store(tmp_path)
+    store.init(SEATS)
+    store.set_role("lead", "lead")
+    real, calls = Store.send, []
+
+    def send(self, **kwargs):
+        calls.append(kwargs)
+        if len(calls) == 2:
+            raise OSError("disk full (injected)")
+        return real(self, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "send", send)
+        assert run(tmp_path, "broadcast", "--from", "lead", "--all", "--kind", "question",
+                   "--meta", f"request_id={RID}", "-m", "work", "--quiet") == 5
+    batch = store.valid_messages()[0].meta["broadcast_id"]
+    assert run(tmp_path, "reply", "--from", "alpha", "--to-request", RID, "--kind", "question", "-m", "?",
+               "--quiet") == 0
+    assert run(tmp_path, "broadcast", "--from", "lead", "--resume", batch, "--quiet") == 0
+    for name in gone:
+        store.retire_agent(name)
+    everybody = len(gone) == 3
+
+    assert (cancel(tmp_path) != 0) == everybody
+
+    assert told(store) == ([] if everybody else ["beta", "gamma", "lead"])
+
+
 def test_a_busy_store_after_a_skipped_member_lists_only_those_really_told(tmp_path, capsys, monkeypatch):
     store = team(tmp_path)
     store.retire_agent("alpha")
