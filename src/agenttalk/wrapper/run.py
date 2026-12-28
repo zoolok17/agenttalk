@@ -1666,6 +1666,8 @@ def _structured_auth_outage(fact: dict) -> bool:
 
 
 def _structured_infra_summary(sig: dict) -> str | None:
+    if sig.get("terminal") and sig.get("connection_error"):
+        return "provider connection error"
     for fact in sig.get("structured_errors") or []:
         if not isinstance(fact, dict):
             continue
@@ -3348,6 +3350,9 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 _capture_child_output("stdout", line)
                 _session.observe_event(session_state, raw)   # capture codex thread_id
                 sig["conversation_fold"].note(raw)           # W1: this conversation's size
+                if isinstance(raw, dict) and cli == "claude" and raw.get("type") == "result":
+                    sig["connection_error"] = (active_checked and raw.get("is_error") is True and
+                                               raw.get("api_error") == "connection_failed")
                 if trace is not None and cli == "claude":
                     usage = _result_usage(raw)
                     if usage is not None:
@@ -3556,9 +3561,12 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
 
         fact = _usage_limit_fact(sig, failure_class) if park_on else None
         if fact is None:
-            if (park_on and checked and cli == "claude" and failure_class == CLASS_INFRA and not sig.get("error")
-                    and not _usage_park.local_cause_present(sig) and sig.get("soft_stream", {}).get("provider_outage")):
-                return {"limit_fact": _usage_park.FACT_OUTAGE, "limit_provider": cli}
+            if (park_on and checked and failure_class == CLASS_INFRA and not sig.get("error")
+                    and not _usage_park.local_cause_present(sig) and
+                    (sig.get("connection_error") or
+                     cli == "claude" and sig.get("soft_stream", {}).get("provider_outage"))):
+                return {"limit_fact": _usage_park.FACT_OUTAGE, "limit_provider": cli,
+                        "limit_detail": "connection" if sig.get("connection_error") else None}
             soft = _soft_limit_fact(sig, failure_class) if park_on else None
             if soft is None and park_on and checked:
                 soft = _stopping_fact(sig, failure_class)

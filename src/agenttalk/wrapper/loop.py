@@ -54,6 +54,7 @@ CLASS_GATEWAY_HELD = "gateway_held"
 # A message PARKED on a provider usage limit (usage_park): kept at the head, never retried
 # on a timer, never disposed. Its own word - never "config_blocked".
 CLASS_USAGE_LIMIT = usage_park.CLASS_USAGE_LIMIT
+CONNECTION_OUTAGE_LIMIT_SECONDS = 2 * 60 * 60
 
 # #205: the classifier summary prefix for a child that produced NO turn-start and NO
 # model output before exiting (run._classify_drive_failure's last-resort branch, e.g. a
@@ -1091,6 +1092,12 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
 
         Called right after a consumption is confirmed, with the resolution the
         loop committed. Never raises and never changes what the loop does."""
+        if record.get("kind") == "question":
+            outage = _outage_state()
+            if outage:
+                attempt = store.attempt_record(agent, record.get("id")) or {}
+                if outage.get("connection_seen") or attempt.get("park_detail") == "connection":
+                    _outage_state("clear")
         if on_message_disposed is None:
             return
         try:
@@ -1526,21 +1533,30 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
     marker_written_at = 0.0
     outage_memory: dict | None = None
 
-    def _outage_state(change: str = "") -> dict:
+    def _outage_state(change: str = "", *, continued: bool = False) -> dict:
         nonlocal outage_memory
         data = store.dead_letter_attempts(agent)
         if outage_memory is None:
             saved = data.get("provider_outage")
             outage_memory = dict(saved) if isinstance(saved, dict) else {}
-        if change == "failed":
-            outage_memory["tries"] = _safe_int(outage_memory.get("tries")) + 1
+        if change in ("failed", "connection"):
+            now_e = _now_epoch()
+            last = outage_memory.get("last_failure_at", outage_memory.get("connection_at"))
+            if not continued and isinstance(last, (int, float)) and now_e - last > CONNECTION_OUTAGE_LIMIT_SECONDS:
+                outage_memory = {}
+            outage_memory.setdefault("connection_at", now_e)
+            outage_memory["last_failure_at"] = now_e
+            if change == "connection":
+                outage_memory["connection_seen"] = True
+            if change == "failed":
+                outage_memory["tries"] = _safe_int(outage_memory.get("tries")) + 1
         elif change in ("routed", "unrouted"):
             outage_memory["notice_tries"] = _safe_int(outage_memory.get("notice_tries")) + 1
             outage_memory["notice_routed"] = change == "routed"
             outage_memory["notice_next_at"] = _now_epoch() + usage_park.NOTICE_RETRY_SECONDS
         elif change == "clear":
             outage_memory = {}
-        if change and data["messages"]:
+        if change and (data["messages"] or change == "clear"):
             data["provider_outage"] = outage_memory
             try:
                 store._write_attempts(agent, data)
@@ -1725,6 +1741,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 # again here, at its current step, and the head is NOT probed at once.
                 rec = store.rearm_cooldown_wake(agent, head_id, now_epoch=now_e) or rec
             wake_is_due = usage_park.wake_due(rec, now_e)
+            if rec.get("park_detail") == "connection":
+                started = _outage_state().get("connection_at", _iso_epoch(rec.get("parked_at")) or now_e)
+                wake_is_due = wake_is_due or now_e >= started + CONNECTION_OUTAGE_LIMIT_SECONDS
             if (cooling or rec.get("parked_generation") == park_generation) and not wake_is_due:
                 _park_usage_limit(record, rec, idle=False)
                 return True, None
@@ -2227,7 +2246,13 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 if usage_probe is not None:
                     _drop_marker()
                 outcome = _as_outcome(drive(dispatch_record))
-                if outcome.limit_fact != usage_park.FACT_OUTAGE and _outage_state():
+                if outcome.limit_detail == "connection":
+                    # A resumed wait keeps its first-failure deadline, even after sleep.
+                    started = _outage_state("connection", continued=usage_probe is not None)["connection_at"]
+                    if _now_epoch() >= started + CONNECTION_OUTAGE_LIMIT_SECONDS:
+                        outcome = replace(outcome, failure_class=CLASS_AMBIGUOUS, limit_fact=None)
+                if (outcome.limit_fact != usage_park.FACT_OUTAGE and outcome.limit_detail != "connection"
+                        and _outage_state()):
                     _outage_state("clear")
                 action_infra = (
                     outcome.bus_action_infra or outcome.failure_class == CLASS_INFRA
