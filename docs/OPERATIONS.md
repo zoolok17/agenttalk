@@ -1979,10 +1979,9 @@ holds every message.
 
 ## Long conversations and long pauses
 
-**What costs.** At each step the model reads the whole conversation again, so the longer it is, the more every step
-takes. `status` shows each wrapped agent's size as `conversation=`. It adds `WARN` above 150,000 tokens for Claude and
-190,000 for Codex (`conversation_warn_tokens` in `supervisor.json` changes that). Without a token reading it counts
-turns instead, warns above 300, and that count goes on after a fresh start.
+**What costs.** Each step sends the history so far again (an unchanged part can be reused). `status` shows its size as
+`conversation=`, with `WARN` above 150,000 tokens for Claude and 190,000 for Codex (`conversation_warn_tokens` in
+`supervisor.json` changes that). Without a token reading it counts turns, also across fresh starts, and warns above 300.
 
 **When to start an agent fresh:** its next task is a new subject. A good moment is after a pause longer than the cache
 lasts (below), because the history is then written again anyway. Ask while no message waits for it, then send the task:
@@ -1993,20 +1992,21 @@ lasts (below), because the history is then written again anyway. Ask while no me
 ```
 
 Use your own names; only the agent itself, a lead or the liaison may ask. `status` shows `fresh=pending`, then
-`fresh=applied`. The agent keeps its files, instructions, messages and the team's knowledge notes, and forgets the
-conversation. So the next order must name the notes it has to read.
+`fresh=applied`. The agent keeps its files, instructions, messages and knowledge notes, and forgets the conversation. So
+the next order must name the notes it has to read.
 
-**How long the cache lasts (Claude).** The cache is the conversation the model service keeps ready. It lasts one hour
-on a Claude subscription within the plan's included usage, and five minutes past it, with an API key or with a cloud
-provider. To ask for one hour, which costs more to write, set `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` in the environment the
-agent is started from (Claude Code 2.1.242 or later). An agent started with `--setting-sources project` does not read
-your personal settings file. See [Claude Code's page on prompt caching](https://code.claude.com/docs/en/prompt-caching).
+**How long the cache lasts (Claude).** For the main conversation, one hour by default on a Claude subscription within its
+included usage; five minutes past it, with an API key or a cloud provider. To ask for one hour, which costs more to
+write, set `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` where the agent is started (Claude Code 2.1.242 or later). An agent started
+with `--setting-sources project` skips your personal settings. See
+[Claude Code's page on prompt caching](https://code.claude.com/docs/en/prompt-caching).
 
 **How to count it.** Add `--turn-events` to an agent's `wrap --loop` command, or set `AGENTTALK_TURN_EVENTS=1` where it
-starts, and restart it. Each turn's message, time and result are written down, its token counts for Claude agents only,
-not Codex. Timer turns and `--one-shot` runs are left out. [Find logs](#find-logs-and-scheduled-tasks) names the files.
+starts, and restart it. Each attempt at a message is recorded (a retry counts again) with the token counts Claude
+reports; a missing one is unknown, Codex gives none. Timer turns and `--one-shot` runs are left out. See
+[Find logs](#find-logs-and-scheduled-tasks).
 
-**Send fewer, fuller messages.** A wrapped agent gives each message a turn of its own, and each turn reads the history.
+**Send fewer, fuller messages.** Each separate work message normally starts a turn, and each turn sends the history.
 
 ## Find logs and scheduled tasks
 
