@@ -620,3 +620,27 @@ def test_gc_does_not_promise_delivery_can_finish_unlocatable_final(tmp_path, mon
     assert "cannot complete this delivery" in why and artifact.exists()
     assert "lane deliver" not in item["worktree_reason"], item
     assert "cannot complete this delivery; the evidence is kept; report it" in item["worktree_reason"]
+
+
+# ------------------------------------------------------------- review round 2 (carried from the reviewer's probe)
+
+
+def test_discovered_checkout_is_not_the_recorded_folder(tmp_path, capsys):
+    """Review P1: a row that names another folder never vouches for the folder Git shows under the lane's name."""
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "differentpath")
+    checkout = Path(lane["worktree_path"])
+    store = Store(root)
+    data = lanes.load_lanes(store)
+    row = data["lanes"]["differentpath"]
+    row["status"] = row["worktree_state"] = "abandoned"
+    row["worktree_path"] = str(root / ".worktrees" / "a-different-folder")
+    row.pop("worktree_toplevel_canonical", None)
+    row.pop("worktree_common_git_dir_canonical", None)
+    lanes.save_lanes(store, data)
+    (root / ".git" / "info" / "exclude").write_text(".env\n", encoding="utf-8")
+    (checkout / ".env").write_text("example test data", encoding="utf-8")
+    item = _gc_item(capsys, root, "differentpath")
+    assert checkout.exists() and (checkout / ".env").exists(), item
+    assert item["worktree_remove_safe"] is False and "names another checkout folder" in item["worktree_reason"]
+    assert "save any ignored files" in item["worktree_reason"] and "branch_delete_command" not in item

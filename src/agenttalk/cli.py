@@ -7458,11 +7458,20 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
                        "lane is left alone")
     if lane is None:  # #841: the branch checks never vouch for a checkout no lane records
         return False, "no lane record; checkout ownership is not verified"
-    if not (lane.get("worktree_path") or lane.get("worktree_toplevel_canonical")):  # nor a row that names none
-        return False, ("the lane record names no checkout folder, so this checkout is not proven to be the lane's "
-                       "and was left alone; " + _lane_by_hand(worktree_path, "if it really is this lane's: inspect "
-                       "it, save any ignored files, then remove it yourself with `git worktree remove` (naming that "
-                       "folder)"))
+    saved, unproven = lane.get("worktree_path"), None
+    if not (saved or lane.get("worktree_toplevel_canonical")):  # nor a row that names none
+        unproven = "the lane record names no checkout folder"
+    elif saved and not lane.get("worktree_toplevel_canonical"):  # nor one naming another folder (canonical: below)
+        try:
+            if (lane_mod.canonical_host_path_checked(Path(store.root, saved))
+                    != lane_mod.canonical_host_path_checked(worktree_path)):
+                unproven = f"the lane record names another checkout folder ({pc.line(str(saved))})"
+        except (OSError, TypeError, ValueError):
+            unproven = "the lane record's checkout folder cannot be compared with this one"
+    if unproven is not None:
+        return False, (unproven + ", so this checkout is not proven to be the lane's and was left alone; "
+                       + _lane_by_hand(worktree_path, "if it really is this lane's: inspect it, save any ignored "
+                       "files, then remove it yourself with `git worktree remove` (naming that folder)"))
     probe = dict(lane or {"lane_id": lane_id})
     probe["lane_id"] = lane_id  # the key: a no-op for a record that passed the check above
     probe["worktree_path"] = worktree_path
