@@ -936,9 +936,12 @@ def _last_progress_note_for(agent_msgs: list[Message], health: dict) -> dict | N
     since = health_schema.parse_iso(health.get("since"))
     if since is None:
         return None
+    # #369: ``since`` restarts at every change of state inside one turn, so a note about the message
+    # in this turn counts even when it is older than that.
     candidates = [
         m for m in agent_msgs
-        if m.kind == "progress" and (health_schema.parse_iso(m.ts) or since) >= since
+        if m.kind == "progress" and ((health.get("msg_id") and m.meta.get("progress_for") == health["msg_id"])
+                                     or (health_schema.parse_iso(m.ts) or since) >= since)
     ]
     if not candidates:
         return None

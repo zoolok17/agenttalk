@@ -20,6 +20,8 @@ import pytest
 
 from agenttalk import cli, health as hm
 from agenttalk.store import Store
+from agenttalk.wrapper.events import Event, EventType
+from agenttalk.wrapper.health import WrapperHealthWriter
 
 
 def _all_planner_states() -> list[str]:
@@ -613,6 +615,36 @@ def test_status_shows_last_progress_note_while_working(
     beta_row = next(a for a in payload["agents"] if a["name"] == "beta")
     assert beta_row["last_progress_note"]["text"] == "checking the 3rd file now"
     assert isinstance(beta_row["last_progress_note"]["age_seconds"], (int, float))
+
+
+def test_status_keeps_the_progress_note_when_the_turn_changes_state(
+    store_root: Path,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """#369: ``since`` restarts at every change of state inside a turn, so the
+    wrapper's own writes must not hide the note about the message being worked."""
+    s = Store(store_root)
+    _run(["send", "--from", "alpha", "--to", "beta", "-m", "do the thing"], store_root)
+    mid = s.all_messages()[0].id
+    writer = WrapperHealthWriter(s, "beta", "claude", mode="loop")
+    writer.turn_start({"id": mid})
+    writer.event(Event(EventType.MODEL_OUTPUT, text="working"))
+    _run(["progress", "--from", "beta", "--to-id", mid, "-m", "half way"], store_root)
+    time.sleep(0.05)
+    writer.degraded(None)
+    writer.event(Event(EventType.MODEL_OUTPUT, text="still working"))
+    writer._write(hm.STATE_WORKING_TURN, reason_code="progress_event", force=True)
+    capsys.readouterr()
+    _run(["status", "--json"], store_root)
+    row = next(a for a in json.loads(capsys.readouterr().out)["agents"] if a["name"] == "beta")
+    assert row["health"]["state"] == hm.STATE_WORKING_TURN
+    assert row["last_progress_note"]["text"] == "half way"
+
+    writer.turn_start({"id": "another-message"})
+    writer._write(hm.STATE_WORKING_TURN, reason_code="progress_event", force=True)
+    _run(["status", "--json"], store_root)
+    row = next(a for a in json.loads(capsys.readouterr().out)["agents"] if a["name"] == "beta")
+    assert "last_progress_note" not in row
 
 
 def test_status_progress_note_absent_once_idle(
