@@ -11,6 +11,7 @@ from test_1258_allowance_stop_waits import (
     SEAT,
     Model,
     Steps,
+    _cli,
     _question,
     _store,
     admission,
@@ -244,3 +245,98 @@ def test_deadline_starts_with_first_server_failure(tmp_path):
     serve(store, model, clock, "second", polls=1)
     assert len(model.turns) == 2
     assert (store.attempt_record(SEAT, question.id) or {}).get("park_state") != "parked"
+
+
+@pytest.mark.parametrize("gap", [600, 5 * 60 * 60], ids=["ten-minutes", "five-hours"])
+@pytest.mark.parametrize("first", ["answered", "gave-up"])
+def test_settled_question_does_not_age_the_next_outage(tmp_path, gap, first):
+    store = _store(tmp_path)
+    first_question = _question(store)
+    clock = Steps(T0)
+    notices = []
+    first_model = Model(tmp_path, "claude", first if first == "answered" else "limit", limit=events("claude"))
+    serve(store, first_model, clock, "first", polls=40, notices=notices, max_turns=1)
+    if first == "answered":
+        assert replies(store, first_question.id) == [ANSWER]
+    else:
+        assert replies(store, first_question.id) == []
+        assert admission(store)["state"] == "delivery_failed"
+    assert not store.dead_letter_attempts(SEAT).get("provider_outage")
+    clock.t += gap
+    second_question = _question(store, request_id="q-2", body="A second question")
+    second_model = Model(tmp_path, "claude", "limit", "limit", "limit", "answer", limit=events("claude"))
+    prior_notices = len(notices)
+    serve(store, second_model, clock, "second", polls=40, notices=notices)
+    assert replies(store, second_question.id) == [ANSWER]
+    assert len(set(nonces(second_model))) == 1
+    ledger = json.loads((store.state_dir / "owed-action" / "ledger.json").read_text(encoding="utf-8"))
+    second_row = next(row for row in ledger["obligations"].values() if row["correlation_id"] == "q-2")
+    assert second_row["paid_dispatches_total"] == 1
+    assert len(notices) == prior_notices + 1
+
+
+@pytest.mark.parametrize("gap", [600, 5 * 60 * 60], ids=["continuous", "quiet"])
+@pytest.mark.parametrize("legacy", [False, True], ids=["last-failure", "legacy-first-failure"])
+def test_last_failure_time_controls_restart_of_saved_outage(tmp_path, gap, legacy):
+    store = _store(tmp_path)
+    question = _question(store)
+    data = store.dead_letter_attempts(SEAT)
+    data["provider_outage"] = {"connection_at": T0, "last_failure_at": T0, "tries": 3, "notice_routed": True}
+    if legacy:
+        del data["provider_outage"]["last_failure_at"]
+    store._write_attempts(SEAT, data)
+    clock = Steps(T0 + gap)
+    model = Model(tmp_path, "claude", "limit", limit=events("claude"))
+    notices = []
+    serve(store, model, clock, "restart", polls=1, notices=notices)
+    state = store.dead_letter_attempts(SEAT)["provider_outage"]
+    assert state["last_failure_at"] == T0 + gap
+    assert state["connection_at"] == (T0 + gap if gap > 7200 else T0)
+    assert state.get("notice_routed", False) is (gap <= 7200)
+    assert (store.attempt_record(SEAT, question.id) or {}).get("park_kind") == "outage"
+
+
+@pytest.mark.parametrize("gate", [False, True], ids=["without-commit-gate", "with-commit-gate"])
+def test_settled_question_clears_saved_outage_with_and_without_gate(tmp_path, gate):
+    store = _store(tmp_path)
+    question = _question(store)
+    data = store.dead_letter_attempts(SEAT)
+    data["provider_outage"] = {"connection_at": T0, "last_failure_at": T0, "tries": 3, "connection_seen": True}
+    store._write_attempts(SEAT, data)
+    clock = Steps(T0 + 60)
+    if gate:
+        model = Model(tmp_path, "claude", "answered", limit=events("claude"))
+        serve(store, model, clock, "gate", polls=6)
+        assert replies(store, question.id) == [ANSWER]
+    else:
+        loop.run_loop(
+            store,
+            SEAT,
+            lambda record: True,
+            clock=clock.now,
+            sleep=clock.sleep,
+            now_iso=clock.iso,
+            max_polls=6,
+            wrapper_generation="no-gate",
+            usage_limit_park=True,
+        )
+    assert store.cursor(SEAT) >= question.id
+    assert not store.dead_letter_attempts(SEAT).get("provider_outage")
+
+
+def test_old_connection_state_is_cleared_when_answer_arrives_during_wait(tmp_path):
+    store = _store(tmp_path)
+    question = _question(store)
+    clock = Steps(T0)
+    model = Model(tmp_path, "claude", "limit", limit=events("claude"))
+    serve(store, model, clock, "before-upgrade", polls=1)
+    data = store.dead_letter_attempts(SEAT)
+    data["provider_outage"].pop("connection_seen", None)
+    data["provider_outage"].pop("last_failure_at", None)
+    store._write_attempts(SEAT, data)
+    owed = model.turns[0]
+    Path(owed["draft_path"]).write_text(ANSWER, encoding="utf-8")
+    assert _cli(tmp_path, list(owed["argv"][3:]))[0] == 0
+    serve(store, model, clock, "after-upgrade", polls=6)
+    assert replies(store, question.id) == [ANSWER]
+    assert not store.dead_letter_attempts(SEAT).get("provider_outage")
