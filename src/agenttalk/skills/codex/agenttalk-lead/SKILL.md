@@ -737,7 +737,7 @@ inventing one.
    - open decisions for the person in charge;
    - spend so far, if the team has a paid route;
    - what you planned to do next.
-   - `Stopped at`: <time or unknown>. `Picture last verified`: <time UTC>. `Still uncertain`: <list>.
+   - `Stopped at: <time or unknown>. Picture last verified: <time UTC>. Still uncertain: <list>.`
 
    Every note carries `Picture last verified`; the first note after a restart fills in `Stopped at` (or unknown) and `Still uncertain`. `Picture last verified` is the time the bus and the code host were last checked in full.
 3. **One line for each standing timer** (the check-in and the handover note):

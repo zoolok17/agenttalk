@@ -7,7 +7,7 @@ SKILLS = [
     ROOT / "src/agenttalk/skills/claude/agenttalk.lead.md",
     ROOT / "src/agenttalk/skills/codex/agenttalk-lead/SKILL.md",
 ]
-LINE = "`Stopped at`: <time or unknown>. `Picture last verified`: <time UTC>. `Still uncertain`: <list>."
+LINE = "`Stopped at: <time or unknown>. Picture last verified: <time UTC>. Still uncertain: <list>.`"
 
 
 def normalized(value):
