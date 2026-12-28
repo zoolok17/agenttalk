@@ -238,9 +238,12 @@ Subject: {subject}
 """
 
 
-def _refused_start() -> str:
+def _refused_start(max_attempts: int) -> str:
     if os.name != "nt":
         return "GitHub Copilot CLI is supported on Windows only"
+    if max_attempts < 1:
+        return ("the limit of attempts must be 1 or more with GitHub Copilot CLI (--dead-letter-max-attempts, or "
+                "dead_letter.max_attempts in supervisor.json)")
     if os.environ.get(POLICY_ENV):
         return f"{POLICY_ENV} is set, and answers checked under that policy are not supported with GitHub Copilot CLI"
     return refused_environment(os.environ)
@@ -251,7 +254,7 @@ def answer_question(store, agent: str, request_id: str, state, argv: list[str], 
 
     The question leaves the queue only when an answer to it is stored, when its request is closed, or when the
     attempts are used up. In every other case it stays there for the next start."""
-    if why := _refused_start():
+    if why := _refused_start(options["max_attempts"]):
         _say(why)
         return 2, "copilot_start_refused"
     try:
@@ -284,6 +287,8 @@ def _answer(store, agent, request_id, state, argv, *, max_wall: float, max_attem
                 return 1, "one_shot_request_not_driven"
             sleep(2)
             continue
+        # _with_reply_draft hides a folder that cannot be made, and the question would look like no plain one.
+        reply_transport.reply_draft_dir(store, agent).mkdir(parents=True, exist_ok=True)
         offered = loop._with_reply_draft(store, agent, record) if record["kind"] == "question" else record
         if "reply_draft" not in offered:
             _say(f"GitHub Copilot CLI answers plain questions only; this {record['kind']} stays in the queue")
@@ -298,11 +303,12 @@ def _answer(store, agent, request_id, state, argv, *, max_wall: float, max_attem
         before = store.attempt_record(agent, record["id"])
         tried = (before or {}).get("attempts_started") or 0
         if tried >= max_attempts:
+            _say(f"no answer after {tried} attempts, so the question is set aside")
+            # The notice waits some seconds. Until it is through, the question stays, so Ctrl+C loses nothing.
+            missing_answer.notify(store, agent, record, gate=None, told=None, sleep=sleep)
             # Not store.dead_letter: it moves the cursor of the whole inbox, past other unread messages.
             recv_api.commit(store, agent, record)
-            missing_answer.notify(store, agent, record, gate=None, told=None, sleep=sleep)
             store.clear_attempt(agent, record["id"])
-            _say(f"no answer after {tried} attempts, so the question was set aside")
             return 1, "copilot_attempts_used"
         session.reset_conversation(state, str(uuid.uuid4()))
         session.save_session(store, agent, state)
@@ -316,13 +322,14 @@ def _answer(store, agent, request_id, state, argv, *, max_wall: float, max_attem
                 ledger["messages"][record["id"]] = before
                 store._write_attempts(agent, ledger)
             return 1, "copilot_set_up_problem"
-        if outcome.ok and loop._deliver_reply_draft(store, agent, offered) == "reply_unsent":
+        if outcome.ok and start.gone and loop._deliver_reply_draft(store, agent, offered) == "reply_unsent":
             _say("the answer could not be sent and was kept; the question stays in the queue")
             return 1, "reply_unsent"
         if _answered(store, agent, record):
             return 0, "answered"
         if not start.gone:
-            _say("a program of this turn may still be running: no new attempt, and the question stays in the queue")
+            _say("a program of this turn may still be running, so nothing was sent and no new attempt starts. The "
+                 f"question stays in the queue. If Copilot wrote an answer, it is in {draft}")
             return 1, "copilot_still_running"
         why = "it took too long and was stopped" if start.too_long else outcome.summary or "the answer file is missing"
         _say(f"attempt {tried + 1} of {max_attempts} gave no answer: {why}")

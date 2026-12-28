@@ -1791,8 +1791,13 @@ Capital letters count; the apostrophe may be straight or curly.
   The `copilot` command that npm installs is a script and is refused; `npm root -g` prints the folder that holds
   `@github\copilot\node_modules\@github\copilot-win32-x64\copilot.exe`. Tasks, reviews and the other loop modes are
   refused and stay in the queue.
-  - Copilot can read the project folder and write one file, its answer, which the wrapper sends. It has no shell. After
-    three attempts without an answer the question is set aside and the asker gets a notice.
+  - Copilot can read the project folder and write one file, its answer, which the wrapper sends. It has no shell.
+  - A question gets three attempts (`--dead-letter-max-attempts`, 1 or more). They are remembered between starts, and
+    a turn that you end with Ctrl+C uses one too, because it may have cost credits. When they are used up, that start
+    or the next one sets the question aside: it leaves the queue, and agenttalk tries to send the asker a note that the
+    question is still open.
+  - If a program of a turn may still be running and no answer was sent yet, the wrapper sends nothing and names the
+    file. An answer may be in it.
   - Each start has a new, empty Copilot settings folder: your own Copilot settings, approvals and tool servers do not
     count. Give a model after `--`: `-- <copilot.exe> --model <name>`.
   - If the wrapper itself is ended by force, Copilot can go on running: end it in the Task Manager. Its settings

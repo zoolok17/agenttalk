@@ -257,8 +257,9 @@ ONE = ["--loop", "--one-shot", "--to-request", "q-1"]
 
 
 @pytest.mark.parametrize(("mode", "tail"), [
-    ([], []), (["--loop"], []), ([*ONE, "--model", "m"], []), ([*ONE, "--effort", "low"], []), (ONE, ["--allow-all"]),
-    (ONE, ["--yolo"]), (ONE, ["--model", "--yolo"]), (ONE, ["--model"]), (ONE, ["--resume=x"]), (ONE, ["-p", "x"]),
+    ([], []), (["--loop"], []), ([*ONE, "--model", "m"], []), ([*ONE, "--effort", "low"], []),
+    ([*ONE, "--lane-id", "l"], []), (ONE, ["--allow-all"]), (ONE, ["--yolo"]), (ONE, ["--model", "--yolo"]),
+    (ONE, ["--model"]), (ONE, ["--resume=x"]), (ONE, ["-p", "x"]),
 ])  # fmt: skip
 def test_wrap_refuses_every_other_way_to_start_copilot(tmp_path, monkeypatch, capsys, mode, tail):
     Store(tmp_path).init(["alpha", "beta"])

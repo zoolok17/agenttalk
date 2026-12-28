@@ -5,7 +5,9 @@ Nothing here starts Copilot, except the one test at the end, which runs only whe
 
 from __future__ import annotations
 
+import functools
 import io
+import itertools
 import json
 import os
 import shutil
@@ -15,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from agenttalk import cli, git_job
+from agenttalk import cli, git_job, reply_transport
 from agenttalk.store import Store
 from agenttalk.wrapper import copilot_turn, recv_api, run, session
 from agenttalk.wrapper.copilot_adapter import CopilotMapper
@@ -524,6 +526,7 @@ def test_the_answer_in_the_file_is_sent_and_the_question_is_done(ask):
     (prompt,) = ask.prompts()
     assert "What is it?" in prompt and "alpha asks you" in prompt
     assert "agenttalk reply" not in prompt and "agenttalk send" not in prompt
+    assert session.load_session(ask.store, "beta", "claude").cli == "copilot"
 
 
 @_in_windows_job
@@ -538,13 +541,25 @@ def test_a_partial_answer_is_never_sent_and_each_attempt_has_its_own_file(ask):
 
 
 @_in_windows_job
-def test_a_turn_that_takes_too_long_ends_and_a_later_attempt_can_answer(ask, capsys):
-    assert ask("time.sleep(60)", stream_options={"max_seconds": 1}, max_attempts=1) == (1, "copilot_attempts_used")
-    assert "attempt 1 of 1 gave no answer: it took too long" in capsys.readouterr().err
-    prompts = str(ask.store.root / "prompts.txt")
-    fails_first = f"if len(open({prompts!r}).read().split(chr(0))) < 4:\n    sys.exit(3)\n"
-    assert ask(fails_first + ANSWER + END) == (0, "answered")
-    assert len(ask.prompts()) == 3 and ask.answers() == ["forty-two"]
+def test_a_turn_that_takes_too_long_ends_and_the_next_attempt_answers_the_same_question(ask, capsys):
+    first = f"if len(open({str(ask.store.root / 'prompts.txt')!r}).read().split(chr(0))) < 3:\n    time.sleep(60)\n"
+    assert ask(first + ANSWER + END, stream_options={"max_seconds": 8}) == (0, "answered")
+    assert "attempt 1 of 3 gave no answer: it took too long" in capsys.readouterr().err
+    assert len(ask.prompts()) == 2 and ask.answers() == ["forty-two"] and not ask.queued()
+
+
+@_in_windows_job
+def test_ctrl_c_while_the_question_is_set_aside_leaves_it_for_the_next_start(ask, capsys):
+    def ctrl_c(_seconds):
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        ask(END, max_attempts=1, sleep=ctrl_c)  # with one attempt, only the notice waits
+    said = capsys.readouterr().err
+    assert "no answer after 1 attempts" in said and "the question stays in the queue" in said
+    assert ask.queued() and ask.tried() == [1] and ask.notices() == []
+    assert ask(ANSWER + END, send=False, max_attempts=1) == (1, "copilot_attempts_used")
+    assert len(ask.prompts()) == len(ask.notices()) == 1 and not ask.queued() and ask.tried() == []
 
 
 @_in_windows_job
@@ -592,10 +607,36 @@ def test_after_ctrl_c_the_program_is_ended_and_the_question_waits_for_the_next_s
 
 
 @_in_windows_job
-def test_no_new_attempt_while_a_program_may_be_alive(ask, monkeypatch):
-    monkeypatch.setattr(git_job.GitJob, "count_after_stop", lambda *_args: None)
-    assert ask(FAILED) == (1, "copilot_still_running")
-    assert len(ask.prompts()) == 1 and ask.queued() and ask.tried() == [1]
+@pytest.mark.parametrize("error", [KeyboardInterrupt, RuntimeError])
+@pytest.mark.parametrize("closed", [False, True], ids=["", "stderr-closed"])
+def test_an_error_in_the_start_itself_goes_on_and_uses_an_attempt(ask, monkeypatch, capsys, error, closed):
+    def fails(*_args, **_kwargs):
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(git_job, "start_in_job", fails)
+        if closed:
+            patch.setattr(sys, "stderr", io.StringIO())
+            sys.stderr.close()
+        with pytest.raises(error):
+            ask(END)
+    assert ask.queued() and ask.tried() == [1]
+    said = capsys.readouterr().err
+    assert ("may still be running" in said) == (not closed)
+    assert ("interrupted" in said) == (error is KeyboardInterrupt and not closed)
+    assert ask(ANSWER + END, send=False) == (0, "answered")
+
+
+@_in_windows_job
+@pytest.mark.parametrize("count", [None, 1])
+@pytest.mark.parametrize("answers", [False, True])
+def test_nothing_is_sent_or_started_while_a_program_may_be_alive(ask, monkeypatch, capsys, count, answers):
+    monkeypatch.setattr(git_job.GitJob, "count_after_stop", lambda *_args: count)
+    assert ask(ANSWER + END if answers else FAILED) == (1, "copilot_still_running")
+    assert len(ask.prompts()) == 1 and ask.queued() and ask.tried() == [1] and ask.answers() == []
+    draft = Path(capsys.readouterr().err.split("it is in ")[1].splitlines()[0])
+    assert draft.is_absolute() and draft.exists() == answers
+    assert not answers or draft.read_text(encoding="utf-8") == "forty-two"
 
 
 @_in_windows_job
@@ -644,7 +685,10 @@ Store({root!r}).send(sender="beta", recipient="alpha", kind="message", subject="
 
 
 @_in_windows_job
-def test_a_stored_answer_ends_it_even_when_the_turn_failed(ask, capsys):
+@pytest.mark.parametrize("gone", [True, False])
+def test_a_stored_answer_ends_it_even_when_the_turn_failed(ask, monkeypatch, capsys, gone):
+    if not gone:
+        monkeypatch.setattr(git_job.GitJob, "count_after_stop", lambda *_args: None)
     message = ask.store.send(sender="alpha", recipient="beta", kind="question", subject="S", body="b",
                              meta={"request_id": "q-1"})  # fmt: skip
     assert ask(REPLY.format(root=str(ask.store.root), id=message.id) + FAILED, send=False) == (0, "answered")
@@ -663,10 +707,17 @@ def test_a_question_that_has_its_answer_already_starts_nothing(ask):
 
 
 @_in_windows_job
-def test_an_answer_that_could_not_be_sent_ends_without_a_new_attempt(ask, monkeypatch):
-    monkeypatch.setattr(copilot_turn.loop, "_deliver_reply_draft", lambda *_args: "reply_unsent")
-    assert ask(ANSWER + END) == (1, "reply_unsent")
-    assert len(ask.prompts()) == 1 and ask.queued()
+def test_an_answer_that_could_not_be_sent_is_kept_and_ends_without_a_new_attempt(ask, monkeypatch):
+    def full(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(reply_transport, "deliver_draft_reply", full)
+    monkeypatch.setattr(copilot_turn.loop, "_deliver_reply_draft", functools.partial(
+        copilot_turn.loop._deliver_reply_draft, clock=itertools.count(step=100).__next__, sleep=lambda _s: None))
+    answer = "forty\r\ntwo \u00e9\n".encode()
+    assert ask(DRAFT + f'open(draft, "wb").write({answer!r})\n' + END) == (1, "reply_unsent")
+    assert len(ask.prompts()) == 1 and ask.queued() and ask.answers() == []
+    assert answer in [p.read_bytes() for p in reply_transport.reply_draft_dir(ask.store, "beta").iterdir()]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="refused elsewhere")
@@ -691,9 +742,60 @@ def test_without_a_question_nothing_starts(ask):
     assert ask.prompts() == []
 
 
-def _wrap(root, *tail):
-    return cli.main(["--root", str(root), "wrap", "--for", "beta", "--cli", "copilot", "--loop", "--one-shot",
-                     "--to-request", "q-1", "--", sys.executable, *tail])  # fmt: skip
+def _wrap(root, *tail, name="copilot", options=()):
+    return cli.main(["--root", str(root), "wrap", "--for", "beta", "--cli", name, "--loop", "--one-shot",
+                     "--to-request", "q-1", *options, "--", sys.executable, *tail])  # fmt: skip
+
+
+def _question(store):
+    store.send(sender="alpha", recipient="beta", kind="question", subject="S", body="b", meta={"request_id": "q-1"})
+
+
+@pytest.mark.skipif(os.name != "nt", reason="refused elsewhere")
+@pytest.mark.parametrize("limit", ["0", "-1", "in supervisor.json"])
+def test_wrap_refuses_a_limit_without_attempts_and_leaves_the_question(ask, capsys, limit):
+    _question(ask.store)
+    if limit == "in supervisor.json":
+        config = {"agents": {"beta": {"dead_letter": {"max_attempts": 0}}}}
+        (ask.store.dir / "supervisor.json").write_text(json.dumps(config), encoding="utf-8")
+    options = [] if limit == "in supervisor.json" else [f"--dead-letter-max-attempts={limit}"]
+    assert _wrap(ask.store.root, options=options) == 2
+    assert "must be 1 or more" in capsys.readouterr().err
+    assert ask.queued() and ask.tried() == [] and ask.notices() == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="refused elsewhere")
+@pytest.mark.parametrize("blocked", ["drafts", "session"])
+def test_wrap_reports_its_own_files_when_they_cannot_be_written(ask, capsys, blocked):
+    _question(ask.store)
+    if blocked == "drafts":
+        (ask.store.state_dir / "reply-drafts").write_text("a file, no folder", encoding="utf-8")
+    else:
+        session._session_path(ask.store, "beta").mkdir()
+    assert _wrap(ask.store.root) == 1
+    assert "own files could not be read or written" in capsys.readouterr().err
+    assert ask.queued() and ask.tried() == []
+
+
+@pytest.mark.parametrize("name", ["claude", "codex"])
+@pytest.mark.parametrize("ran", [False, True])
+def test_only_a_copilot_that_was_started_keeps_the_name_from_the_other_clis(ask, monkeypatch, capsys, name, ran):
+    def reached(*_args, **_kwargs):
+        raise ValueError("the drive was built")
+
+    monkeypatch.setattr(run, "make_drive", reached)
+    _question(ask.store)
+    if ran:
+        session.save_session(ask.store, "beta", session.SessionState(cli="copilot", conversation_id=str(uuid.uuid4())))
+    else:
+        monkeypatch.setenv("COPILOT_ALLOW_ALL", "1")
+        assert _wrap(ask.store.root) == 2
+        monkeypatch.delenv("COPILOT_ALLOW_ALL")
+    capsys.readouterr()
+    assert _wrap(ask.store.root, name=name) == 2
+    said = capsys.readouterr().err
+    assert ("another agent name" in said, "the drive was built" in said) == (ran, not ran)
+    assert session.load_session(ask.store, "beta", name).cli == ("copilot" if ran else name)
 
 
 def test_wrap_hands_the_question_over_and_returns_its_code(ask, monkeypatch):
@@ -711,6 +813,25 @@ def test_wrap_does_not_replace_the_saved_session_of_another_cli(ask, monkeypatch
     session.save_session(ask.store, "beta", saved)
     assert _wrap(ask.store.root) == 2 and "another agent name" in capsys.readouterr().err
     assert session.load_session(ask.store, "beta", "claude").conversation_id == saved.conversation_id
+
+
+@pytest.mark.parametrize(("saved", "name"), [("claude", "codex"), ("codex", "claude")])
+def test_a_change_between_claude_and_codex_is_not_refused(ask, monkeypatch, capsys, saved, name):
+    def reached(*_args, **_kwargs):
+        raise ValueError("the drive was built")
+
+    monkeypatch.setattr(run, "make_drive", reached)
+    session.save_session(ask.store, "beta", session.SessionState(cli=saved, claude_session_id=str(uuid.uuid4())))
+    assert _wrap(ask.store.root, name=name) == 2 and "the drive was built" in capsys.readouterr().err
+
+
+def test_a_lead_loop_refused_for_a_copilot_session_gives_its_lease_back(ask, capsys):
+    ask.store.set_managed_lead_loop("beta")
+    session.save_session(ask.store, "beta", session.SessionState(cli="copilot"))
+    assert cli.main(["--root", str(ask.store.root), "wrap", "--for", "beta", "--cli", "claude", "--loop", "--lead-loop",
+                     "--", sys.executable]) == 2  # fmt: skip
+    assert "another agent name" in capsys.readouterr().err
+    assert not (ask.store.read_lead_loop_lease("beta") or {}).get("lease_id")
 
 
 def _live_asked(env):

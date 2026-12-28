@@ -17532,10 +17532,11 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         return True
 
     state = wsession.load_session(store, agent, cli)
-    if cli == "copilot" and state.cli != cli:
-        sys.stderr.write(f"agenttalk wrap: {agent!r} has a saved {state.cli} session, which a Copilot start would "
-                         "replace: use another agent name for Copilot\n")
-        return _wrapper_exit(2, "copilot_start_refused")
+    if state.cli != cli and "copilot" in (state.cli, cli):
+        _release()
+        sys.stderr.write(f"agenttalk wrap: {agent!r} has a saved {state.cli} session, which --cli {cli} cannot use: "
+                         f"use another agent name for {cli}\n")
+        return _wrapper_exit(2, "session_of_another_cli")
     # v0.75.0 runtime fingerprint: reconcile the EFFECTIVE launch (model, effort)
     # against the persisted baseline AFTER load, then PERSIST immediately — BEFORE
     # make_drive — so the early-return path (a make_drive ValueError) cannot lose
@@ -17546,7 +17547,8 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         wsession.reconcile_runtime_fingerprint(state, runtime_fingerprint)
         state.model = runtime_model
         state.reasoning_effort = runtime_effort
-        wsession.save_session(store, agent, state)
+        if cli != "copilot":  # copilot_turn saves it only just before a start, so a refused one leaves the name usable
+            wsession.save_session(store, agent, state)
     health_mode = (
         "lead-loop" if lead_loop else
         "wrapper-one-shot" if one_shot_request_id else
