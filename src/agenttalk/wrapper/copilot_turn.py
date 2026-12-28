@@ -82,8 +82,11 @@ def refused_draft(draft: Path) -> str:
 def launch_args(draft: Path, session_id: str) -> list[str]:
     """The options of a start that may read the project and write exactly `draft`. The prompt goes to stdin."""
     rule = draft.as_posix().replace("[", "[[]")  # the rule is a pattern, and "[" would open a group in it
+    # --sync-session=off: otherwise Copilot may copy the conversation to the history of the user's GitHub account, and
+    # the new settings folder hides a "remoteExport": false of the user.
     return ["--output-format", "json", "--session-id", session_id, f"--available-tools={TOOLS}", "--no-ask-user",
-            f"--allow-tool=write({rule})", "--disallow-temp-dir", "--disable-builtin-mcps"]  # fmt: skip
+            f"--allow-tool=write({rule})", "--disallow-temp-dir", "--disable-builtin-mcps",
+            "--sync-session=off"]  # fmt: skip
 
 
 def _say(text: str) -> None:

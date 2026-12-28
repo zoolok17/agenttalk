@@ -260,6 +260,11 @@ ONE = ["--loop", "--one-shot", "--to-request", "q-1"]
     ([], []), (["--loop"], []), ([*ONE, "--model", "m"], []), ([*ONE, "--effort", "low"], []),
     ([*ONE, "--lane-id", "l"], []), (ONE, ["--allow-all"]), (ONE, ["--yolo"]), (ONE, ["--model", "--yolo"]),
     (ONE, ["--model"]), (ONE, ["--resume=x"]), (ONE, ["-p", "x"]),
+    # These could copy the conversation to GitHub, or open it to somebody else.
+    *((ONE, tail) for tail in (["--sync-session"], ["--sync-session=on"], ["--sync-session", "on"],
+                               ["--sync-session=off"], ["--SYNC-SESSION=on"], ["--sync"], ["--share"], ["--share=x"],
+                               ["--share-gist"], ["--remote"], ["--remote=on"], ["--connect=x"],
+                               ["--model", "m", "--sync-session=on"], ["--model", "--sync-session=on"])),
 ])  # fmt: skip
 def test_wrap_refuses_every_other_way_to_start_copilot(tmp_path, monkeypatch, capsys, mode, tail):
     Store(tmp_path).init(["alpha", "beta"])

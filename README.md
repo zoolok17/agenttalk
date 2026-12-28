@@ -1796,10 +1796,14 @@ Capital letters count; the apostrophe may be straight or curly.
     a turn that you end with Ctrl+C uses one too, because it may have cost credits. When they are used up, that start
     or the next one sets the question aside: it leaves the queue, and agenttalk tries to send the asker a note that the
     question is still open.
-  - If a program of a turn may still be running and no answer was sent yet, the wrapper sends nothing and names the
-    file. An answer may be in it.
+  - If a program of a turn may still be running and no answer was sent yet, the wrapper sends nothing. After a turn
+    that ended without an answer it names the answer file; an answer may be in it. After a start that failed, or
+    after Ctrl+C, it names only Copilot's settings folder.
   - Each start has a new, empty Copilot settings folder: your own Copilot settings, approvals and tool servers do not
     count. Give a model after `--`: `-- <copilot.exe> --model <name>`.
+  - agenttalk starts Copilot with the sync of the session history switched off, with Copilot's own option
+    `--sync-session=off`. The question, and what Copilot reads to answer it, still go to GitHub's service (or to your
+    own model provider, if you set one), because the answer comes from there.
   - If the wrapper itself is ended by force, Copilot can go on running: end it in the Task Manager. Its settings
     folder is then left in `.agenttalk\state\copilot-home\<agent>\`, and you can remove it once Copilot has ended.
     Unfinished answers stay in `.agenttalk\state\reply-drafts\<agent>\` and are never sent.

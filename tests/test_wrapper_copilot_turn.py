@@ -530,6 +530,15 @@ def test_the_answer_in_the_file_is_sent_and_the_question_is_done(ask):
 
 
 @_in_windows_job
+def test_every_start_switches_the_sync_of_the_session_history_off(ask):
+    seen = ask.store.root / "seen.txt"
+    found = "' '.join(a for a in sys.argv if a.startswith('--sync-session'))"
+    note = f"open({str(seen)!r}, 'a').write({found} + chr(10))\n"
+    assert ask(note + FAILED, max_attempts=2) == (1, "copilot_attempts_used")
+    assert seen.read_text().splitlines() == ["--sync-session=off"] * 2
+
+
+@_in_windows_job
 def test_a_partial_answer_is_never_sent_and_each_attempt_has_its_own_file(ask):
     other = ask.store.send(sender="alpha", recipient="beta", kind="message", subject="", body="unrelated")
     assert ask(ANSWER + FAILED) == (1, "copilot_attempts_used")
