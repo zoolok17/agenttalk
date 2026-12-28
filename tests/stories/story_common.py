@@ -17,6 +17,7 @@ import os
 import random
 import re
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -40,12 +41,22 @@ ANSWER = {
 }
 BACK = {"question": ["--kind", "question"],
         "review-request": ["--kind", "review-result", "--meta", "status=needs-info"]}
+STOPPED: list[int] = []  # Ctrl+C; a command turns the interrupt into an exit code, so it is remembered here
+
+
+def interrupted(*signalled) -> None:  # the SIGINT handler, and the look after a command
+    STOPPED.extend(signalled[:1])
+    if STOPPED:
+        raise KeyboardInterrupt
 
 
 class Team:
     """An invented team in its own folder. An area adds ``moves`` (tuples of key, method name, arguments)."""
 
     steps = (5, 14)  # the shortest and longest story
+    kinds = 0  # how many kinds of step the stories offer; fewer means that one has vanished
+    always: dict = {}  # story number -> the rare step it reaches; played beside every range
+    only = ""  # count only the steps whose first word starts so
 
     def __init__(self, root: Path):
         self.root = root
@@ -63,6 +74,7 @@ class Team:
                 rc = cli.main(["--root", str(self.root), *argv])
             except SystemExit as exc:
                 rc = exc.code or 0
+        interrupted()
         if ok and rc not in ok:
             raise RuntimeError(f"step refused (exit {rc}): {' '.join(argv[:8])}: {err.getvalue().strip()[:300]}")
         return rc, out.getvalue(), err.getvalue()
@@ -95,8 +107,9 @@ def story(area: type, seed: int, work: Path, offered: collections.Counter, taken
             team.log.append(" ".join([verb, *args]))
             before = set(getattr(team, "requests", ()))
             getattr(team, verb)(*args)
+            interrupted()
             team.after(tuple(args), set(getattr(team, "requests", ())) - before)
-            if team.wrong:
+            if team.wrong or key[0] == "out":  # after such a step the record says nothing more
                 break
         else:
             team.finish()
@@ -121,8 +134,12 @@ def play(area: type, first: int, last: int, work: Path) -> int:
     """Play the stories and print the report. Exit code: 1 a difference, 3 a step never tried, 0 neither."""
     offered, taken = collections.Counter(), collections.Counter()
     started, failed, shapes, seen = time.monotonic(), [], {}, hashlib.sha256()
-    for seed in range(first, last + 1):
+    extra, lost = [seed for seed in area.always if not first <= seed <= last], []
+    for seed in [*range(first, last + 1), *extra]:
+        before = taken[area.always.get(seed)]
         log, wrong = story(area, seed, work, offered, taken)
+        if seed in area.always and taken[area.always[seed]] == before:
+            lost.append(seed)
         seen.update(repr((seed, plain(log), wrong)).encode())
         for shape in wrong:
             count, at, short = shapes.get(shape, (0, seed, None))
@@ -133,16 +150,21 @@ def play(area: type, first: int, last: int, work: Path) -> int:
     print("offered  taken  step")
     for key in sorted(offered):
         print(f"{offered[key]:7}  {taken[key]:5}  {', '.join(key)}")
-    never = [key for key in sorted(offered) if not taken[key]]
-    print(f"{len(offered)} kinds of step offered, {len(never)} never taken")
+    counted = [key for key in sorted(offered) if key[0].startswith(area.only)]
+    never = [key for key in counted if not taken[key]]
+    print(f"{len(counted)} kinds of step offered, {len(never)} never taken")
     for key in never:
         print(f"  never taken: {', '.join(key)}")
+    if gone := len(counted) < area.kinds:
+        print(f"a kind of step is no longer offered: {len(counted)} of {area.kinds}")
+    for seed in lost:
+        print(f"story {seed} no longer reaches: {', '.join(area.always[seed])}")
     for shape, (count, at, (_, seed, steps)) in sorted(shapes.items(), key=lambda item: item[1][1]):
         print(f"{count:4} stories, first {at}: {shape}\n       shortest, story {seed}: {steps}")
-    print(f"stories {first}-{last}: {len(failed)} differ {failed[:30]}")
+    print(f"stories {', '.join([f'{first}-{last}', *map(str, extra)])}: {len(failed)} differ {failed[:30]}")
     print(f"fingerprint of every story and difference: {seen.hexdigest()}")
     print(f"seconds: {time.monotonic() - started:.1f}")
-    return 1 if failed else 3 if never else 0
+    return 1 if failed else 3 if never or gone else 0
 
 
 def main(areas: dict[str, type], argv: list[str] | None = None) -> int:
@@ -150,7 +172,7 @@ def main(areas: dict[str, type], argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Play invented team stories against the code in this repository.")
     parser.add_argument("--area", required=True, choices=sorted(areas))
-    parser.add_argument("--stories", default="1-100", help="first and last story number, for example 1-400")
+    parser.add_argument("--stories", default="1-400", help="first and last story number, for example 1-100")
     args = parser.parse_args(argv)
     bounds = re.fullmatch(r"(\d+)-(\d+)", args.stories)
     if not bounds or not 1 <= int(bounds[1]) <= int(bounds[2]):
@@ -158,5 +180,13 @@ def main(areas: dict[str, type], argv: list[str] | None = None) -> int:
     for name in [n for n in os.environ if n.startswith("AGENTTALK")]:
         del os.environ[name]  # a story team never reaches the caller's own store
     cli.build_parser = build_parser
-    with tempfile.TemporaryDirectory(prefix="stories-", ignore_cleanup_errors=True) as work:
-        return play(areas[args.area], int(bounds[1]), int(bounds[2]), Path(work))
+    previous = signal.signal(signal.SIGINT, interrupted)
+    try:
+        with tempfile.TemporaryDirectory(prefix="stories-", ignore_cleanup_errors=True) as work:
+            return play(areas[args.area], int(bounds[1]), int(bounds[2]), Path(work))
+    except KeyboardInterrupt:
+        print("stopped by Ctrl+C")
+        return 130
+    finally:
+        signal.signal(signal.SIGINT, previous)
+        STOPPED.clear()

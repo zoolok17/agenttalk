@@ -2,15 +2,16 @@
 
 import collections
 import os
+import signal
 
 import pytest
-from story_common import build_parser, play, story
-from area_answers import Answers
+from story_common import build_parser, main, play, story
+from area_answers import Answers, Skipped
 from area_reset import Reset
 
 from agenttalk import cli, threads
 
-AREAS = {"answers": Answers, "reset": Reset}
+AREAS = {"answers": Answers, "reset": Reset, "skipped": Skipped}
 # One fault each, planted in memory: what it breaks, and how the story test has to notice.
 PLANTED = {
     "answers": ("_classify_event", lambda *args: None, "threads, only in"),  # no answer closes a request
@@ -34,7 +35,7 @@ def test_fixed_stories_match_their_record(tmp_path, name):
     assert taken and set(taken) <= set(offered)
 
 
-@pytest.mark.parametrize("name", sorted(AREAS))
+@pytest.mark.parametrize("name", sorted(PLANTED))
 def test_a_planted_fault_is_seen(tmp_path, monkeypatch, capsys, name):
     attribute, fault, noticed = PLANTED[name]
     monkeypatch.setattr(threads, attribute, fault)
@@ -48,3 +49,11 @@ def test_a_step_never_taken_is_reported(tmp_path, capsys):
     assert play(Reset, 1, 1, tmp_path) == 3
 
     assert "never taken: " in capsys.readouterr().out
+
+
+def test_ctrl_c_inside_a_command_ends_the_run(monkeypatch, capsys):
+    monkeypatch.setattr(threads, "derive_threads", lambda *args, **kwargs: signal.raise_signal(signal.SIGINT))
+
+    assert main(AREAS, ["--area", "answers", "--stories", "1-2"]) == 130
+
+    assert "stopped by Ctrl+C" in capsys.readouterr().out

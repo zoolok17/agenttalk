@@ -3,44 +3,43 @@ wrapped agent's turns."""
 
 import contextlib
 import io
+import itertools
 import json
 import re
 from pathlib import Path
 
-from story_common import AGENTS, ANSWER, BACK, KINDS, LEAD, Team  # first: it sets the paths
+from story_common import AGENTS, ANSWER, BACK, KINDS, LEAD, Team, interrupted  # first: it sets the paths
 from _wrap_loop import run_wrapped_loop
 from agenttalk.store import Store
 
-# Behaviour the record follows on purpose. "not taken" means the story leaves that step out.
-KNOWN = [
-    ("#1310", "a withdrawn question gets no turn"),
-    ("#252", "a withdrawn task, review or proposal not yet read still gets one"),
-    ("#1165", "a question sent back to a group does not move the turn, and the wrapper hands the question out again"),
-    ("#1019", "a turn that leaves its request unanswered tells the asker in a note"),
-    (None, "after a question sent back, the one who cancels also gets a copy of the cancel"),
-    (None, "a review sent back before it was read is still handed out"),
-    ("#287", "a request to or from somebody who left cannot be answered, and nobody is named to act"),
-    ("#287", "after somebody sent a request back and left, the asker is still told to answer, and cannot"),
-    (None, "a replaced task gets no missing-answer note"),
-    (None, "not taken: a second replacement of one task, and a work order sent twice under one number (refused)"),
-    ("#287", "not taken: cancelling a group request after a member left stops halfway"),
-    ("#1386", "a request sent again after its answer gets no note when its turn ends unanswered"),
-    ("#1386", "not taken: a review request sent again after needs-info does not give the turn back"),
-    ("#1386", "a request sent twice before one answer is still handed out as its second copy"),
-]
+# Behaviour the record follows on purpose (the issue, where there is one). #1310: a withdrawn question gets no turn.
+# #252: a withdrawn task, review or proposal not yet read still gets one. #1165: a question sent back to a group does
+# not move the turn, and is handed out again. #1019: a turn that leaves its request unanswered tells the asker in a
+# note; a replaced task gets none. #287: who left cannot answer or be answered; who sent a request back and left still
+# leaves the asker told to answer; a group cancel stops at the first who left. #1386: no note and no turn back for a
+# request sent again after an answer; one sent twice before an answer is handed out twice. No issue: after a question
+# sent back the canceller gets a copy too; a review sent back unread is still handed out; a second replacement of a
+# task, and a second work order under one number, are refused.
+
+WITHDRAWN, AMBIGUOUS = "was rescinded by", "would have ambiguous work openers"  # why a command is refused
+RETIRED, NOT_MEMBER = "is retired (a tombstone)", "is not in the project roster"
 
 
 class Answers(Team):
+    kinds = 105
+    always = {630: ("turn", "note", "question", "single", "withdrawn"), 695: ("turn", "note", "review-request", "group",
+              "withdrawn"), 657: ("back", "review-request", "single", "after a clarification"),
+              3239: ("turn", "reply", "proposal", "single", "withdrawn")}
+
     def __init__(self, root: Path):
         super().__init__(root)
         self.requests: dict[str, dict] = {}  # number -> kind, asker, to {name: owes|back|done}, group, cancelled
         self.inbox: dict[str, list[dict]] = {a: [] for a in AGENTS}  # unread, oldest first
+        self.noticed: set[str] = set()  # the missing-answer notes compared so far
 
     def sent(self, to: str, rid: str, what: str, sender: str, kind: str, out: str = "") -> None:
         found = re.search(r"^ +id +(\S+)", out, re.M)
         self.inbox[to].append({"rid": rid, "what": what, "from": sender, "kind": kind, "id": found and found[1]})
-
-    # -- the steps --
 
     def moves(self) -> list:
         here = self.present
@@ -96,11 +95,16 @@ class Answers(Team):
             return "waiting for an answer"
         return "with unread messages only" if self.inbox[agent] else "with nothing"
 
-    def send(self, rid: str, asker: str, to: str, kind: str, ok: tuple = (0,)) -> tuple[int, str, str]:
+    def refused(self, why: str, *argv: str) -> None:
+        rc, _, err = self.run(*argv, ok=())
+        if rc == 0 or why not in err:
+            self.wrong.append(f"refusal: record '{why}', agenttalk exit {rc}: {err.strip()[:160]}")
+
+    def opener(self, rid: str, asker: str, to: str, kind: str) -> list[str]:
         head = ["task", "--force", "--work-item", f"w-{rid}", "--stage", "build"]
         if kind != "task":
             head = ["send", "--kind", kind]
-        return self.run(*head, "--from", asker, "--to", to, "--meta", f"request_id={rid}", "-m", "go", ok=ok)
+        return [*head, "--from", asker, "--to", to, "--meta", f"request_id={rid}", "-m", "go"]
 
     def new_request(self, rid: str, kind: str, asker: str, to: list, group: bool, **more) -> None:
         self.requests[rid] = {"kind": kind, "asker": asker, "to": dict.fromkeys(to, "owes"), "since": {},
@@ -108,7 +112,7 @@ class Answers(Team):
 
     def ask(self, asker: str, to: str, kind: str) -> None:
         rid = f"r{len(self.requests) + 1}"
-        _, out, _ = self.send(rid, asker, to, kind)
+        _, out, _ = self.run(*self.opener(rid, asker, to, kind))
         self.new_request(rid, kind, asker, [to], False)
         self.sent(to, rid, "request", asker, kind, out)
 
@@ -138,6 +142,8 @@ class Answers(Team):
         if r["kind"] == "question" and not r["group"]:  # the copies sent so far have their reply
             for item in self.inbox[who]:
                 item["answered"] = item.get("answered") or (item["rid"] == rid and not item.get("second"))
+        for item in self.inbox[who]:  # no note for a copy that was sent back before it was read
+            item["quiet"] = item.get("quiet") or (item["rid"] == rid and r["kind"] != "question")
         self.sent(r["asker"], rid, "reply", who, BACK[r["kind"]][1], out)
         r.setdefault("asked", {})[who] = re.search(r"^ +id +(\S+)", out, re.M).group(1)
 
@@ -175,17 +181,19 @@ class Answers(Team):
     def again(self, rid: str) -> None:
         r = self.requests[rid]
         to = next(iter(r["to"]))
-        if r["cancelled"]:  # refused since #1104
-            rc, _, _ = self.send(rid, r["asker"], to, r["kind"], ok=())
-            if rc == 0:
-                self.wrong.append(f"{r['kind']} under a withdrawn number was accepted")
+        argv, task = self.opener(rid, r["asker"], to, r["kind"]), r["kind"] == "task"
+        if r["cancelled"]:  # refused since #1104; that somebody left is found first
+            gone = NOT_MEMBER if task else RETIRED
+            self.refused(gone if to not in self.present else AMBIGUOUS if task else WITHDRAWN, *argv)
             return
-        _, out, _ = self.send(rid, r["asker"], to, r["kind"])
+        _, out, _ = self.run(*argv)
         state, r["to"][to] = r["to"][to], "owes"
         r["since"][to] = "sent again"
         self.sent(to, rid, "request", r["asker"], r["kind"], out)
         self.inbox[to][-1]["follows"] = state != "owes"  # after a response, threads shows it as news to read first
         self.inbox[to][-1]["second"] = state == "owes"
+        # #1386: no note for a copy sent after an answer, or after this review was once sent back
+        self.inbox[to][-1]["quiet"] = state != "owes" or (to in r.get("asked", {}) and r["kind"] != "question")
 
     def cleanup(self) -> None:
         self.run("compact", "--keep-count", "0", "--keep-age-days", "0")
@@ -223,25 +231,36 @@ class Answers(Team):
 
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             run_wrapped_loop(Store(self.root), agent, drive, max_polls=30)
-        got = [(x["kind"], x["from"], None if x["kind"] == "note" else x["meta"].get("request_id")) for x in handed]
-        wanted = []
+        interrupted()
+        got = [(x["kind"], x["from"], x["meta"].get("missing_answer_request_id" if x["kind"] == "note"
+                                                     else "request_id")) for x in handed]
+        wanted, notes = [], []
         while want := self.next_for(agent):
-            wanted.append((want["kind"], want["from"], None if want["kind"] == "note" else want["rid"]))
+            wanted.append((want["kind"], want["from"], want["rid"]))
             # #1019: a turn that leaves its request unanswered tells the one who asked, in a note.
             r = self.requests[want["rid"]]
             mine = r["to"].get(agent)
             owes = mine == "owes" or (r["group"] and r["kind"] == "question" and mine == "back")
-            told = r["cancelled"] or want.get("follows") or r.get("replaced")
-            told = told or (agent in r.get("asked", {}) and r["kind"] != "question")
+            told = r["cancelled"] or want.get("quiet") or r.get("replaced")
             if want["what"] == "request" and owes and not told and r["asker"] in self.present:
                 self.sent(r["asker"], want["rid"], "note", agent, "note")
+                about = want["id"] or (handed[len(wanted) - 1]["id"] if len(handed) >= len(wanted) else None)
+                notes.append((agent, r["asker"], want["rid"], about, want["kind"], agent, "yes"))
         if got != wanted:
             def words(rows):
                 return ", ".join(f"{k} for {self.about(r)}" for k, _, r in rows) or "nothing"
 
             self.wrong.append(f"next turn: record {words(wanted)}; wrapper {words(got)}")
+            return
+        stored = []  # every note the turns left in the store, read or not
+        for m in Store(self.root).valid_messages():
+            if "missing_answer_request_id" in m.meta and m.id not in self.noticed:
+                self.noticed.add(m.id)
+                stored.append((m.sender, m.recipient, *(m.meta.get(f"missing_answer_{key}") for key in
+                                                        ("request_id", "message_id", "kind", "agent", "checked"))))
+        if sorted(stored, key=str) != sorted(notes, key=str):
+            self.wrong.append(f"notes: record {sorted(notes, key=str)}, stored {sorted(stored, key=str)}")
 
-    # -- the record: who must act next, what each agent still has to read --
     def about(self, rid: str) -> str:
         r = self.requests.get(rid)
         if not r:
@@ -299,7 +318,10 @@ class Answers(Team):
                     who = "nobody" if not owner else "self" if owner == agent else "others"
                     self.wrong.append(f"threads, {side}: {role} of {self.about(rid)}: {state}, next {who}")
         _, out, _ = self.run("status", "--json")
-        for row in json.loads(out)["agents"]:
+        team = json.loads(out)["agents"]
+        if sorted(row["name"] for row in team) != sorted(self.present):
+            self.wrong.append(f"status: record a team of {len(self.present)}, agenttalk shows {len(team)}")
+        for row in team:
             if row["unread"] != len(self.inbox[row["name"]]):
                 diff = row["unread"] - len(self.inbox[row["name"]])
                 last = self.about(touched) if touched else "no request"
@@ -307,7 +329,88 @@ class Answers(Team):
         for rid, r in self.requests.items():
             for to in r["to"]:
                 if to in self.present and (rid == touched or r["cancelled"]):
-                    rc, _, _ = self.run("check", "--for", to, "--to-request", rid, "--json", ok=())
-                    want_rc = 3 if r["cancelled"] else 0
-                    if rc != want_rc:
-                        self.wrong.append(f"check: {self.about(rid)}: record exit {want_rc}, agenttalk exit {rc}")
+                    rc, out, _ = self.run("check", "--for", to, "--to-request", rid, "--json", ok=())
+                    said = json.loads(out or "{}")
+                    got = (rc, said.get("state"), (said.get("rescind") or {}).get("by"))
+                    want = (3, "superseded", r["asker"]) if r["cancelled"] else (0, "current", None)
+                    if got != want:
+                        self.wrong.append(f"check: {self.about(rid)}: record {want[:2]}, agenttalk {got[:2]}")
+
+
+class Skipped(Answers):
+    """What answers stories leave out. A story's first such step ends it, after the usual comparisons."""
+    always = {1945: ("out", "clarify to somebody who left", "group")}
+    only, kinds = "out", 18  # the answers area counts the ordinary steps
+
+    def moves(self) -> list:
+        found, here = super().moves(), self.present
+        for rid, r in self.requests.items():
+            kind, asker, size = r["kind"], r["asker"], "group" if r["group"] else "single"
+
+            def out(what, verb, *args, rid=rid, size=size):
+                found.append((("out", what, size), verb, rid, *args))
+
+            if r["cancelled"]:
+                if r["group"] and asker in here and (still := [t for t in r["to"] if t in here]):
+                    out("again under a withdrawn number", "no", WITHDRAWN, still[0], "again")
+                continue
+            for to, state in r["to"].items():
+                if state == "owes" and to not in here:
+                    out("answer by somebody who left", "no", NOT_MEMBER, to, "reply")
+                elif state == "owes" and asker not in here:
+                    out("answer to an asker who left", "no", RETIRED, to, "reply")
+                elif state == "back" and to not in here and asker in here:
+                    out("clarify to somebody who left", "no", RETIRED, to, "clarify")
+            if asker not in here:
+                out("cancel by an asker who left", "no", NOT_MEMBER, asker, "cancel")
+                continue
+            to = next(iter(r["to"]))
+            if r["group"] and set(r["to"]) - set(here):
+                first = "first" if to not in here else "later"
+                found.append((("out", "group cancel after a member left", first), "cancel_left", rid))
+            elif set(r["to"].values()) == {"done"} and set(r["to"]) <= set(here):
+                out("cancel after everything was answered", "cancel")
+            if not r["group"] and to not in here:
+                out("again to somebody who left", "no", NOT_MEMBER if kind == "task" else RETIRED, to, "again")
+                out("cancel to somebody who left", "no", RETIRED, to, "cancel")
+            elif not r["group"]:
+                if kind == "task":
+                    out("work order sent twice", "no", "was completed" if state == "done" else AMBIGUOUS, to, "again")
+                    if r.get("replaced"):
+                        out("second replacement", "no", "ambiguous branching replacement", to, "replace")
+                if kind == "review-request" and r["to"][to] == "back":
+                    out("review sent again after needs-info", "again_back")
+        return found
+
+    def no(self, rid: str, why: str, who: str, action: str) -> None:  # refused, for the named reason
+        r = self.requests[rid]
+        back = r.get("asked", {}).get(who)
+        argv = {
+            "reply": ["reply", "--from", who, "--to-request", rid, "--kind", "message", "-m", "answer"],
+            "clarify": ["reply", "--from", r["asker"], "--to-id", back, "--kind", "message", "-m", "this"],
+            "cancel": ["rescind", "--from", r["asker"], "--to-request", rid],
+            "again": self.opener(rid, r["asker"], who, r["kind"]),
+            "replace": ["task", "--force", "--work-item", f"w-{r.get('item', rid)}", "--stage", "build", "--from",
+                        r["asker"], "--to", who, "--supersedes", rid, "--meta", "request_id=again", "-m", "instead"],
+        }[action]
+        self.refused(why, *argv)
+
+    def cancel_left(self, rid: str) -> None:  # #287: told one after the other, up to the first who left
+        r = self.requests[rid]
+        told = list(itertools.takewhile(lambda to: to in self.present, r["to"]))
+        self.refused(RETIRED, "rescind", "--from", r["asker"], "--to-request", rid)
+        r["cancelled"] = bool(told)
+        for to in told:
+            self.sent(to, rid, "cancel", r["asker"], "rescind")
+        got = sorted(m.recipient for m in Store(self.root).valid_messages()
+                     if m.kind == "rescind" and m.meta.get("request_id") == rid)
+        if got != sorted(told):
+            self.wrong.append(f"group cancel: record tells {sorted(told)}, agenttalk told {got}")
+
+    def again_back(self, rid: str) -> None:  # #1386: handed out, but no turn back and no note
+        r = self.requests[rid]
+        to = next(iter(r["to"]))
+        _, out, _ = self.run(*self.opener(rid, r["asker"], to, r["kind"]))
+        self.sent(to, rid, "request", r["asker"], r["kind"], out)
+        self.inbox[to][-1].update(second=True, quiet=True)
+        self.turn(to)
