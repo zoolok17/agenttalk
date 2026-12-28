@@ -1,0 +1,8 @@
+{"type": "tool.execution_complete", "data": {"toolCallId": "call_0123", "success": false, "error": {"message": "Tool execution was interrupted before a result was recorded. Its effects may be absent, partial, or already complete, and other tools may have completed successfully. Check the current state before retrying; do not assume success or replay this operation blindly.", "code": "interrupted"}}}
+{"type": "session.warning", "data": {"warningType": "interrupted_tools", "message": "1 tool call(s) had no recorded result at resume. Files or other state may be partially changed. Completed tool results were retained; unresolved operations were not automatically retried. Verify the current state before continuing."}}
+{"type": "assistant.turn_start", "data": {"turnId": "0"}}
+{"type": "assistant.reasoning_delta", "data": {"deltaContent": "**Checking command status**\n\nI"}}
+{"type": "assistant.message_delta", "data": {"deltaContent": "The"}}
+{"type": "assistant.message", "data": {"content": "The word was \u201charbor,\u201d and I can\u2019t confirm whether the command finished because its execution was interrupted before a result was recorded.", "turnId": "0"}}
+{"type": "assistant.turn_end", "data": {"turnId": "0"}}
+{"type": "result", "exitCode": 0}

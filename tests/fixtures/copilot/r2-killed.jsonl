@@ -1,0 +1,3 @@
+{"type": "assistant.turn_start", "data": {"turnId": "0"}}
+{"type": "assistant.message", "data": {"content": "", "turnId": "0"}}
+{"type": "tool.execution_start", "data": {"toolCallId": "call_0123", "toolName": "powershell", "arguments": {"command": "agenttalk wait --for copilot-dev --timeout 90"}, "turnId": "0"}}

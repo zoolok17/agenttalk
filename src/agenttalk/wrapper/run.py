@@ -46,7 +46,7 @@ from agenttalk.interpreter_path import launch_path
 from agenttalk.redaction import normalize_child_output_tail
 from agenttalk.store import LEAD_LOOP_LEASE_ENV, fresh_request_id, write_observation
 
-from . import claude_adapter, codex_adapter
+from . import claude_adapter, codex_adapter, copilot_adapter
 from . import usage_park as _usage_park
 from .conversation_reading import DispatchFold as _DispatchFold
 from .degraded import DegradedConfig, DegradedDetector
@@ -59,9 +59,21 @@ _ADAPTERS: dict[str, Callable[[object], list[Event]]] = {
     "codex": codex_adapter.map_event,
     "claude": claude_adapter.map_event,
 }
+# An adapter that remembers events within one start of the CLI: the drives make a new mapper for every start.
+_ADAPTER_FACTORIES: dict[str, Callable[[], Callable[[object], list[Event]]]] = {
+    "copilot": copilot_adapter.CopilotMapper,
+}
+
+
+def _mapper_for_start(cli: str) -> Callable[[object], list[Event]] | None:
+    factory = _ADAPTER_FACTORIES.get(cli)
+    return factory() if factory is not None else _ADAPTERS.get(cli)
+
+
 # #683: the stream event that ends a whole CLI invocation. Claude reports turn_finished for every
 # assistant message, tool-use ones too, so the exit grace waits for its final result instead.
-_INVOCATION_END_TYPES = {"claude": frozenset({"result"}), "codex": frozenset({"turn.completed", "turn.failed"})}
+_INVOCATION_END_TYPES = {"claude": frozenset({"result"}), "codex": frozenset({"turn.completed", "turn.failed"}),
+                         "copilot": frozenset({"result"})}
 
 
 def _ends_invocation(cli: str, raw: object) -> bool:
@@ -69,8 +81,8 @@ def _ends_invocation(cli: str, raw: object) -> bool:
     return isinstance(kind, str) and kind in _INVOCATION_END_TYPES.get(cli, ())
 # Codex has no observed real tool-call-leak signature yet -> detect + log, never
 # escalate. Claude's leak (tool-call markup as assistant text) is the cataloged
-# high-confidence signature -> escalation-enabled.
-_TELEMETRY_ONLY = {"codex": True, "claude": False}
+# high-confidence signature -> escalation-enabled. Copilot: no leak observed either.
+_TELEMETRY_ONLY = {"codex": True, "claude": False, "copilot": True}
 _NO_CHILD_WINDOW_ENV = "AGENTTALK_NO_CHILD_WINDOW"
 WRAPPER_GENERATION_ENV = "AGENTTALK_WRAPPER_GENERATION"
 INBOUND_REQUEST_ID_ENV = "AGENTTALK_INBOUND_REQUEST_ID"
@@ -3145,8 +3157,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         DriveOutcome,
     )
 
-    mapper = _ADAPTERS.get(cli)
-    if mapper is None:
+    if _mapper_for_start(cli) is None:
         raise ValueError(f"no wrapper adapter for cli {cli!r}")
     # AGENTTALK_STOP_RETRIES_AT_LIMIT, read once here: with it off no usage-limit fact is
     # ever attached, and the drive is exactly what it was before the park existed.
@@ -3346,6 +3357,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         child exited cleanly. A spawn/exec failure (missing binary, OS error) is captured
         as ``error`` (infra), never raised, so the turn fails GRACEFULLY (no wrapper crash)."""
         argv = list(base_argv) + spec.args
+        mapper = _mapper_for_start(cli)
         sig = {"ok": False, "started": False, "completed": False, "terminal": False,
                "retryable": False, "rc": None, "error": None, "terminal_text": "",
                "config_blocked": False, "config_blocked_text": "", "bus_failure": None,
@@ -3984,8 +3996,7 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
     from . import session as _session
     from .loop import CLASS_CONFIG_BLOCKED
 
-    mapper = _ADAPTERS.get(cli)
-    if mapper is None:
+    if _mapper_for_start(cli) is None:
         raise ValueError(f"no wrapper adapter for cli {cli!r}")
     strict_save = _persist_ending_unsaved(persist, health_writer)
     persist = partial(write_observation, "wrapper-session.json", strict_save) if strict_save else None
@@ -4057,6 +4068,7 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
         message turns, so resume cadence never counts infra/config/kill failures toward
         the broken-session K gate."""
         argv = list(base_argv) + spec.args
+        mapper = _mapper_for_start(cli)
         sig = {"ok": False, "started": False, "completed": False, "terminal": False,
                "retryable": False, "rc": None, "error": None, "terminal_text": "",
                "config_blocked": False, "config_blocked_text": "", "bus_failure": None,

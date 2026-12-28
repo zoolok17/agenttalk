@@ -1,0 +1,54 @@
+{"type": "assistant.turn_start", "data": {"turnId": "0"}}
+{"type": "assistant.message", "data": {"content": "", "turnId": "0"}}
+{"type": "tool.execution_start", "data": {"toolCallId": "call_0006", "toolName": "powershell", "arguments": {"command": "agenttalk recv --agent copilot-dev ."}, "turnId": "0"}}
+{"type": "tool.shell_output", "data": {"toolCallId": "call_0006", "text": "usage: agenttalk [-h] [--version] [--root ROOT]\r\n                 {dev-gate,init,status,overview,supervisor,threads,roster,avatar,domain,send,await-cancel,composing,progress,rescind,check,gate,comprehension,close,lane,relay,lead-routine,knowledge,onboarding,barrier,board,prune,escalate,attention,pro[cut]"}}
+{"type": "tool.execution_complete", "data": {"toolCallId": "call_0006", "success": true, "result": {"content": "usage: agenttalk [-h] [--version] [--root ROOT]\n                 {dev-gate,init,status,overview,supervisor,threads,roster,avatar,domain,send,await-cancel,composing,progress,rescind,check,gate,comprehension,close,lane,relay,lead-routine,knowledge,onboarding,barrier,board,prune,escalate,attention,prop[cut]"}, "turnId": "0", "shellExecution": {"exitCode": 2}}}
+{"type": "assistant.turn_end", "data": {"turnId": "0"}}
+{"type": "assistant.turn_start", "data": {"turnId": "1"}}
+{"type": "assistant.reasoning_delta", "data": {"deltaContent": "**Seeking syntax help**\n\nI"}}
+{"type": "assistant.message", "data": {"content": "", "turnId": "1"}}
+{"type": "tool.execution_start", "data": {"toolCallId": "call_0017", "toolName": "powershell", "arguments": {"command": "agenttalk recv --help"}, "turnId": "1"}}
+{"type": "tool.shell_output", "data": {"toolCallId": "call_0017", "text": "usage: agenttalk recv [-h] [--for AGENT] [--since SINCE] [--ack] [-n LIMIT]\r\n                      [--quiet] [--include-control] [--json]\r\n\r\noptions:\r\n  -h, --help         show this help message and exit\r\n  --for AGENT        Agent name (default: $AGENTTALK_SELF)\r\n  --since SINCE      Only messages [cut]"}}
+{"type": "tool.execution_complete", "data": {"toolCallId": "call_0017", "success": true, "result": {"content": "usage: agenttalk recv [-h] [--for AGENT] [--since SINCE] [--ack] [-n LIMIT]\n                      [--quiet] [--include-control] [--json]\n\noptions:\n  -h, --help         show this help message and exit\n  --for AGENT        Agent name (default: $AGENTTALK_SELF)\n  --since SINCE      Only messages with i[cut]"}, "turnId": "1", "shellExecution": {"exitCode": 0}}}
+{"type": "assistant.turn_end", "data": {"turnId": "1"}}
+{"type": "assistant.turn_start", "data": {"turnId": "2"}}
+{"type": "assistant.message", "data": {"content": "", "turnId": "2"}}
+{"type": "tool.execution_start", "data": {"toolCallId": "call_0025", "toolName": "powershell", "arguments": {"command": "agenttalk recv --for copilot-dev"}, "turnId": "2"}}
+{"type": "tool.shell_output", "data": {"toolCallId": "call_0025", "text": "========================================================================\r\nAGENTTALK :: INBOX  copilot-lead -> copilot-dev\r\n  id      20260101-000000-000028-AAAA\r\n  at      2026-12-28T14:04:16.341497Z\r\n  subject Small task\r\n  meta    kind=question  request_id=q-00000000001d  epoch_at_send=None\r\n-----[cut]"}}
+{"type": "tool.execution_complete", "data": {"toolCallId": "call_0025", "success": true, "result": {"content": "========================================================================\nAGENTTALK :: INBOX  copilot-lead -> copilot-dev\n  id      20260101-000000-000028-AAAA\n  at      2026-12-28T14:04:16.341497Z\n  subject Small task\n  meta    kind=question  request_id=q-00000000001d  epoch_at_send=None\n-----------[cut]"}, "turnId": "2", "shellExecution": {"exitCode": 0}}}
+{"type": "assistant.turn_end", "data": {"turnId": "2"}}
+{"type": "assistant.turn_start", "data": {"turnId": "3"}}
+{"type": "assistant.reasoning_delta", "data": {"deltaContent": "**Finalizing file tasks**\n\nThe"}}
+{"type": "assistant.message", "data": {"content": "", "turnId": "3"}}
+{"type": "tool.execution_start", "data": {"toolCallId": "call_0037", "toolName": "apply_patch", "arguments": "*** Begin Patch\n*** Add File: add.py\n+def add(a, b):\n+    return a + b\n*** End Patch\n", "turnId": "3"}}
+{"type": "tool.execution_complete", "data": {"toolCallId": "call_0037", "success": true, "result": {"content": "Added 1 file(s): <PATH>\n\n[cost: 1% used \u00b7 $0.30 left]"}, "turnId": "3"}}
+{"type": "assistant.turn_end", "data": {"turnId": "3"}}
+{"type": "assistant.turn_start", "data": {"turnId": "4"}}
+{"type": "assistant.message", "data": {"content": "", "turnId": "4"}}
+{"type": "tool.execution_start", "data": {"toolCallId": "call_0045", "toolName": "powershell", "arguments": {"command": "agenttalk reply --help"}, "turnId": "4"}}
+{"type": "tool.shell_output", "data": {"toolCallId": "call_0045", "text": "usage: agenttalk reply [-h] [--from SENDER] [--to-id TO_ID |\r\n                       --to-request TO_REQUEST] [--kind KIND]\r\n                       [--subject SUBJECT] [--meta META] [-m MESSAGE]\r\n                       [--file FILE] [--allow-empty] [--await-reply] [--na]\r\n                       [--d[cut]"}}
+{"type": "tool.execution_complete", "data": {"toolCallId": "call_0045", "success": true, "result": {"content": "usage: agenttalk reply [-h] [--from SENDER] [--to-id TO_ID |\n                       --to-request TO_REQUEST] [--kind KIND]\n                       [--subject SUBJECT] [--meta META] [-m MESSAGE]\n                       [--file FILE] [--allow-empty] [--await-reply] [--na]\n                       [--dry-r[cut]"}, "turnId": "4", "shellExecution": {"exitCode": 0}}}
+{"type": "assistant.turn_end", "data": {"turnId": "4"}}
+{"type": "assistant.turn_start", "data": {"turnId": "5"}}
+{"type": "assistant.message", "data": {"content": "", "turnId": "5"}}
+{"type": "tool.execution_start", "data": {"toolCallId": "call_0053", "toolName": "powershell", "arguments": {"command": "agenttalk reply --to-id 20260101-000000-000028-AAAA -m \"DONE add.py\""}, "turnId": "5"}}
+{"type": "tool.shell_output", "data": {"toolCallId": "call_0053", "text": "agenttalk: no agent identity: pass --from/--for or set AGENTTALK_SELF in this terminal\r\n  example (PowerShell): $env:AGENTTALK_SELF = 'claude'\r\n  example (bash):       export AGENTTALK_SELF=claude\r\n"}}
+{"type": "tool.execution_complete", "data": {"toolCallId": "call_0053", "success": true, "result": {"content": "agenttalk: no agent identity: pass --from/--for or set AGENTTALK_SELF in this terminal\n  example (PowerShell): $env:AGENTTALK_SELF = 'claude'\n  example (bash):       export AGENTTALK_SELF=claude\n<shellId: 4 completed with exit code 2>\n\n[cost: 1% used \u00b7 $0.30 left]"}, "turnId": "5", "shellExecution": {"exitCode": 2}}}
+{"type": "assistant.turn_end", "data": {"turnId": "5"}}
+{"type": "assistant.turn_start", "data": {"turnId": "6"}}
+{"type": "assistant.message", "data": {"content": "", "turnId": "6"}}
+{"type": "tool.execution_start", "data": {"toolCallId": "call_0061", "toolName": "powershell", "arguments": {"command": "agenttalk reply --from copilot-dev --to-id 20260101-000000-000028-AAAA -m \"DONE add.py\""}, "turnId": "6"}}
+{"type": "tool.shell_output", "data": {"toolCallId": "call_0061", "text": "========================================================================\r\nAGENTTALK :: REPLY  copilot-dev -> copilot-lead\r\n  id      20260101-000000-000064-AAAA\r\n  at      2026-12-28T14:05:00.918765Z\r\n  meta    in_reply_to=20260101-000000-000028-AAAA  request_id=q-00000000001d\r\n---------------------[cut]"}}
+{"type": "tool.execution_complete", "data": {"toolCallId": "call_0061", "success": true, "result": {"content": "========================================================================\nAGENTTALK :: REPLY  copilot-dev -> copilot-lead\n  id      20260101-000000-000064-AAAA\n  at      2026-12-28T14:05:00.918765Z\n  meta    in_reply_to=20260101-000000-000028-AAAA  request_id=q-00000000001d\n--------------------------[cut]"}, "turnId": "6", "shellExecution": {"exitCode": 0}}}
+{"type": "assistant.turn_end", "data": {"turnId": "6"}}
+{"type": "assistant.turn_start", "data": {"turnId": "7"}}
+{"type": "assistant.message", "data": {"content": "", "turnId": "7"}}
+{"type": "tool.execution_start", "data": {"toolCallId": "call_0070", "toolName": "powershell", "arguments": {"command": "agenttalk ack --for copilot-dev --id 20260101-000000-000028-AAAA"}, "turnId": "7"}}
+{"type": "tool.shell_output", "data": {"toolCallId": "call_0070", "text": "cursor[copilot-dev] = 20260101-000000-000028-AAAA\r\n"}}
+{"type": "tool.execution_complete", "data": {"toolCallId": "call_0070", "success": true, "result": {"content": "cursor[copilot-dev] = 20260101-000000-000028-AAAA\n<shellId: 6 completed with exit code 0>\n\n[cost: 1% used \u00b7 $0.30 left]"}, "turnId": "7", "shellExecution": {"exitCode": 0}}}
+{"type": "assistant.turn_end", "data": {"turnId": "7"}}
+{"type": "assistant.turn_start", "data": {"turnId": "8"}}
+{"type": "assistant.message_delta", "data": {"deltaContent": "Created"}}
+{"type": "assistant.message", "data": {"content": "Created `add.py` with `add(a, b)` returning `a + b`, replied `DONE add.py`, and acknowledged the task message.", "turnId": "8"}}
+{"type": "assistant.turn_end", "data": {"turnId": "8"}}
+{"type": "result", "exitCode": 0}

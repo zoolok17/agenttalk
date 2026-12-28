@@ -1,0 +1,2 @@
+{"type": "session.error", "data": {"errorType": "query", "message": "Execution failed: Model \"no-such-model\" is not available."}}
+{"type": "result", "exitCode": 1}
