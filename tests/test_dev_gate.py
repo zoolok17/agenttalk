@@ -1384,26 +1384,66 @@ def test_safe_candidate_export_rejects_windows_escape_forms(tmp_path: Path, memb
         dev_gate._safe_extract_zip(archive, tmp_path / "out")
 
 
-def test_each_gate_phase_uses_a_distinct_committed_export(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    binding = _binding(dev_gate.validate_manifest(_manifest()))
-    calls: list[tuple[Path, Path]] = []
-
-    def record_export(_binding, destination: Path, archive: Path) -> None:
-        assert _binding is binding
-        calls.append((destination, archive))
-
-    monkeypatch.setattr(dev_gate, "export_candidate", record_export)
-
+def test_each_gate_phase_leaves_only_its_distinct_committed_export(tmp_path):
+    repo = _gate_repo(tmp_path)
+    binding = dev_gate.capture_candidate_binding(repo)
+    (repo / "dev-gate.json").write_bytes(b"uncommitted")
+    run = tmp_path / "run"
+    run.mkdir()
     roots = [
-        dev_gate._export_phase(binding, tmp_path, phase)
+        dev_gate._export_phase(binding, run, phase)
         for phase in ("source", "package", "wheel", "static")
     ]
 
     assert len(set(roots)) == 4
-    assert len({archive for _, archive in calls}) == 4
-    assert [destination for destination, _ in calls] == roots
+    assert set(run.iterdir()) == set(roots)
+    for root in roots:
+        assert json.loads((root / "dev-gate.json").read_bytes()) == json.loads(binding.manifest_bytes)
+
+
+@pytest.mark.parametrize("failure", [KeyboardInterrupt(), OSError("disk full"), zipfile.BadZipFile("damaged")])
+def test_unpack_failure_preserves_the_error_and_leaves_no_archive(tmp_path, monkeypatch, failure):
+    binding = dev_gate.capture_candidate_binding(_gate_repo(tmp_path))
+    run = tmp_path / "run"
+    run.mkdir()
+
+    def stop(archive, destination):
+        raise failure
+
+    monkeypatch.setattr(dev_gate, "_safe_extract_zip", stop)
+    with pytest.raises(type(failure)) as raised:
+        dev_gate._export_phase(binding, run, "source")
+    assert raised.value is failure
+    assert not list(run.iterdir())
+
+
+@pytest.mark.parametrize("failure", ["disk-full", "missing-commit"])
+def test_archive_failure_blocks_export_without_leaving_files(tmp_path, monkeypatch, failure):
+    binding = _binding(_manifest(), root=_gate_repo(tmp_path))
+    run = tmp_path / "run"
+    run.mkdir()
+
+    def full_disk(**kwargs):
+        raise OSError("disk full")
+
+    if failure == "disk-full":
+        monkeypatch.setattr(dev_gate.tempfile, "TemporaryFile", full_disk)
+    with pytest.raises(dev_gate.GateBlock) as raised:
+        dev_gate._export_phase(binding, run, "source")
+    assert raised.value.code == "candidate_export_failed"
+    if failure == "disk-full":
+        assert "disk full" in raised.value.detail
+    assert not list(run.iterdir())
+
+
+def test_export_does_not_overwrite_or_remove_another_file(tmp_path):
+    binding = dev_gate.capture_candidate_binding(_gate_repo(tmp_path))
+    other = tmp_path / "candidate-source.zip"
+    other.write_bytes(b"keep me")
+    with other.open("rb") as held:
+        dev_gate._export_phase(binding, tmp_path, "source")
+        assert held.read() == b"keep me"
+    assert other.read_bytes() == b"keep me"
 
 
 def test_evidence_validator_rejects_missing_nested_fields() -> None:
@@ -1794,6 +1834,9 @@ def test_reentry_executes_committed_export_despite_hidden_worktree_edit(
         if argv[0] == sys.executable:
             committed_runner = Path(kwargs["env"]["PYTHONPATH"]) / "agenttalk" / "dev_gate.py"
             observed["runner"] = committed_runner.read_text(encoding="utf-8")
+            candidate = committed_runner.parents[2]
+            bootstrap = candidate.parent
+            assert list(bootstrap.iterdir()) == [candidate]
             assert argv[1:4] == ["-I", "-c", dev_gate._ISOLATED_SOURCE_LAUNCHER]
             assert Path(argv[4]) == committed_runner.parent.parent
             return SimpleNamespace(returncode=7)

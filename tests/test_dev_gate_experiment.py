@@ -481,7 +481,7 @@ def test_installer_interface_execution_records_setup_freeze_and_cleanup(exp, req
     request = request_factory(modes=(mode,))
     events = []
 
-    def export(binding, destination, archive):
+    def export(binding, destination):
         events.append(destination.name)
         destination.mkdir()
 
@@ -838,7 +838,7 @@ def test_fix_cx2_malformed_provenance_refuses_through_main(
 
 @pytest.fixture
 def execution_fixture(exp, request_factory, monkeypatch):
-    monkeypatch.setattr(gate, "export_candidate", lambda binding, destination, archive: destination.mkdir())
+    monkeypatch.setattr(gate, "export_candidate", lambda binding, destination: destination.mkdir())
 
     class Installer:
         def prepare(self, request, mode, work):
@@ -2464,7 +2464,7 @@ def test_pc_two_mode_preflight_stops_before_any_tools_or_workloads(tmp_path, mon
         raise AssertionError("tools started before the whole run was checked")
 
     monkeypatch.setattr(installer, "install_role", install)
-    monkeypatch.setattr(gate, "export_candidate", lambda binding, destination, phase: destination.mkdir())
+    monkeypatch.setattr(gate, "export_candidate", lambda binding, destination: destination.mkdir())
     artifact = frozen_installs.execute(
         request, installer=installer, recorder=None, runner=lambda **kw: workloads.append(kw)
     )
@@ -3400,7 +3400,7 @@ def test_p7_execute_checks_declared_observer_hashes(exp, request_factory, monkey
         proof["environments"][role]["observer_hashes"] = values
     called = []
 
-    def export(binding, destination, archive):
+    def export(binding, destination):
         destination.mkdir()
 
     monkeypatch.setattr(gate, "export_candidate", export)

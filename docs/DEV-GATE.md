@@ -174,6 +174,7 @@ agenttalk dev-gate [--profile release]
   use the system temporary directory. Pytest basetemps are short children of that external run directory.
   Once the gate creates a run folder, its summary shows the path in `run_root`, even if a check fails.
   If you interrupt the run or the gate cannot save evidence, look for the path in the error output.
+  The gate keeps the unpacked project copies and logs. It discards each temporary ZIP file after unpacking.
   By default, `agenttalk janitor` lists old `agenttalk-dev-gate-*` folders in the system temporary directory as
   `KEPT`. The `--apply` command leaves them in place unless your project selects them in `scratch.tmp_families`.
 - The same rule applies when running `pytest` directly (not via `agenttalk dev-gate`), e.g. for a targeted

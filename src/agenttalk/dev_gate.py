@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from pathlib import PurePosixPath
 from pathlib import PureWindowsPath
-from typing import Any, Callable, Sequence
+from typing import Any, BinaryIO, Callable, Sequence
 
 from agenttalk import __version__
 from agenttalk._atomic import write_text
@@ -2876,7 +2876,7 @@ def _probe_executable(name: str, temp_root: Path, logs_dir: Path) -> tuple[Path,
     return executable, next((line for line in lines if line), "unknown")[:200]
 
 
-def _safe_extract_zip(archive: Path, destination: Path) -> None:
+def _safe_extract_zip(archive: Path | BinaryIO, destination: Path) -> None:
     destination.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive) as bundle:
         for info in bundle.infolist():
@@ -2902,24 +2902,35 @@ def _safe_extract_zip(archive: Path, destination: Path) -> None:
                 shutil.copyfileobj(source, output)
 
 
-def export_candidate(binding: CandidateBinding, destination: Path, archive_path: Path) -> None:
+def export_candidate(binding: CandidateBinding, destination: Path) -> None:
+    # Give Git the open file so neither program needs to reopen a temporary name on Windows.
+    try:
+        archive = tempfile.TemporaryFile(dir=destination.parent)
+    except OSError as exc:
+        raise GateBlock("candidate_export_failed", str(exc)) from exc
+    with archive:
+        _write_candidate_archive(binding, archive)
+        archive.seek(0)
+        _safe_extract_zip(archive, destination)
+
+
+def _write_candidate_archive(binding: CandidateBinding, archive: BinaryIO) -> None:
     git = _git_executable(binding.root)
     try:
         # Git is resolved to an absolute executable and receives a fixed archive argv.
         completed = subprocess.run(  # nosec B603
-            [str(git), "archive", "--format=zip", "--output", str(archive_path), binding.candidate_sha],
+            [str(git), "archive", "--format=zip", binding.candidate_sha],
             cwd=binding.root,
             env=_git_environment(binding.root),
             text=True,
-            capture_output=True,
+            stdout=archive, stderr=subprocess.PIPE,
             timeout=120,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GateBlock("candidate_export_failed", str(exc)) from exc
     if completed.returncode != 0:
-        raise GateBlock("candidate_export_failed", (completed.stderr or completed.stdout or "git archive failed")[:500])
-    _safe_extract_zip(archive_path, destination)
+        raise GateBlock("candidate_export_failed", (completed.stderr or "git archive failed")[:500])
 
 
 def _parse_import_probe(path: Path) -> dict[str, Any]:
@@ -4073,8 +4084,7 @@ def _export_phase(binding: CandidateBinding, run_root: Path, phase: str) -> Path
     if phase not in {"source", "package", "wheel", "static"}:
         raise GateBlock("phase_invalid", f"unknown gate phase {phase!r}")
     destination = run_root / f"candidate-{phase}"
-    archive = run_root / f"candidate-{phase}.zip"
-    export_candidate(binding, destination, archive)
+    export_candidate(binding, destination)
     return destination
 
 
@@ -4911,7 +4921,7 @@ def reenter_candidate_source(root: Path, argv: Sequence[str]) -> int | None:
         ) as bootstrap_text:
             bootstrap_root = Path(bootstrap_text).resolve()
             committed_root = bootstrap_root / "candidate"
-            export_candidate(binding, committed_root, bootstrap_root / "candidate.zip")
+            export_candidate(binding, committed_root)
             committed_src = (committed_root / "src").resolve()
             env["PYTHONPATH"] = str(committed_src)
             env["AGENTTALK_DEV_GATE_COMMITTED_SRC"] = str(committed_src)
