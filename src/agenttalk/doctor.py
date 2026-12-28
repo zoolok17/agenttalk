@@ -215,6 +215,9 @@ def run(project_root: Path | None = None, *, settings_file: Path | None = None) 
         report.checks.append(_check_devkit())
         report.checks.append(_check_codex_config(root))
         report.checks.append(_check_hmac(store, root, history))
+        unopened = _check_unopened_requests(store, history[0] if history else None)
+        if unopened is not None:  # additive: absent unless a request needs a look
+            report.checks.append(unopened)
         history = None  # free it: later checks read the messages again
         report.checks.extend(_check_heartbeats(store))
         waiters = _check_active_waiters(store)
@@ -3048,6 +3051,76 @@ def _check_hmac(store: Store, project_root: Path, history=None) -> Check:
         name="hmac", status="ok",
         details=f"enabled · key at {health.path}",
     )
+
+
+def _unopened_look(store: Store, agent: str, config: dict, now: datetime) -> tuple[bool | None, str]:
+    """#33: (True: name it, False: unknown, None: nothing) and what was seen, for a receiver of an unopened request."""
+    from agenttalk import store as store_mod
+
+    agent_cfg = (config.get("agents") or {}).get(agent) or {}
+    skew = sup.resolve_health_timing(config, agent_cfg)["heartbeat_skew_seconds"]
+    age = sup.authoritative_heartbeat_age_seconds(
+        store.read_heartbeat_status(agent)[0], now_epoch=now.timestamp(), heartbeat_skew_seconds=skew)
+    if age is None or age <= sup.resolve_stuck_after(config, agent_cfg):
+        return (False, "no sign of life can be measured") if age is None else (None, "")
+    view, facts = wrapper_runtime.observe_turn(store.state_dir, agent)
+    turn = (facts or {}).get("state")
+    if turn in ("running", "starting", "waiting", "finished"):
+        return (turn in ("waiting", "finished") or None), f"its wrapper shows: {facts['text']}"
+    record = view.get("record") if view.get("status") == wrapper_runtime.STATUS_VALID else None
+    if turn != "ended" and record and store_mod._start_token_kind(record.get("wrapper_start")):
+        gone = store_mod._probe_owner_identity(record["wrapper_pid"], record["wrapper_start"])
+        if (gone in (store_mod.OWNER_IDENTITY_DEAD, store_mod.OWNER_IDENTITY_PID_REUSED)
+                and wrapper_runtime.read_runtime(store.state_dir, agent).get("record") == record):
+            return True, "its recorded wrapper was not observed"
+    return False, ("the started program ended; another may go on" if turn == "ended"
+                   else "whether its wrapper is working cannot be told")
+
+
+def _check_unopened_requests(store: Store, valid, now: datetime | None = None) -> Check | None:
+    """#33: owed requests nobody opened within the mail-age limit, from receivers with an old sign of life."""
+    from agenttalk import deadman, threads as th
+
+    found: dict[bool, list[dict]] = {True: [], False: []}  # True: named, False: unknown
+    try:
+        if valid is None:
+            raise ValueError("the messages could not all be read in one pass")
+        now, sup_path = now or datetime.now(timezone.utc), store.dir / "supervisor.json"
+        limit, config = deadman.resolve_options(store)["threshold_seconds"], (
+            sup.load_supervisor_config(sup_path) if sup_path.exists() else {})
+        grouped, retired = th.group_messages_by_request_id(valid), set(store.retired_agents())
+        for agent in store.load_config().get("agents") or []:
+            marks, path, look = store._threadstate_or_none(agent), store.state_dir / f"{agent}.cursor", None
+            cursor = path.read_text(encoding="utf-8").strip() if path.exists() else ""
+            if marks is None or (cursor and not _ID_RE.fullmatch(cursor)):
+                found[False].append({"receiver": agent, "text": f"{agent}: its read position or marks cannot be read"})
+                continue
+            closed = {r: e.get("closed_through") for r, e in marks.items() if isinstance(e, dict) and e.get("closed")}
+            for row in th.derive_threads(valid, agent=agent, cursor=cursor, now=now, closed_rids=closed,
+                                         retired=retired, grouped=grouped):
+                opener = max((m for m in grouped.get(row.request_id, []) if m.recipient == agent
+                              and (m.kind, m.sender) == (row.opener_kind, row.opener_sender)), key=lambda m: m.id,
+                             default=None)
+                issued = deadman._parse_ts(opener.ts) if opener else None
+                age = round((now - issued).total_seconds()) if issued else None
+                seen = (marks.get(row.request_id) or {}).get("seen_msg_id") or ""
+                if (row.state != "owed-inbound" or opener is None or opener.id <= max(cursor, str(seen))
+                        or (age is not None and age < limit)):
+                    continue
+                look = look or _unopened_look(store, agent, config, now)
+                if look[0] is not None:
+                    when = "age unknown" if age is None else f"{age // 60} min"
+                    text = f"{row.request_id} to {agent} ({when}): {look[1]}"
+                    found[look[0]].append({"request_id": row.request_id, "message_id": opener.id, "receiver": agent,
+                                           "age_seconds": age, "text": text})
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        return Check(name="unopened_requests", status="warn", fix="Run doctor again.",
+                     details=f"unknown: requests nobody opened could not be looked for ({type(exc).__name__})")
+    parts = [f"{label}: " + "; ".join(i["text"] for i in found[key]) for key, label in (
+        (True, "not opened, and its receiver was not seen working"), (False, "not opened, unknown")) if found[key]]
+    return Check(name="unopened_requests", status="warn", details=". ".join(parts),
+                 fix="Look at the named receivers (agenttalk status); check an unknown one by hand.",
+                 data={"named": found[True], "unknown": found[False]}) if parts else None
 
 
 def _check_heartbeats(store: Store) -> list[Check]:
