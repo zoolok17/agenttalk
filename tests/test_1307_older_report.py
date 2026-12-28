@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 from pathlib import Path
 
 import pytest
@@ -249,3 +250,92 @@ def test_a_report_over_the_size_bound_is_not_copied_and_stays(tmp_path, capsys, 
     assert [p.read_bytes() == BIG for p in drafts] == [True]
     assert model.turns[0]["draft_path"] != model.turns[1]["draft_path"]
     assert _named(tmp_path, capsys) == drafts
+
+
+@PROVIDER
+def test_the_copy_stays_when_an_earlier_number_answers_late(tmp_path, monkeypatch, provider):
+    """Try A ends without sending, try B writes a report and is stopped, then A's answer goes out."""
+    save = Store._record_operation_intent_locked
+
+    def disk_fills_after_the_save(*args, **kwargs):
+        save(*args, **kwargs)
+        raise OSError(28, "No space left on device")
+
+    class LateAnswer(Writer):
+        def spawn(self, argv, stdin):
+            owed = self.current.get("owed_action")
+            if owed is None or len(self.turns) != 2:
+                return super().spawn(argv, stdin)
+            self.turns.append(owed)
+            with monkeypatch.context() as patched:  # B's send is prepared and not published
+                patched.setattr(Store, "_record_operation_intent_locked", disk_fills_after_the_save)
+                assert allowance._cli(self.root, list(owed["argv"][3:]))[0] != 0
+            first = self.turns[0]
+            Path(first["draft_path"]).write_bytes(b"first answer")
+            assert allowance._cli(self.root, list(first["argv"][3:]))[0] == 0
+            return Stream(json.dumps(e) for e in self._ended([], limited=False))
+
+    store = _store(tmp_path)
+    inbound = _question(store)
+    model = LateAnswer(tmp_path, provider, "nothing", "report", "late")
+    serve(store, model, Steps(T0), "wrapper-1", polls=25)
+
+    assert replies(store, inbound.id) == ["first answer"]
+    assert "report 2" in _reports(store)
+
+
+@PROVIDER
+def test_a_failed_look_at_the_report_does_not_let_the_next_try_write_over_it(tmp_path, monkeypatch, provider):
+    put_aside = obligations.DetectionCommitGate._put_report_aside
+    failed = []
+
+    def look_fails_once(self, row):
+        look = os.lstat
+
+        def lookup(path, *args, **kwargs):
+            if not failed and str(path) == row["draft_path"]:
+                failed.append(path)
+                raise OSError(5, "Input/output error")
+            return look(path, *args, **kwargs)
+
+        with monkeypatch.context() as patched:  # on Windows, `lexists` does not go through `lstat`
+            patched.setattr(os.path, "lexists", posixpath.lexists)
+            patched.setattr(os, "lstat", lookup)
+            return put_aside(self, row)
+
+    monkeypatch.setattr(obligations.DetectionCommitGate, "_put_report_aside", look_fails_once)
+    store, model, inbound = _served(tmp_path, provider, "report", "answer")
+
+    assert failed and replies(store, inbound) == [ANSWER]
+    assert "report 1" in _reports(store)
+
+
+def test_a_leftover_part_file_linked_to_a_copy_does_not_change_it(tmp_path):
+    draft = tmp_path / "x.txt"
+    draft.write_bytes(b"second")
+    earlier = draft.with_suffix(".earlier.md")
+    earlier.write_bytes(b"first")
+    os.link(earlier, tmp_path / ".x.txt.part")
+
+    obligations.DetectionCommitGate._put_report_aside(None, {"draft_path": str(draft)})
+
+    assert earlier.read_bytes() == b"first"
+    assert b"second" in [p.read_bytes() for p in tmp_path.glob("x.earlier-*.md")]
+
+
+def test_a_new_name_needs_no_look_at_the_folder(tmp_path, monkeypatch):
+    draft = tmp_path / "x.txt"
+    draft.write_bytes(b"second")
+    older = {draft.with_suffix(".earlier.md"): b"first", draft.with_name("x-2.txt"): b"third"}
+    for path, text in older.items():
+        path.write_bytes(text)
+    monkeypatch.setattr(os.path, "lexists", lambda _: False)  # as after a look that failed
+
+    obligations.DetectionCommitGate._put_report_aside(None, {"draft_path": str(draft)})
+    assert b"second" in [p.read_bytes() for p in tmp_path.glob("x.earlier-*.md")]
+    draft.write_bytes(BIG)  # no copy can be made, so the try gets another file
+    row = {"draft_path": str(draft)}
+    assert obligations.DetectionCommitGate._put_report_aside(None, row)
+
+    assert not Path(row["draft_path"]).exists()
+    assert {path: path.read_bytes() for path in older} == older

@@ -4523,8 +4523,12 @@ class DetectionCommitGate:
         is put aside before that try may write; the file itself stays, so that try can still send it (#1258). True:
         no copy could be made, so the row now names another file and must be saved. Nothing is written over."""
         draft = Path(str(row.get("draft_path", "")))
-        if not os.path.lexists(draft):
+        try:
+            os.lstat(draft)
+        except FileNotFoundError:
             return False
+        except OSError:
+            pass    # a failed look is no proof that there is no report
         part = draft.with_name(f".{draft.name}.part")    # no search for reports matches a name starting with a dot
         try:
             report = _report_bytes(draft)
@@ -4532,10 +4536,8 @@ class DetectionCommitGate:
                     _report_bytes(p) == report for p in draft.parent.glob(f"{draft.stem}.earlier*.md")):
                 return False
             if report is not None:
-                target, n = draft.with_suffix(".earlier.md"), 1
-                while os.path.lexists(target):
-                    n += 1
-                    target = draft.with_suffix(f".earlier-{n}.md")
+                target = draft.with_suffix(f".earlier-{uuid.uuid4().hex[:8]}.md")    # new: no look that can fail
+                part.unlink(missing_ok=True)    # a leftover under this name may be linked to another file
                 with open(part, "wb") as copy:
                     copy.write(report)
                 part.rename(target)    # only a complete copy gets a report's name
@@ -4543,9 +4545,7 @@ class DetectionCommitGate:
         except OSError:
             with contextlib.suppress(OSError):
                 part.unlink(missing_ok=True)
-        n = 2
-        while os.path.lexists(other := draft.with_name(f"{draft.stem}-{n}.txt")):
-            n += 1
+        other = draft.with_name(f"{draft.stem}-{uuid.uuid4().hex[:8]}.txt")
         logger.warning("No copy of the earlier report could be made, the next try gets another file: %s", draft)
         row["draft_path"] = str(other)
         return True
