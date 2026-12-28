@@ -3296,6 +3296,15 @@ def cmd_rescind(args: argparse.Namespace) -> int:
                 subject=args.subject or f"rescind: {rid}",
                 meta=dict(meta),
             )
+        except LockReleaseError as exc:
+            saved = getattr(exc, "saved_message", None)
+            if not saved:
+                raise
+            sys.stderr.write(f"agenttalk: {getattr(exc, 'base_message', str(exc))}\n"
+                             f"  {store_mod._saved_message_advice(*saved)}\n"
+                             f"  delivered=[{', '.join(recipients[:index + 1])}]\n"
+                             f"  missed=[{', '.join(recipients[index + 1:])}]\n")
+            return 2
         except store_mod.LockContention as exc:
             if not index:
                 raise
@@ -16172,7 +16181,7 @@ def cmd_release(args: argparse.Namespace) -> int:
                                    kind="release", meta=release_meta))
         except LockReleaseError as e:
             if hasattr(e, "saved_message"):
-                raise
+                sent.append(SimpleNamespace(recipient=e.saved_message[1]))
             failure = e
             break
         except Exception as e:  # noqa: BLE001 — account every copy
@@ -16187,6 +16196,9 @@ def cmd_release(args: argparse.Namespace) -> int:
         elif delivered:
             sys.stderr.write(f"delivered=[{', '.join(delivered)}]\nmissed=[{', '.join(missed)}]\n")
         detail = _partial_send_failure(failure) if delivered else str(failure)
+        if not missed:
+            sys.stderr.write(f"agenttalk release: Every copy was saved; only the lock failed.\n{failure}\n")
+            return 5
         action = "Re-run to retry the missed recipients."
         if delivered:
             mode = "relay-human" if relay_human else "emergency"
@@ -20775,6 +20787,15 @@ def cmd_end(args: argparse.Namespace) -> int:
                 body=body,
                 kind="end",
             )
+        except LockReleaseError as exc:
+            saved = getattr(exc, "saved_message", None)
+            if not saved:
+                raise
+            sys.stderr.write(f"agenttalk: {getattr(exc, 'base_message', str(exc))}\n"
+                             f"  {store_mod._saved_message_advice(*saved)}\n"
+                             f"  delivered=[{', '.join(others[:index + 1])}]\n"
+                             f"  missed=[{', '.join(others[index + 1:])}]\n")
+            return 2
         except store_mod.LockContention as exc:
             if not index:
                 raise

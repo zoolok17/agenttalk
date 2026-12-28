@@ -2591,6 +2591,7 @@ class Store:
                     exc = LockReleaseError(_saved_message_advice(message_id, recipient)
                                            + f"Only giving the lock back failed: {release_error}")
                     exc.saved_message = (message_id, recipient)
+                    exc.base_message = f"could not release the generation guard for {what} at {guard}: {release_error}"
                     raise exc from release_error
                 else:
                     raise OSError(
@@ -2819,6 +2820,7 @@ class Store:
                         )
                         if len(saved) > 1:
                             release.saved_message = saved[1]
+                            release.base_message = str(release).removesuffix(" " + _saved_message_advice(*saved[1]))
                         raise release from exc
 
     def _release_owned_marker(

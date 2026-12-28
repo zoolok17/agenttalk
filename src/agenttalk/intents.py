@@ -40,7 +40,7 @@ from typing import Callable
 
 from agenttalk import printed_commands as pc
 from agenttalk import threads as th
-from agenttalk.store import LockContention, Store, _new_id, fresh_request_id
+from agenttalk.store import LockContention, LockReleaseError, Store, _new_id, _saved_message_advice, fresh_request_id
 
 EXECUTOR_MARKER = "dashboard_intent_v2"
 
@@ -1136,6 +1136,14 @@ def _drain_one(store: Store, rec: dict) -> str:
             msg = store.send(sender=actor, recipient=d["recipient"],
                              body=d.get("body") or "", kind=d["bus_kind"],
                              subject=d.get("subject") or "", meta=meta)
+        except LockReleaseError as e:
+            if hasattr(e, "saved_message"):
+                _record_delivery(store, iid, i, state="delivered", message_id=e.saved_message[0],
+                                 fingerprint=fp, attempt_floor=floor)
+                if hasattr(e, "base_message"):
+                    note = _saved_message_advice(*e.saved_message).strip()
+                    e.args = (e.base_message[:max(0, 499 - len(note))] + " " + note,)
+            raise
         except LockContention as e:
             if delivered_any and e.publication_detail is not None:
                 raise LockContention(e.publication_detail, what=e.what, lock_file=e.lock_file) from None

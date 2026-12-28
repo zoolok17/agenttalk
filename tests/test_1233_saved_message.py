@@ -8,7 +8,7 @@ import shlex
 
 import pytest
 
-from agenttalk import cli, store as store_mod, web
+from agenttalk import cli, intents, store as store_mod, web
 from agenttalk.store import Store
 
 
@@ -161,6 +161,135 @@ def test_partial_group_send_names_only_saved_copy(tmp_path, monkeypatch, capsys,
         assert printed_args[:2] == ["--root", str(root.resolve())]
         assert cli.main(printed_args) == 0
         assert len([m for m in store.valid_messages() if m.body == "group payload"]) == 3
+
+
+@pytest.mark.parametrize("target", ["--all", "--to-group"])
+@pytest.mark.parametrize("fail_last", [False, True])
+def test_release_saved_copy_reports_and_recovers_only_missing(tmp_path, monkeypatch, capsys, target, fail_last):
+    root = tmp_path / "team with spaces"
+    root.mkdir()
+    store = Store(root)
+    store.init(["lead", "beta", "gamma", "delta"])
+    store.set_operator_facing("lead")
+    store.set_group("pod", ["beta", "gamma", "delta"])
+    original = store_mod._release_file_lock
+    injected = []
+    threshold = 3 if fail_last else 1
+
+    def fail_after_copy(fd):
+        guard = store.dir / ".message-publication.generation"
+        same = guard.exists() and os.path.samestat(os.fstat(fd), guard.stat())
+        copies = [json.loads(p.read_text(encoding="utf-8")) for p in store.messages_dir.glob("*.json")]
+        original(fd)
+        if same and len([m for m in copies if m.get("kind") == "release"]) == threshold and not injected:
+            injected.append(True)
+            raise OSError(errno.EIO, "injected release failure")
+
+    monkeypatch.setattr(store_mod, "_release_file_lock", fail_after_copy)
+    audience = [target, "pod"] if target == "--to-group" else [target]
+    assert (
+        cli.main(["--root", str(root), "release", "--from", "lead", *audience, "--relay-human", "-m", "stand down"])
+        != 0
+    )
+    out, err = capsys.readouterr()
+    saved = [m for m in store.valid_messages() if m.kind == "release"]
+    delivered = {m.recipient for m in saved}
+    missed = {"beta", "gamma", "delta"} - delivered
+    assert injected and len(saved) == threshold
+    assert f"delivered=[{', '.join(m.recipient for m in saved)}]" in out
+    line = re.search(r"^missed=\[(.*)\]$", out, re.MULTILINE)
+    assert line and set(filter(None, line.group(1).split(", "))) == missed
+    assert saved[-1].id in err and "do not repeat" in err.lower()
+    monkeypatch.setattr(store_mod, "_release_file_lock", original)
+    commands = [line.strip() for line in err.splitlines() if line.startswith("  agenttalk ")]
+    assert len(commands) == len(missed)
+    for command in commands:
+        args = shlex.split(command)[1:]
+        assert args[:2] == ["--root", str(root.resolve())]
+        assert cli.main(args) == 0
+    assert {m.recipient for m in store.valid_messages() if m.kind == "release"} == {"beta", "gamma", "delta"}
+
+
+@pytest.mark.parametrize("command", ["end", "rescind"])
+@pytest.mark.parametrize("fail_last", [False, True])
+def test_other_fanout_reports_saved_and_missing(tmp_path, monkeypatch, capsys, command, fail_last):
+    store = Store(tmp_path)
+    store.init(["lead", "beta", "gamma", "delta"])
+    if command == "rescind":
+        for recipient in ("beta", "gamma", "delta"):
+            store.send(sender="lead", recipient=recipient, kind="question", body="ask", meta={"request_id": "q-1"})
+    original = store_mod._release_file_lock
+    threshold = 3 if fail_last else 1
+    injected = []
+
+    def fail_after_copy(fd):
+        guard = store.dir / ".message-publication.generation"
+        same = guard.exists() and os.path.samestat(os.fstat(fd), guard.stat())
+        copies = [json.loads(p.read_text(encoding="utf-8")) for p in store.messages_dir.glob("*.json")]
+        original(fd)
+        if same and len([m for m in copies if m.get("kind") == command]) == threshold and not injected:
+            injected.append(True)
+            raise OSError(errno.EIO, "injected release failure")
+
+    monkeypatch.setattr(store_mod, "_release_file_lock", fail_after_copy)
+    argv = ["end", "--from", "lead"] if command == "end" else ["rescind", "--from", "lead", "--to-request", "q-1"]
+    assert cli.main(["--root", str(tmp_path), *argv]) != 0
+    out, err = capsys.readouterr()
+    saved = [m for m in store.valid_messages() if m.kind == command]
+    delivered = {m.recipient for m in saved}
+    missed = {"beta", "gamma", "delta"} - delivered
+    assert injected and len(saved) == threshold
+    combined = out + err
+    assert saved[-1].id in combined
+    assert f"could not release the generation guard for message publication at {store.dir}" in combined
+    delivered_line = re.search(r"delivered=\[(.*)\]", combined)
+    missed_line = re.search(r"missed=\[(.*)\]", combined)
+    assert delivered_line and set(filter(None, delivered_line.group(1).split(", "))) == delivered
+    assert missed_line and set(filter(None, missed_line.group(1).split(", "))) == missed
+    assert "do not repeat it" in combined
+    assert "run end again" not in combined and "run the same rescind again" not in combined
+    monkeypatch.setattr(store_mod, "_release_file_lock", original)
+    printed = re.search(r"`(agenttalk recv [^`]*)`", combined)
+    assert printed
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(shlex.split(printed.group(1))[1:]) == 0
+    assert saved[-1].id in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fail_last", [False, True])
+def test_queued_fanout_saved_copy_reports_missing(tmp_path, monkeypatch, capsys, fail_last):
+    store = Store(tmp_path)
+    store.init(["lead", "beta", "gamma", "delta"])
+    store.set_operator_facing("lead")
+    store.set_group("pod", ["beta", "gamma", "delta"])
+    queued = store.write_intent("broadcast", {"audience": {"kind": "group", "value": "pod"}, "body": "queued"})
+    original = store_mod._release_file_lock
+    injected = []
+
+    def fail_after_copy(fd):
+        guard = store.dir / ".message-publication.generation"
+        same = guard.exists() and os.path.samestat(os.fstat(fd), guard.stat())
+        copies = [json.loads(p.read_text(encoding="utf-8")) for p in store.messages_dir.glob("*.json")]
+        original(fd)
+        if same and len([m for m in copies if m.get("body") == "queued"]) == (3 if fail_last else 1) and not injected:
+            injected.append(True)
+            raise OSError(errno.EIO, "injected release failure")
+
+    monkeypatch.setattr(store_mod, "_release_file_lock", fail_after_copy)
+    assert intents.drain_intents(store, pid=123, max_per_tick=1)["failed"] == 1
+    result = store.read_intent(queued["intent_id"])
+    copies = [m for m in store.valid_messages() if m.body == "queued"]
+    assert injected and len(copies) == (3 if fail_last else 1)
+    assert copies[-1].id in result["error"]
+    assert "could not release the generation guard for message publication at " in result["error"]
+    assert result["deliveries"][len(copies) - 1]["state"] == "delivered"
+    assert result["deliveries"][len(copies) - 1]["message_id"] == copies[-1].id
+    printed = re.search(r"`(agenttalk recv [^`]*)`", result["error"])
+    assert printed
+    monkeypatch.setattr(store_mod, "_release_file_lock", original)
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(shlex.split(printed.group(1))[1:]) == 0
+    assert copies[-1].id in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("mode", ["cli", "api"])
