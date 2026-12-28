@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, DecimalException
 from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 
 from agenttalk import __version__
 from agenttalk import printed_commands as pc
@@ -3300,6 +3301,15 @@ def cmd_rescind(args: argparse.Namespace) -> int:
                 subject=args.subject or f"rescind: {rid}",
                 meta=dict(meta),
             )
+        except LockReleaseError as exc:
+            saved = getattr(exc, "saved_message", None)
+            if not saved:
+                raise
+            sys.stderr.write(f"agenttalk: {getattr(exc, 'base_message', str(exc))}\n"
+                             f"  {store_mod._saved_message_advice(*saved)}\n"
+                             f"  delivered=[{', '.join(recipients[:index + 1])}]\n"
+                             f"  missed=[{', '.join(recipients[index + 1:])}]\n")
+            return 2
         except store_mod.LockContention as exc:
             if not index:
                 raise
@@ -11829,6 +11839,8 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "operator_answer_state_unreadable":
             sys.stderr.write("agenttalk relay operator-answer: could not read current "
                              "operator-answer state; no answer was sent.\n")
+        elif code == "operator_answer_release_failed":
+            sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}\n")
         elif code == "operator_answer_send_rejected":
             sys.stderr.write(f"agenttalk relay operator-answer: send rejected ({result.detail}); "
                              "no answer was sent.\n")
@@ -12547,6 +12559,11 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                     _dispatch_vendors=vendors,
                     _broadcast_copy=True,
                 )
+            except LockReleaseError as e:
+                if hasattr(e, "saved_message"):
+                    sent_resume.append(SimpleNamespace(recipient=e.saved_message[1]))
+                failure = e
+                break
             except store_mod.CancelledBroadcastRefused:  # #1043: before the catch-all, so it is never exit 5
                 cancelled = True
                 break
@@ -12580,6 +12597,19 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
             if cancelled:
                 sys.stderr.write(_BROADCAST_CANCELLED)
                 return 3
+            if isinstance(failure, LockReleaseError) and hasattr(failure, "saved_message"):
+                if not still_missed:
+                    scope = "Every remaining active copy" if dropped else "Every copy"
+                    sys.stderr.write(f"agenttalk broadcast: {scope} was saved; only the lock failed.\n{failure}\n")
+                else:
+                    resume_cmd = _cmd_here(args, "agenttalk broadcast --from {n} --resume {r}", n=sender, r=resume)
+                    rescind_cmd = _cmd_here(args, "agenttalk rescind --to-request {r}", r=resume)
+                    sys.stderr.write(
+                        f"agenttalk broadcast: resume of {resume} STILL partial; not yet sent to "
+                        f"{', '.join(still_missed)}.\n"
+                        f"  Recover with `{resume_cmd}` or rescind (`{rescind_cmd}`).\n{failure}\n"
+                    )
+                return 5
             sys.stderr.write(
                 f"agenttalk broadcast: resume of {resume} STILL partial - "
                 f"copy for {still_missed[0]!r} failed: {_partial_send_failure(failure)}\n")
@@ -12754,6 +12784,11 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 _reask_audience=recipients if index == 0 and args.kind in work_tags.OPENERS else None,
                 _broadcast_copy=True,
             )
+        except LockReleaseError as e:
+            if hasattr(e, "saved_message"):
+                sent.append(SimpleNamespace(recipient=e.saved_message[1]))
+            failure = e
+            break
         except store_mod.CancelledBroadcastRefused as e:
             if not sent:  # #1043: the batch id is the cancelled request id; a re-run meets the same refusal
                 sys.stderr.write(_BROADCAST_CANCELLED)
@@ -12787,6 +12822,18 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         if isinstance(failure, store_mod.CancelledBroadcastRefused):  # #1104: a resume would be refused too
             sys.stderr.write(_BROADCAST_CANCELLED)
             return 3
+        if isinstance(failure, LockReleaseError) and hasattr(failure, "saved_message"):
+            if not missed:
+                sys.stderr.write(f"agenttalk broadcast: Every copy was saved; only the lock failed.\n{failure}\n")
+            else:
+                resume_cmd = _cmd_here(args, "agenttalk broadcast --from {n} --resume {r}", n=sender, r=bid)
+                rescind_cmd = _cmd_here(args, "agenttalk rescind --to-request {r}", r=bid)
+                sys.stderr.write(
+                    f"agenttalk broadcast: PARTIAL fan-out — not yet sent to {', '.join(missed)}.\n"
+                    f"  Recover with `{resume_cmd}` (re-sends the missing frozen copies), or "
+                    f"rescind the thread (`{rescind_cmd}`).\n{failure}\n"
+                )
+            return 5
         if delivered:
             sys.stderr.write(
                 f"agenttalk broadcast: PARTIAL fan-out — copy for "
@@ -16206,6 +16253,11 @@ def cmd_release(args: argparse.Namespace) -> int:
         try:
             sent.append(store.send(sender=sender, recipient=r, body=body,
                                    kind="release", meta=release_meta))
+        except LockReleaseError as e:
+            if hasattr(e, "saved_message"):
+                sent.append(SimpleNamespace(recipient=e.saved_message[1]))
+            failure = e
+            break
         except Exception as e:  # noqa: BLE001 — account every copy
             failure = e
             break
@@ -16218,6 +16270,9 @@ def cmd_release(args: argparse.Namespace) -> int:
         elif delivered:
             sys.stderr.write(f"delivered=[{', '.join(delivered)}]\nmissed=[{', '.join(missed)}]\n")
         detail = _partial_send_failure(failure) if delivered else str(failure)
+        if not missed:
+            sys.stderr.write(f"agenttalk release: Every copy was saved; only the lock failed.\n{failure}\n")
+            return 5
         action = "Re-run to retry the missed recipients."
         if delivered:
             mode = "relay-human" if relay_human else "emergency"
@@ -20832,6 +20887,15 @@ def cmd_end(args: argparse.Namespace) -> int:
                 body=body,
                 kind="end",
             )
+        except LockReleaseError as exc:
+            saved = getattr(exc, "saved_message", None)
+            if not saved:
+                raise
+            sys.stderr.write(f"agenttalk: {getattr(exc, 'base_message', str(exc))}\n"
+                             f"  {store_mod._saved_message_advice(*saved)}\n"
+                             f"  delivered=[{', '.join(others[:index + 1])}]\n"
+                             f"  missed=[{', '.join(others[index + 1:])}]\n")
+            return 2
         except store_mod.LockContention as exc:
             if not index:
                 raise
