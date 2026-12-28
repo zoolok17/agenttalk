@@ -1681,6 +1681,41 @@ def test_cli_exposes_no_skip_dev_gate_surface() -> None:
         )
 
 
+@pytest.mark.parametrize("outcome", ["pass", "block", "error", "disk-full", "interrupt"])
+def test_cli_reports_the_run_folder_even_if_the_gate_stops(tmp_path, monkeypatch, capsys, outcome):
+    repo = _gate_repo(tmp_path)
+    temp = tmp_path / "external"
+    args = build_parser().parse_args(["dev-gate", "--temp-root", str(temp)])
+    monkeypatch.setattr(dev_gate, "discover_repo_root", lambda: repo)
+    monkeypatch.setattr(dev_gate, "reenter_candidate_source", lambda *_: None)
+
+    def checks(*args, **kwargs):
+        if outcome in {"error", "disk-full"}:
+            raise OSError("disk full")
+        if outcome == "interrupt":
+            raise KeyboardInterrupt
+        return ["git-binding", "final-binding"]
+
+    monkeypatch.setattr(dev_gate, "required_check_ids", checks)
+    monkeypatch.setattr(dev_gate, "_requested_minors", lambda *_: ("local", None, []))
+    monkeypatch.setattr(dev_gate, "write_run_evidence", lambda *_: "synthetic")
+    if outcome == "disk-full":
+        monkeypatch.setattr(dev_gate, "write_preflight_block_evidence", checks)
+    if outcome == "block":
+        (repo / "untracked").touch()
+    if outcome == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            cmd_dev_gate(args)
+    else:
+        assert cmd_dev_gate(args) == {"pass": 0, "block": 1, "error": 2, "disk-full": 2}[outcome]
+    folder, = (p for p in temp.glob("agenttalk-dev-gate-*") if p.is_dir())
+    output = capsys.readouterr()
+    if outcome in {"interrupt", "disk-full"}:
+        assert str(folder) in output.err
+    else:
+        assert json.loads(output.out)["run_root"] == str(folder)
+
+
 def test_cli_early_block_emits_normalized_machine_evidence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

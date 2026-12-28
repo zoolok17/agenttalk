@@ -32,6 +32,30 @@ def _run(repo, capsys, *flags):
     return result.out
 
 
+def test_gate_run_folders_are_only_reported_when_old(project, capsys):
+    repo, temp = project
+    _configure(repo)
+    old = temp / "agenttalk-dev-gate-old"
+    old.mkdir()
+    extra = old / "someone-elses-work"
+    extra.write_bytes(b"keep")
+    _backdate_tree(old, 4)
+    young = temp / "agenttalk-dev-gate-young"
+    young.mkdir()
+    (young / "recent").touch()
+    _backdate(young, 4)
+    evidence = temp / "agenttalk-dev-gate-result.json"
+    evidence.write_bytes(b"{}")
+    _backdate(evidence, 4)
+
+    for flags in [(), ("--apply",)]:
+        output = _run(repo, capsys, *flags)
+        assert f"KEPT {old}" in output
+        assert young.name not in output and evidence.name not in output
+        assert extra.read_bytes() == b"keep" and evidence.read_bytes() == b"{}"
+        assert (young / "recent").exists()
+
+
 @pytest.mark.parametrize("kind", ["folder", "file", "link"])
 @pytest.mark.parametrize("selection", ["missing", "empty", "text", "valid", "foreign", "age", "mixed", "null"])
 def test_shared_temp(project, capsys, kind, selection):

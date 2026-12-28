@@ -653,7 +653,10 @@ def find_candidates(
                 protected.add(Path(os.path.abspath(entry)))
                 keep(entry)
                 continue
-            if not _matches_any(entry.name, cfg.tmp_families or DEFAULT_TMP_FAMILIES):
+            # The gate's evidence files share the folder prefix. Only report real folders by default.
+            gate_folder = (not cfg.tmp_families and entry.name.startswith("agenttalk-dev-gate-")
+                           and not is_link_like(entry) and entry.is_dir())
+            if not gate_folder and not _matches_any(entry.name, cfg.tmp_families or DEFAULT_TMP_FAMILIES):
                 continue
             if not cfg.tmp_families:
                 protected.add(Path(os.path.abspath(entry)))

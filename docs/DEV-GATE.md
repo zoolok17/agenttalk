@@ -172,6 +172,10 @@ agenttalk dev-gate [--profile release]
   set can produce `complete: true`. The new plan requires 10 results on a PR and 70 on master.
 - `--evidence` and `--temp-root` must resolve outside both the candidate worktree and `AGENTTALK_ROOT`. Defaults
   use the system temporary directory. Pytest basetemps are short children of that external run directory.
+  Once the gate creates a run folder, its summary shows the path in `run_root`, even if a check fails.
+  If you interrupt the run or the gate cannot save evidence, look for the path in the error output.
+  By default, `agenttalk janitor` lists old `agenttalk-dev-gate-*` folders in the system temporary directory as
+  `KEPT`. The `--apply` command leaves them in place unless your project selects them in `scratch.tmp_families`.
 - The same rule applies when running `pytest` directly (not via `agenttalk dev-gate`), e.g. for a targeted
   `tests/test_comprehension_*.py` pass: pass `--basetemp` pointing OUTSIDE any Git worktree, never a path nested
   inside one. Several comprehension-plane privacy tests require a genuine "no real Git repository present"

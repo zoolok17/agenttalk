@@ -21011,6 +21011,7 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
     from agenttalk import dev_gate as dev_gate_mod
 
     root = Path.cwd().resolve()
+    run_info: dict[str, str] = {}
     try:
         if args.root:
             raise dev_gate_mod.GateBlock(
@@ -21045,7 +21046,12 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
                 temp_base=Path(args.temp_root) if args.temp_root else None,
                 python_overrides=dev_gate_mod.parse_python_overrides(args.python),
                 part=args.part,
+                on_run_root=lambda path: run_info.update(run_root=str(path)),
             )
+    except (KeyboardInterrupt, SystemExit):
+        if run_info:
+            print(f"Gate run folder: {pc.line(run_info['run_root'])}", file=sys.stderr)
+        raise
     except Exception as caught:
         exc = (
             caught
@@ -21079,6 +21085,7 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
                         "evidence": str(evidence_path),
                         "evidence_sha256": evidence_sha256,
                         "candidate_sha": preflight_artifact["subject"]["candidate_sha"],
+                        **run_info,
                     },
                     sort_keys=True,
                 )
@@ -21086,6 +21093,8 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
         sys.stderr.write(f"agenttalk dev-gate: BLOCK [{exc.code}] {exc.detail}\n")
         if evidence_note:
             sys.stderr.write(f"agenttalk dev-gate: BLOCK [evidence_write_failed]{evidence_note}\n")
+            if run_info:
+                print(f"Gate run folder: {pc.line(run_info['run_root'])}", file=sys.stderr)
         return 2
     print(
         json.dumps(
@@ -21095,6 +21104,7 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
                 "evidence": str(result.evidence_path),
                 "evidence_sha256": result.evidence_sha256,
                 "candidate_sha": result.artifact["subject"]["candidate_sha"],
+                **run_info,
             },
             sort_keys=True,
         )

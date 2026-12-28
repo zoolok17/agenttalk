@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from pathlib import PurePosixPath
 from pathlib import PureWindowsPath
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from agenttalk import __version__
 from agenttalk._atomic import write_text
@@ -4089,6 +4089,7 @@ def execute_gate(
     trial_mode: str | None = None,
     trial_installs: dict[str, Any] | None = None,
     part: str | None = None,
+    on_run_root: Callable[[Path], None] | None = None,
 ) -> GateRunResult:
     """Execute one local precheck, one explicitly named CI matrix leg, or one part of a Windows leg."""
 
@@ -4129,6 +4130,8 @@ def execute_gate(
     )
     external_base.mkdir(parents=True, exist_ok=True)
     run_root = Path(tempfile.mkdtemp(prefix="agenttalk-dev-gate-", dir=str(external_base))).resolve()
+    if on_run_root is not None:
+        on_run_root(run_root)
     _ensure_external(run_root, candidate_root, store_root, "gate run directory")
     logs_dir = run_root / "logs"
     dist_root = run_root / "dist"
