@@ -12,6 +12,8 @@ worker boundary (already covered in test_comprehension_worker.py).
 from __future__ import annotations
 
 import json
+import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -73,6 +75,13 @@ def test_scan_publishes_and_prints_json(java_repo: Path, capsys) -> None:
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "complete"
     assert payload["scan_id"]
+    assert set(payload) == {"scan_id", "status", "run_dir", "root"}
+    assert payload["root"] == str(java_repo.resolve())
+    saved = (Path(payload["run_dir"]) / "scan.json").read_text(encoding="utf-8")
+    record = json.loads(saved)
+    assert re.fullmatch("[0-9a-f]{64}", record["root_binding"])
+    assert "root" not in record
+    assert json.dumps(payload["root"], ensure_ascii=False)[1:-1] not in saved
 
 
 def test_scan_human_output(java_repo: Path, capsys) -> None:
@@ -81,6 +90,116 @@ def test_scan_human_output(java_repo: Path, capsys) -> None:
     out = capsys.readouterr().out
     assert "scan_id:" in out
     assert "status:  complete" in out
+    assert f"root: {java_repo.resolve()}" in out.splitlines()
+
+
+@pytest.mark.parametrize(("layout", "override"), [
+    ("outside", False), ("spaces", False), ("worktree", False),
+    ("nested-worktree", False), ("nested-worktree", True),
+])
+def test_scan_requires_a_choice_between_projects(tmp_path, monkeypatch, capsys, layout, override):
+    team = tmp_path / ("team folder" if layout == "spaces" else "team")
+    team.mkdir()
+    _init_git_repo(team, ignore_agenttalk=not override)
+    _write_sample_java_project(team)
+    here = tmp_path / ("other project" if layout == "spaces" else "team-other")
+    if layout.endswith("worktree"):
+        if layout == "nested-worktree":
+            here = team / "second"
+        for args in (["add", "."], ["commit", "-qm", "sample"], ["worktree", "add", "--detach", str(here)]):
+            subprocess.run(["git", "-C", str(team), *args], check=True)  # noqa: S603,S607  # nosec B603 B607
+    else:
+        here.mkdir()
+        _init_git_repo(here)
+        _write_sample_java_project(here)
+    monkeypatch.setenv("AGENTTALK_ROOT", str(team))
+    monkeypatch.chdir(here / "src" if layout.endswith("worktree") else here)
+
+    options = ["--json"]
+    if layout == "nested-worktree":
+        options = ["--work-id", "wid 1" if override else "wid-1", "--recover-stale-lock", "--json"]
+    acknowledge = "--acknowledge-unignored-private-store"
+    assert cli.main(["comprehension", "scan", *options] + ([acknowledge] if override else [])) == 2
+    out, err = capsys.readouterr()
+    assert not out and "AGENTTALK_ROOT" in err and str(Path.cwd().resolve()) in err
+    assert (acknowledge in err) == override
+    if override:
+        assert f"add {acknowledge} again" in err.lower()
+        monkeypatch.setattr(cli, "_comprehension_confirm_attended", lambda lines: True)
+    assert all(not (path / ".agenttalk").exists() for path in (team, here))
+    commands = [shlex.split(line) for line in err.splitlines() if line.strip().startswith("agenttalk --root ")]
+    assert len(commands) == 2
+    if layout == "nested-worktree" and not override:
+        assert _run(["comprehension", "scan", *options], here) == 0
+        direct = json.loads(capsys.readouterr().out)
+        saved = json.loads((Path(direct["run_dir"]) / "scan.json").read_text(encoding="utf-8"))
+        assert saved["privacy"]["work_id"] is None
+    for command, path in zip(commands, (here, team), strict=True):
+        assert command == ["agenttalk", "--root", str(path.resolve()), "comprehension", "scan", *options]
+        if layout in ("spaces", "nested-worktree"):
+            if override:
+                assert cli.main(command[1:]) == 2
+                assert "vcs_privacy_refused" in capsys.readouterr().err
+                command.append(acknowledge)
+            assert cli.main(command[1:]) == 0
+            payload = json.loads(capsys.readouterr().out)
+            assert payload["root"] == str(path.resolve())
+            record = json.loads((Path(payload["run_dir"]) / "scan.json").read_text(encoding="utf-8"))
+            assert record["privacy"]["work_id"] == ("wid 1" if override else None)
+
+
+@pytest.mark.parametrize("parent", [False, True], ids=["empty", "parent"])
+def test_scan_outside_any_project_only_offers_team(tmp_path, monkeypatch, capsys, parent):
+    team = tmp_path / "team"
+    team.mkdir()
+    _init_git_repo(team)
+    here = tmp_path if parent else tmp_path / "empty"
+    here.mkdir(exist_ok=True)
+    monkeypatch.setenv("AGENTTALK_ROOT", str(team))
+    monkeypatch.chdir(here)
+    assert cli.main(["comprehension", "scan", "--work-id", "wid 1"]) == 2
+    out, err = capsys.readouterr()
+    assert not out and "outside the project" in err and "different project" not in err
+    commands = [shlex.split(line) for line in err.splitlines() if line.strip().startswith("agenttalk ")]
+    assert commands == [["agenttalk", "--root", str(team.resolve()), "comprehension", "scan", "--work-id", "wid 1"]]
+
+
+def test_scan_unsafe_work_id_is_not_a_shell_command(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("AGENTTALK_ROOT", str(tmp_path / "team"))
+    monkeypatch.chdir(tmp_path)
+    assert cli.main(["comprehension", "scan", "--work-id", "item & more"]) == 2
+    err = capsys.readouterr().err
+    assert "--work-id <work_id>" in err and "not a ready command" in err and "item & more" not in err
+
+
+@pytest.mark.parametrize("inherited", [True, False])
+def test_scan_keeps_project_root(java_repo, monkeypatch, capsys, inherited):
+    if inherited:
+        monkeypatch.setenv("AGENTTALK_ROOT", str(java_repo))
+    else:
+        monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
+        (java_repo / ".agenttalk").mkdir()
+    monkeypatch.chdir(java_repo / "src")
+    assert cli.main(["comprehension", "scan", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["root"] == str(java_repo.resolve())
+
+
+def test_scan_does_not_put_shell_operators_in_retry_commands(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AGENTTALK_ROOT", str(tmp_path / "team & more"))
+    assert cli.main(["comprehension", "scan"]) == 2
+    err = capsys.readouterr().err
+    assert "agenttalk --root <root> comprehension scan" in err
+    assert "not a ready command" in err
+
+
+def test_status_still_reads_inherited_results(java_repo, monkeypatch, capsys):
+    assert _run(["comprehension", "scan", "--json"], java_repo) == 0
+    scan_id = json.loads(capsys.readouterr().out)["scan_id"]
+    monkeypatch.setenv("AGENTTALK_ROOT", str(java_repo))
+    monkeypatch.chdir(java_repo.parent)
+    assert cli.main(["comprehension", "status", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["scan_id"] == scan_id
 
 
 def test_scan_without_privacy_proof_refuses(tmp_path: Path, capsys) -> None:

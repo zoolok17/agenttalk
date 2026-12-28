@@ -245,6 +245,7 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 
 - **A map of an old codebase.** Scan a repository on this computer, without the internet, and keep the result as a fixed record that answers set questions for a migration. Today it reads Java projects. It does not read every language: Python files, for example, are reported as a language it does not support. Read its limits first.
   Start with: `agenttalk comprehension scan`, then `agenttalk comprehension report`.
+  If `AGENTTALK_ROOT` points to another project or working copy, the scan stops and shows how to choose either folder with `--root`.
   Details: [comprehension limits](https://github.com/zoolok17/agenttalk/blob/master/docs/COMPREHENSION-LIMITATIONS.md).
 - **A record of what the team learned before changing the code.** Keep a list of the parts of a codebase, claims about them, differences found and open questions.
   Start with: `agenttalk onboarding create`.

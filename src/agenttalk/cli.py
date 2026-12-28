@@ -3538,6 +3538,28 @@ def cmd_check(args: argparse.Namespace) -> int:
 def _comprehension_root(args: argparse.Namespace) -> Path:
     root = Path(args.root).resolve() if getattr(args, "root", None) else find_root()
     store_mod.check_store_fence(root)          # it reads and writes .agenttalk/ directly
+    if args.comprehension_cmd == "scan" and not args.root and os.environ.get("AGENTTALK_ROOT"):
+        cwd = Path.cwd().resolve()
+        inside = cwd.is_relative_to(root)
+        # A linked worktree has its own .git file, even when nested under the main copy.
+        local = next((p for p in (cwd, *cwd.parents)
+                      if p == root or (p / ".git").exists()
+                      or (not inside and (p / store_mod.DIRNAME).is_dir())), None)
+        if local != root:
+            word = _shell_word(args.work_id or "")
+            work = f" --work-id {word or '{work_id}'}" if args.work_id is not None else ""
+            values = {"work_id": args.work_id} if work and not word else {}
+            recover = " --recover-stale-lock" if args.recover_stale_lock else ""
+            command = "agenttalk comprehension scan" + work + recover + (" --json" if args.json else "")
+            folders = (local, root) if local else (root,)
+            commands = "\n  ".join(_cmd_here(argparse.Namespace(root=p), command, **values) for p in folders)
+            where = "in a different project from" if local else "outside the project set by"
+            advice = "Choose which folder to scan." if local else "You can scan the team folder."
+            if args.acknowledge_unignored_private_store:
+                advice += " Add --acknowledge-unignored-private-store again for the folder you choose."
+            raise ValueError(
+                f"Scan stopped. Your current folder ({pc.line(str(cwd))}) is {where} "
+                f"AGENTTALK_ROOT ({pc.line(str(root))}). {advice}\n  {commands}")
     return root
 
 
@@ -3764,13 +3786,15 @@ def cmd_comprehension(args: argparse.Namespace) -> int:
             return 2
         payload = {
             "scan_id": outcome.scan_id, "status": outcome.status, "run_dir": str(outcome.run_dir),
+            "root": str(root),
         }
         if args.json:
             print(json.dumps(payload, indent=2))
         else:
             print(f"scan_id: {outcome.scan_id}")
+            print(f"root: {pc.line(str(root))}")
             print(f"status:  {outcome.status}")
-            print(f"run_dir: {outcome.run_dir}")
+            print(f"run_dir: {pc.line(str(outcome.run_dir))}")
         return 0
 
     if action == "status":
