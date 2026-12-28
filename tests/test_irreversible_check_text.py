@@ -41,18 +41,19 @@ def test_the_turn_prompt_names_the_full_check_command(reply_shell: str, command:
 
 PAIRS = [
     ("agenttalk.lead.md", "agenttalk-lead", "check --for $SELF --to-request <RID> --epoch --gates"),
-    ("agenttalk.listen.md", "agenttalk-listen", "check --for $SELF --to-request <RID> --epoch"),
-    ("agenttalk.handoff.md", "agenttalk-handoff", "check --for $SELF --to-request <RID> --epoch"),
+    ("agenttalk.listen.md", "agenttalk-listen", "check --for $SELF --to-request <RID> --epoch --gates"),
+    ("agenttalk.handoff.md", "agenttalk-handoff", "check --for $SELF --to-request <RID> --epoch --gates"),
 ]
 
 
 @pytest.mark.parametrize("claude_file,codex_dir,check", PAIRS)
-def test_each_skill_names_epoch_in_the_irreversible_check(claude_file: str, codex_dir: str, check: str) -> None:
+def test_each_skill_checks_epoch_and_gates_before_a_final_step(claude_file: str, codex_dir: str, check: str) -> None:
     claude = _paragraph(SKILLS_ROOT / "claude" / claude_file)
     codex = _paragraph(SKILLS_ROOT / "codex" / codex_dir / "SKILL.md")
     assert f"`agenttalk {check}`" in claude
     assert f"`python -I -m agenttalk {check}`" in codex
     assert "sent before the latest epoch barrier" in claude
+    assert "or a gate says HOLD" in claude
     # The two copies say the same thing; only the command spelling differs.
     assert codex.replace("`python -I -m agenttalk ", "`agenttalk ") == claude
 
@@ -66,6 +67,12 @@ def test_every_check_example_in_the_current_pages_names_epoch(page: str) -> None
     commands = re.findall(r"\bcheck --for [^`\n]*--to-request[^`\n]*", text)
     assert commands, f"{page} no longer shows the check command"
     assert [c for c in commands if "--epoch" not in c] == []
+
+
+def test_the_new_user_manual_check_examples_name_gates() -> None:
+    text = (REPO / "docs/AGENTTALK-NEW-USER-MANUAL.md").read_text(encoding="utf-8")
+    commands = re.findall(r"\bcheck --for [^`\n]*--to-request[^`\n]*", text)
+    assert [c for c in commands if "--gates" not in c] == []
 
 
 def test_the_readme_pre_action_example_says_what_epoch_adds() -> None:

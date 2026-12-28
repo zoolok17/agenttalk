@@ -18,7 +18,8 @@ it honours the project's chosen planning authority rather than overriding it.
 This installed agenttalk carries the guides written for leads, at the version you run. To
 find them, run `agenttalk doctor` in the project's top folder (a wrapped seat runs
 `"$AGENTTALK_PY" -I -m agenttalk doctor` in Bash or
-`& "$env:AGENTTALK_PY" -I -m agenttalk doctor` in PowerShell) and read its `module path` line, whatever its exit
+`& "$env:AGENTTALK_PY" -I -m agenttalk doctor` in PowerShell; use the form from your instructions,
+since a restricted seat is refused other forms) and read its `module path` line, whatever its exit
 code; `agenttalk doctor --json` gives the same path as `agenttalk_module_path`. The guides
 are under that path:
 
@@ -169,10 +170,12 @@ for those.
   1. `agenttalk supervise --init` writes a template, not usable settings:
      two example entries, `AGENT_NAME` (a manual Claude seat) and
      `AGENT_NAME_WRAPPED` (a wrapped Codex seat), full of placeholders
-     (`AGENT_NAME`, `REPLACE...`). In `.agenttalk/supervisor.json`, rename
+     (`AGENT_NAME`, `REPLACE...`). A wrapped Claude teammate needs a different
+     entry: see "A wrapped agent" in `docs/supervisor-tutorial.md`. In
+     `.agenttalk/supervisor.json`, rename
      the entries to the names on the roster (an entry whose name is not on
      the roster is an error), keep one entry per teammate, and replace every
-     placeholder: the working folder, the launch executable, and the agent
+     placeholder in each agent entry: the working folder, the launch executable, and the agent
      name inside `env` and the launch arguments.
   2. Name the liaison: `agenttalk roster set-operator-facing <lead>`. A fresh
      project reports the error `operator_facing_missing` until you do.

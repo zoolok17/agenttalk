@@ -11,7 +11,7 @@ rows and name people; it cannot remove or weaken a base or profile row.
 
 ## Shape
 ```
-policy: definition-of-done@1
+policy: definition-of-done@1.1
 maintainer: <a named person or seat>
 exception authority: <a named person or seat; not the doer of the task>
 delivery: <how every seat gets the pinned text and this overlay: the repository, the
@@ -33,9 +33,9 @@ change log:
 ## Identity of an overlay
 The overlay is a committed file. A task pins it by repository, path and the git blob id (or
 commit id) of the file at assignment, written in the task, never inside the file itself
-(`overlay: <repository> <path> blob <id>`). Any edit is a new identity, so a running task
-keeps the overlay it was assigned under, and a reader can fetch exactly that text with
-`git show <blob id>`. An overlay that cannot be fetched at its recorded identity is an
+(`overlay: <repository> <path> blob <id>`, or `commit <id>` for the file at that commit). Any edit is a new
+identity, so a running task keeps the overlay it was assigned under, and a reader can fetch exactly that text with
+`git show <blob id>`, or `git show <commit id>:<path>` for the commit form. An overlay that cannot be fetched at its recorded identity is an
 unresolved pin: see PINNING in `../SKILL.md`.
 
 ## Rules for the overlay
