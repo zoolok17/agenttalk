@@ -2322,6 +2322,8 @@ worked for hours answers more slowly and carries stale ideas. In 0.101.1 no comm
 gives **one** seat a fresh conversation. Since 0.101.1: 0.102.0 adds
 `agenttalk session fresh --from lead --for <seat> --reason '...'` (`--from` names you as the requester; without it the command may not know who you are, see 2d), which starts that seat's next turn on a new
 conversation, between turns, without stopping it. The seat should write down what comes next first.
+Since 0.115.0 you can instead send a task with `agenttalk task --fresh`: a wrapped seat starts a new conversation
+right before exactly that task.
 This was read from the changelog and `--help`, not run; the steps below are the ones that were
 checked. (`agenttalk reset` exists, but it clears the
 whole team's messages and state: never use it for this.) A wrapped seat gets a new

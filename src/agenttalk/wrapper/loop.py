@@ -875,6 +875,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
              on_contention_persisting: Callable[[dict], None] | None = None,
              on_runtime_idle: Callable[[], None] | None = None,
              on_idle_poll: Callable[[], None] | None = None,
+             prepare_head: Callable[[dict], bool] | None = None,
              on_runtime_dead_letter: Callable[[dict], None] | None = None,
              capacity_refresh: Callable[[], None] | None = None,
              capacity_interval_seconds: float = 60.0,
@@ -1011,7 +1012,8 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
                 max_turns=max_turns, max_polls=max_polls, max_wall=max_wall,
                 stamp=stamp, on_health_idle=on_health_idle,
                 on_runtime_idle=on_runtime_idle,
-                commit_gate=commit_gate, on_contention=on_one_shot_contention, on_reply_unsent=on_one_shot_unsent)
+                commit_gate=commit_gate, on_contention=on_one_shot_contention, on_reply_unsent=on_one_shot_unsent,
+                prepare_head=prepare_head)
         return _run_continuous(
             store, agent, drive, idle_interval=idle_interval,
             max_idle_interval=max_idle_interval, heartbeat_interval=heartbeat_interval,
@@ -1034,6 +1036,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
             on_contention_persisting=on_contention_persisting,
             on_runtime_idle=on_runtime_idle,
             on_idle_poll=on_idle_poll,
+            prepare_head=prepare_head,
             on_runtime_dead_letter=on_runtime_dead_letter,
             capacity_refresh=capacity_refresh,
             capacity_interval_seconds=capacity_interval_seconds,
@@ -1078,6 +1081,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     commit_gate,
                     reminder_owner: str,
                     on_idle_poll: Callable[[], None] | None = None,
+                    prepare_head: Callable[[dict], bool] | None,
                     now_iso: Callable[[], str],
                     wrapper_generation: str | None = None,
                     on_message_disposed: Callable[[dict, str, dict], None] | None = None,
@@ -1775,7 +1779,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         sleep(fail_sleep)
         fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
 
-    def _hold_park(record: dict) -> None:
+    def _hold_park(record: dict, *, notify: bool = True) -> None:
         """Blocked-but-alive RE-DRIVING park for a TRANSIENT gateway HOLD (CLASS_GATEWAY_HELD,
         #62): the mint refused because the gateway is held/unresolved - NO child spawned, NO
         spend. CLEAR the write-ahead attempt (drive() already stamped it via record_attempt_start)
@@ -1810,7 +1814,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         if held_head_id is not None and held_head_id != held_head_persisted:
             store.write_gateway_held(agent, held_head_id)     # a replacement wrapper must still know the head is held
             held_head_persisted = held_head_id
-        if isinstance(head_id, str) and head_id not in gateway_held_escalated:
+        if notify and isinstance(head_id, str) and head_id not in gateway_held_escalated:
             gateway_held_escalated.add(head_id)
             try:                              # a notification must never crash the loop
                 if on_escalate is not None:
@@ -2027,6 +2031,13 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         if (_head_is_held(record, held_rec)
                 and _stand_down_behind_held_head(record)):
             return turns
+
+        # #475 `task --fresh`: before anything is counted or reserved for this message
+        if prepare_head is not None and not prepare_head(record):
+            if missing_answer.withdrawn(store, agent, record) is True and _commit(record):
+                continue                    # cancelled while it waited: consumed without a turn
+            _hold_park(record, notify=False)
+            continue
 
         legacy_gate_resolution = None
         if commit_gate is not None:
@@ -3139,7 +3150,8 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                   on_health_idle: Callable[..., None] | None = None,
                   on_runtime_idle: Callable[[], None] | None = None,
                   commit_gate=None, on_contention: Callable[[LockContention | None], None] | None = None,
-                  on_reply_unsent: Callable[[str], None] = lambda reason: None) -> int:
+                  on_reply_unsent: Callable[[str], None] = lambda reason: None,
+                  prepare_head: Callable[[dict], bool] | None = None) -> int:
     """SCOPED one-shot loop for an ephemeral reviewer (see run_loop). Receives only
     messages on ``rid`` so unrelated traffic neither starves it nor is consumed from
     the global inbox; bounded so it always terminates."""
@@ -3277,6 +3289,10 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
             recv_api.commit(store, agent, record)
             _runtime_idle()
             return turns
+        if prepare_head is not None and not prepare_head(record):  # #475 `task --fresh`
+            _stamp()
+            sleep(max_idle_interval)
+            continue
         legacy_gate_resolution = None
         if commit_gate is not None:
             from .obligations import LANDED_REPLAY_CONTENDED, GateError, ResolverState

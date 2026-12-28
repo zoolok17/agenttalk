@@ -3122,6 +3122,39 @@ def _apply_fresh_request(store, agent: str, session_state, persist, owner_check=
         return
 
 
+def fresh_before(store, agent: str, session_state, persist, record: dict, told: set) -> bool:
+    """A task sent with `task --fresh` starts on a new conversation (#475). False: hold the task, do not run it."""
+    from agenttalk import printed_commands as pc
+
+    from . import session as _session
+
+    meta, sender, rid = record.get("meta") or {}, record.get("from"), f"msg-{record.get('id')}"
+    if record.get("kind") != "task" or meta.get("fresh_start") != "1" or sender not in store.protected_agents():
+        return True
+    try:  # a reset already saved for this message is recognised by its id, also after a restart
+        _session.apply_fresh_request(store, agent, session_state, persist,
+                                     {"request_id": rid, "requested_by": sender, "reason": "task --fresh"})
+        return True
+    except Exception as exc:  # noqa: BLE001 - whatever failed, the old conversation must not get this task
+        try:
+            mark = store.state_dir / f"{agent}.fresh-held-told"
+            if rid in told or (mark.exists() and mark.read_text(encoding="utf-8") == rid):
+                return False
+            store.send(sender=agent, recipient=sender, kind="note", subject="task waiting: fresh start failed",
+                       meta={"fresh_held_for": record["id"]}, body=(
+                           f"{agent} has not run your task {record['id']}: the new conversation you asked for with "
+                           f"--fresh could not be saved ({pc.line(str(exc))}). The task is waiting and is tried again "
+                           "by itself, so do not send it again. If it keeps waiting, fix that cause on the agent's "
+                           "computer. To give the task up instead, cancel it: "
+                           + pc.cmd("agenttalk rescind --to-request {r} -m TEXT", r=meta.get("request_id"))))
+            told.add(rid)
+            from agenttalk import _atomic
+            _atomic.write_text(mark, rid)
+        except Exception as notice_exc:  # noqa: BLE001 - told on a later try
+            sys.stderr.write(f"agenttalk wrap: could not report the waiting task: {pc.line(str(notice_exc))}\n")
+        return False
+
+
 def _owner_path(store, agent: str):
     return store.state_dir / f"{agent}.wrapper-owner"
 

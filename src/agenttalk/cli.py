@@ -2958,6 +2958,11 @@ def _warn_unrecognized_task_verdict(msg):
         sys.stderr.write(work_tags.verdict_hint(msg.meta.get("stage"), msg.meta.get("verdict")) + "\n")
 
 
+class _OnlyTask(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser.error("--fresh is only for `agenttalk task`, which sends one work order to one agent")
+
+
 def cmd_send(args: argparse.Namespace) -> int:
     # rescind/end have dedicated commands that handle multi-recipient fan-out
     # and anchoring; a hand-rolled `send --kind rescind` would only address one
@@ -12413,6 +12418,17 @@ def cmd_task(args: argparse.Namespace) -> int:
     refused = _refuse_bad_work_tags("task", "task", meta)
     if refused is not None:
         return refused
+    if "fresh_start" in meta:
+        sys.stderr.write("agenttalk task: refusing - use --fresh, not --meta fresh_start\n")
+        return 2
+    if args.fresh:  # #475: no --force past this; an older receiver would run the task in the old conversation
+        for name, version, problem in _recipients_behind_kind(store, [recipient], kind="fresh", exclude=sender):
+            sys.stderr.write(
+                f"agenttalk task: refusing --fresh - {name}: {problem or 'runs agenttalk ' + version}. Nothing was "
+                "sent. --fresh needs a wrapped agent that runs agenttalk 0.115 or later. Send without --fresh, or "
+                "start that agent on such a version first.\n")
+            return 2
+        meta["fresh_start"] = "1"
     # #297 fix round 1 (tk-e9de811082dd): metadata validation (above) runs before
     # this check at all, so a bad work_item/stage never sees ANY advisory about a
     # send that is not actually going to happen. The "--force - sending anyway"
@@ -18126,6 +18142,8 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             on_contention_persisting=_on_contention_persisting,  # #154
             on_runtime_idle=runtime_writer.idle,
             on_idle_poll=_apply_fresh_when_idle,
+            prepare_head=lambda record, told=set(): wrapper_run.fresh_before(
+                store, agent, state, save_and_settle, record, told),
             on_runtime_dead_letter=_on_runtime_dead_letter,
             capacity_refresh=capacity_refresh,
             wrapper_generation=wrapper_generation,
@@ -21558,6 +21576,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pse.add_argument("--print-id", action="store_true", help="Print the new message id on its own line")
     pse.add_argument("--quiet", action="store_true")
+    pse.add_argument("--fresh", action=_OnlyTask, nargs=0, help=argparse.SUPPRESS)
     pse.set_defaults(func=cmd_send)
 
     pac = sub.add_parser(
@@ -22812,6 +22831,9 @@ def build_parser() -> argparse.ArgumentParser:
     ptask.add_argument("-m", "--message", help="Body text (else --file or stdin)")
     ptask.add_argument("--file", help="Read body from this file path ('-' = stdin)."
                      " Piped input must be UTF-8; invalid UTF-8 is refused.")
+    ptask.add_argument("--fresh", action="store_true",
+                       help="The receiving wrapper starts a new conversation right before this task "
+                            "(receiver needs agenttalk 0.115 or later).")
     ptask.add_argument("--force", action="store_true",
                        help="Send despite old or unknown recipient support; "
                             "after sending, report what the version check found.")
@@ -22875,6 +22897,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="On PARTIAL fan-out failure (exit 5), emit the "
                           "delivered/missed manifest as JSON.")
     pbc.add_argument("--quiet", action="store_true")
+    pbc.add_argument("--fresh", action=_OnlyTask, nargs=0, help=argparse.SUPPRESS)
     pbc.set_defaults(func=cmd_broadcast)
 
     pr = sub.add_parser("recv", help="Print all queued messages for an agent.")

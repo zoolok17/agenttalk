@@ -214,7 +214,7 @@ def reset_claude_session(state: SessionState, reason: str) -> None:
     state.continuity_lost_reason = reason
 
 
-def apply_fresh_request(store, agent: str, state: SessionState, persist=None) -> dict | None:
+def apply_fresh_request(store, agent: str, state: SessionState, persist=None, marker=None) -> dict | None:
     """Apply a pending start-fresh request (#475), between turns only.
 
     Called by the wrapper itself, from its own thread, while no turn runs: when it is
@@ -233,7 +233,7 @@ def apply_fresh_request(store, agent: str, state: SessionState, persist=None) ->
     The old record is backed up first, once per request, and a failed backup prevents reset.
     Returns the outcome record, or None when nothing was pending (or it was already done).
     """
-    marker = store.read_fresh_request(agent)
+    marker = marker or store.read_fresh_request(agent)  # given: the request a task itself carries
     if marker is None:
         return None
     now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")

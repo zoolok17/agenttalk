@@ -1298,6 +1298,7 @@ KNOWN_KINDS = frozenset({
 # sender refuses until it is upgraded or `--force`d. `task`/`task-response`
 # were registered in fd5b2b1 and first released in v0.88.0.
 KIND_SUPPORT_FLOOR = {
+    "fresh": (0, 115),  # `task --fresh` (#475): a capability, not a message kind
     "task": (0, 88),
     "task-response": (0, 88),
 }
