@@ -5,6 +5,7 @@ Nothing here starts Copilot, except the one test at the end, which runs only whe
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -301,11 +302,100 @@ def test_an_interrupted_stop_still_ends_the_program_before_the_interruption_goes
 
     monkeypatch.setattr(copilot_turn.time, "sleep", pause)
     start = copilot_turn.CopilotStart(Store(tmp_path), "beta")
-    start._job, start._proc = Job(), type("Program", (), {"kill": lambda _self: done.append("kill")})()
+    start._job, start._proc = Job(), _program(done)
     with pytest.raises(KeyboardInterrupt):
         start.finish()
     assert done == ["stop", "stop", *(["kill"] if refuses else [])]
     assert ("may still run" in capsys.readouterr().err) == refuses
+
+
+def _program(done):
+    return type("Program", (), {"kill": lambda _self: done.append("kill")})()
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_a_stop_interrupted_before_its_first_check_ends_a_program_without_a_job(tmp_path, monkeypatch, started):
+    def interrupted(_count):
+        raise KeyboardInterrupt
+
+    done = []
+    start = copilot_turn.CopilotStart(Store(tmp_path), "beta")
+    start._proc = _program(done) if started else None
+    monkeypatch.setattr(copilot_turn, "range", interrupted, raising=False)
+    with pytest.raises(KeyboardInterrupt):
+        start.finish()
+    assert done == ["kill"] * started
+
+
+def test_a_warning_that_cannot_be_written_does_not_replace_the_interruption(tmp_path, monkeypatch):
+    def pause(_seconds):
+        raise KeyboardInterrupt
+
+    closed = io.StringIO()
+    closed.close()
+    done = []
+    monkeypatch.setattr(copilot_turn.time, "sleep", pause)
+    monkeypatch.setattr(sys, "stderr", closed)
+    start = copilot_turn.CopilotStart(Store(tmp_path), "beta")
+    start._job, start._proc = type("Job", (), {"stop": lambda _self: False})(), _program(done)
+    with pytest.raises(KeyboardInterrupt):
+        start.finish()
+    assert done == ["kill"]
+
+
+def test_a_folder_that_stays_is_no_error_when_the_warning_cannot_be_written(ended, monkeypatch):
+    start, home = ended
+    closed = io.StringIO()
+    closed.close()
+    monkeypatch.setattr(sys, "stderr", closed)
+    monkeypatch.setattr(copilot_turn.shutil, "rmtree", lambda *_args, **_kwargs: None)
+    assert start.finish() and home.exists()
+
+
+def test_finish_can_be_repeated_after_an_interrupted_close(tmp_path, capsys):
+    class Job:
+        closed = False
+
+        def stop(self):
+            return not self.closed
+
+        def count_after_stop(self, _deadline):
+            return None if self.closed else 0
+
+        def close(self):
+            self.closed = True
+            raise KeyboardInterrupt
+
+    start = copilot_turn.CopilotStart(Store(tmp_path), "beta")
+    start._job = Job()
+    with pytest.raises(KeyboardInterrupt):
+        start.finish()
+    assert start.finish() and capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("at", ["start", "kill"])
+def test_an_interrupted_start_says_that_the_program_may_still_run(tmp_path, monkeypatch, at):
+    done = []
+
+    class Program:
+        def kill(self):
+            done.append("kill")
+            if len(done) == 1:
+                raise KeyboardInterrupt
+
+    def start_in_job(*_args, **_kwargs):
+        if at == "start":
+            raise KeyboardInterrupt
+        return Program(), None
+
+    monkeypatch.setattr(git_job, "start_in_job", start_in_job)
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    start = copilot_turn.CopilotStart(store, "beta")
+    with pytest.raises(KeyboardInterrupt):
+        start([sys.executable], "")
+    assert not start.finish() and "may still run" in start.problem
+    assert done == ([] if at == "start" else ["kill", "kill"])
 
 
 NO_LOGIN = "Error: No authentication information found."
@@ -365,7 +455,8 @@ def test_a_command_that_fetches_the_key_is_refused_and_the_way_out_is_named(name
 
 @pytest.mark.parametrize("path", ["m1.md", "drafts/m1.md", *(["C:m1.md", "/m1.md"] if os.name == "nt" else [])])
 def test_a_draft_path_that_is_not_complete_is_refused(path):
-    assert "not a full path" in copilot_turn.refused_draft(Path(path))
+    problem = copilot_turn.refused_draft(Path(path))
+    assert "not a full path" in problem and "ends the same way" in problem
 
 
 def test_the_one_file_copilot_may_write_is_named_exactly():

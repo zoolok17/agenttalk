@@ -11,7 +11,6 @@ import contextlib
 import json
 import os
 import shutil
-import sys
 import threading
 import time
 import uuid
@@ -20,7 +19,7 @@ from pathlib import Path
 
 from agenttalk import git_job
 
-from . import run
+from . import missing_answer, run
 
 MAX_TURN_SECONDS = 1800.0
 TOOLS = "view,grep,glob,create,edit,apply_patch"  # no shell, no web, no agents
@@ -66,7 +65,8 @@ def child_env(env: Mapping[str, str], home: Path) -> dict[str, str]:
 def refused_draft(draft: Path) -> str:
     """Why Copilot's write rule cannot name this file, or ""."""
     if not draft.is_absolute():
-        return f"the path {draft} is not a full path, and Copilot could then write every file of that name"
+        return (f"the path {draft} is not a full path, and Copilot could then also write other files whose path ends "
+                "the same way")  # fmt: skip
     bad = next((char for char in str(draft) if char in "()"), None)
     if bad is None:
         return ""
@@ -81,6 +81,11 @@ def launch_args(draft: Path, session_id: str) -> list[str]:
             f"--allow-tool=write({rule})", "--disallow-temp-dir", "--disable-builtin-mcps"]  # fmt: skip
 
 
+def _say(text: str) -> None:
+    """For every warning: one that cannot be written must not take the place of an interruption."""
+    missing_answer.log_line(f"agenttalk wrap: {text}")
+
+
 class CopilotStart:
     """One start: call it as the drive's ``spawn``, then always call :meth:`finish`. Not to be used twice."""
 
@@ -89,6 +94,7 @@ class CopilotStart:
         self._home = store.state_dir / "copilot-home" / agent / uuid.uuid4().hex
         self._timer = threading.Timer(max_seconds, self._stop)
         self._timer.daemon = True
+        self._proc = None
         self._job: git_job.GitJob | None = None
         self._made: os.stat_result | None = None  # which folder this start made and has not removed yet
         self._used = self._login_error = False
@@ -119,8 +125,8 @@ class CopilotStart:
             self._timer.join()  # it must not use the job once that is closed
         if self._job is not None:
             self.gone = self._job.count_after_stop(git_job.Deadline()) == 0  # None: could not be counted
-            self._job.close()
-            self._job = None
+            job, self._job = self._job, None  # first, so that an interrupted close is not taken for a refused stop
+            job.close()
         if self._login_error and self._no_model_call and all(self._no_model_call):
             self.problem = NO_LOGIN_HELP
         if self.gone and self._made:
@@ -140,7 +146,7 @@ class CopilotStart:
             except OSError:  # it cannot be read just now, so it is not touched either
                 pass
             time.sleep(0.1)
-        print(f"agenttalk wrap: folder stays, not removable or not this start's own: {self._home}", file=sys.stderr)
+        _say(f"folder stays, not removable or not this start's own: {self._home}")
 
     def _stop(self) -> None:
         stopped = False
@@ -150,14 +156,21 @@ class CopilotStart:
                     return
                 time.sleep(0.2)
         finally:  # the last try, also when Ctrl+C ended the ones above
-            if not stopped and not self._job.stop():
-                with contextlib.suppress(Exception):
-                    self._proc.kill()
-                print("agenttalk wrap: Windows refused to stop GitHub Copilot CLI with all it started; agenttalk tried "
-                      "to end the program itself, and something it started may still run", file=sys.stderr)  # fmt: skip
+            if self._job is None:  # nothing was started, or an interruption came before the job was here
+                self._kill()
+            elif not stopped and not self._job.stop():
+                self._kill()
+                _say("Windows refused to stop GitHub Copilot CLI with all it started; agenttalk tried to end the "
+                     "program itself, and something it started may still run")  # fmt: skip
+
+    def _kill(self) -> None:
+        if self._proc is not None:
+            with contextlib.suppress(Exception):
+                self._proc.kill()
 
     def _popen(self, argv: list[str], **kwargs):
         self.gone = False  # before the call: an interruption in it may leave a running program and no job here
+        self.problem = "the start of GitHub Copilot CLI was interrupted, and it may still run"
         try:
             self._proc, self._job = git_job.start_in_job(argv, **kwargs)
         except OSError as exc:  # start_in_job promises that the program never ran, unless it was interrupted
@@ -171,6 +184,7 @@ class CopilotStart:
             self.problem = ("Windows refused the job that GitHub Copilot CLI has to run in; agenttalk tried to end it, "
                             "and something it started may still run")  # fmt: skip
             raise OSError(self.problem)
+        self.problem = ""
         self._timer.start()
         return self._proc
 
