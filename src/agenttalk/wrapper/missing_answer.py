@@ -67,10 +67,13 @@ def still_owed(store, agent, record):
             if (opener.kind == "task" and m.id > opener.id and m.sender == agent and m.kind == "task-response"
                     and (m.meta or {}).get("request_id") == rid and m.meta.get("status") == "accepted"):
                 return False
-        # The turn has read up to its own request: that copy sent again is not unread news (#1386).
+        # A turn for the original request sent again has read up to that copy, which is then not unread news (#1386).
+        # For anything else under this number, such as a question sent back, the check stays as it was.
+        first = next(m for m in messages if m.kind in OPENER_KINDS and (m.meta or {}).get("request_id") == rid)
+        seen = record["id"] if (first.sender, first.kind) == (opener.sender, opener.kind) else ""
         return any(t.request_id == rid and t.peer == opener.sender and t.state == "owed-inbound"
                    and t.next_action == "reply" for t in threads.derive_threads(
-                       messages, agent=agent, cursor=record["id"], closed_rids=closed, retired=retired))
+                       messages, agent=agent, cursor=seen, closed_rids=closed, retired=retired))
     except Exception:  # A failed check must not change the turn's outcome.
         return None
 

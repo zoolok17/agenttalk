@@ -127,3 +127,32 @@ def test_a_newer_copy_already_waiting_keeps_the_earlier_turn_silent(tmp_path):
     turns(store)
 
     assert notes(store) == [last.id]
+
+
+@pytest.mark.parametrize("by", ["send", "reply"])
+@pytest.mark.parametrize("again", ["message", "review-request"])
+def test_an_answered_question_under_a_reviews_number_is_not_reported(tmp_path, again, by):
+    """The review is still open; the turn was for the question, so the note must not name it."""
+    store = team(tmp_path, "beta")
+    say(store, "alpha", "beta", "review-request")
+    turns(store, lambda record: reply(store, "review-result", status="needs-info"))
+    say(store, "alpha", "beta", again)
+    turns(store)
+    question = say(store, "alpha", "beta", "question")
+    how = ["--meta", f"request_id={RID}"] if by == "send" else ["--to-id", question.id]
+    head = [by, "--from", "beta", "--to", "alpha"] if by == "send" else [by, "--from", "beta"]
+
+    turns(store, lambda record: cli.main(
+        ["--root", str(tmp_path), *head, "--kind", "message", *how, "-m", "yes", "--quiet"]))
+
+    assert question.id not in notes(store)
+
+
+def test_a_question_sent_back_is_not_reported_when_the_askers_turn_ends(tmp_path):
+    store = team(tmp_path, "beta")
+    say(store, "beta", "alpha", "question")
+    say(store, "alpha", "beta", "question")  # alpha asks back
+
+    turns(store)
+
+    assert notes(store) == []
