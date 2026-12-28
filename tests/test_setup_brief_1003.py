@@ -191,7 +191,9 @@ def test_the_brief_gives_sh_its_own_spelling_of_an_apostrophe():
     assert "in sh, write each one as `'\\''`" in text
     assert (
         "a doubled quote is silently dropped. this spelling is only for a value between single quotes; between double "
-        "quotes, as in step 5c, write the apostrophe as it is."
+        "quotes, as in step 5c, write the apostrophe as it is, but in sh put a backslash before every `$`, "
+        "backtick, double quote and backslash in the value. without it, the shell would run a `$(...)` in the "
+        "value. never change single quotes to double quotes."
     ) in text
 
 
