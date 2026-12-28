@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -54,6 +55,52 @@ def test_gate_run_folders_are_only_reported_when_old(project, capsys):
         assert young.name not in output and evidence.name not in output
         assert extra.read_bytes() == b"keep" and evidence.read_bytes() == b"{}"
         assert (young / "recent").exists()
+
+
+def test_custom_temp_patterns_leave_unmatched_gate_folder_alone(project, capsys):
+    repo, temp = project
+    _configure(repo, tmp_families=["my-project-*"])
+    old = temp / "agenttalk-dev-gate-old"
+    old.mkdir()
+    _backdate(old, 4)
+
+    preview = _run(repo, capsys)
+    applied = _run(repo, capsys, "--apply")
+    assert old.is_dir()
+    assert old.name not in preview and old.name not in applied
+
+
+def test_gate_folder_link_is_not_reported_or_removed(project, capsys):
+    repo, temp = project
+    _configure(repo)
+    target = repo.parent / "unrelated"
+    target.mkdir()
+    link = temp / "agenttalk-dev-gate-link"
+    _directory_link(link, target)
+    _backdate(link, 4, follow_symlinks=False)
+
+    preview = _run(repo, capsys)
+    applied = _run(repo, capsys, "--apply")
+    assert janitor.is_link_like(link) and target.is_dir()
+    assert link.name not in preview and link.name not in applied
+
+
+def test_gate_folder_with_denied_status_is_left_alone(project, capsys, monkeypatch):
+    repo, temp = project
+    _configure(repo)
+    old = temp / "agenttalk-dev-gate-denied"
+    old.mkdir()
+    _backdate(old, 4)
+    is_dir = Path.is_dir
+
+    def deny_status(path):
+        if path == old:
+            raise PermissionError("access denied")
+        return is_dir(path)
+
+    monkeypatch.setattr(Path, "is_dir", deny_status)
+    _run(repo, capsys, "--apply")
+    assert old.exists()
 
 
 @pytest.mark.parametrize("kind", ["folder", "file", "link"])
