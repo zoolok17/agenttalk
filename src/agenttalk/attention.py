@@ -903,6 +903,8 @@ def _usage_limit_park_item(v: dict) -> dict:
     if kind != usage_park.KIND_USAGE_LIMIT:
         cause = ("its AI provider refused the sign-in (sign in again)" if kind == usage_park.KIND_SIGN_IN
                  else "its AI provider looks overloaded" if kind == usage_park.KIND_OVERLOADED
+                 else "its AI provider could not be reached or answered with a server error"
+                 if kind == usage_park.KIND_OUTAGE
                  else "its provider returned an error that looks like a usage limit but could not be confirmed")
         if stale:
             why = (f"{ag} is waiting because {cause}, and its wrapper has not refreshed that status "

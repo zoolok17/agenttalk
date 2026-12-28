@@ -16723,6 +16723,8 @@ def _provider_wait_notice_body(info: dict, facts: dict, kind: str) -> str:
         cause = "its AI provider refused the sign-in (sign in again)"
     elif kind == usage_park.KIND_OVERLOADED:
         cause = "its AI provider looks overloaded"
+    elif kind == usage_park.KIND_OUTAGE:
+        cause = "its AI provider could not be reached or answered with a server error"
     else:
         cause = "its provider returned an error that looks like a usage limit but could not be confirmed"
     # Only the saved next try: the wait after it depends on the step, so no schedule is attached to it.
