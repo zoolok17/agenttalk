@@ -3308,7 +3308,7 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     recipients = list(dict.fromkeys(m.recipient for m in openers))
     have = {m.recipient for m in store.valid_messages() if m.kind == "rescind" and m.sender == sender
             and (m.meta or {}).get("request_id") == rid and (m.meta or {}).get("target_msg_id") in (None, args.to_id)}
-    missing = [r for r in recipients if r not in have]
+    left: list[str] = []  # receivers who are no longer in the team (#287): nobody to tell
     for index, r in enumerate(recipients):
         try:
             msg = store.send(
@@ -3331,16 +3331,26 @@ def cmd_rescind(args: argparse.Namespace) -> int:
                 sys.stderr.write("  Please run the same rescind again. Those who already have it get a second copy.\n")
             return 2
         except store_mod.LockContention as exc:
-            if not index:
+            told = [name for name in recipients[:index] if name not in left]
+            if not told:
                 raise
             sys.stderr.write(
                 f"agenttalk rescind: partial — copy for {r!r} failed: {_partial_send_failure(exc)}\n"
-                f"  delivered=[{', '.join(recipients[:index])}]\n"
+                f"  delivered=[{', '.join(told)}]\n"
                 f"  missed=[{', '.join(recipients[index:])}]\n"
                 "  Please run the same rescind again. Those who already have it get a second copy.\n")
             return 2
+        except ValueError:
+            members = store.load_config().get("agents") or []
+            if not members or r in store_mod._bus_principals(members) or len(left) + 1 == len(recipients):
+                raise
+            left.append(r)
+            continue
         if not args.quiet:
             print(render(msg, header=f"AGENTTALK :: RESCIND  {sender} -> {r}"))
+    if left:
+        sys.stderr.write(f"agenttalk rescind: note — not told, because they have left the team: {', '.join(left)}.\n")
+    missing = [r for r in recipients if r not in have and r not in left]
     if already and missing:
         sys.stderr.write(f"agenttalk rescind: note — delivered the missing copies to [{', '.join(missing)}].\n")
     elif already:
