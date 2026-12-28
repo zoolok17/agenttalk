@@ -19,6 +19,8 @@ from agenttalk.store import Store
 # answer; a group cancel stops at the first who left. #1386: no note or turn back for a request sent again after an
 # answer; one sent twice before it is handed out twice. No issue: after a question sent back the canceller gets a copy
 # too; a review sent back unread is still handed out; a second replacement, or work order under one number, is refused.
+# Not followed, so it shows as a difference: in story 490 of `skipped` a clarification is still handed out although its
+# question was withdrawn after it. It costs one needless turn and loses nothing; not repaired now.
 
 WITHDRAWN, AMBIGUOUS = "was rescinded by", "would have ambiguous work openers"  # why a command is refused
 RETIRED, NOT_MEMBER = "is retired (a tombstone)", "is not in the project roster"

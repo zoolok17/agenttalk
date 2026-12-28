@@ -49,6 +49,12 @@ def test_a_step_never_taken_is_reported(tmp_path, capsys):
     assert "never taken: " in capsys.readouterr().out
 
 
+def test_story_814_of_reset_ends_with_nothing_open(tmp_path):
+    offered, taken = collections.Counter(), collections.Counter()
+    assert not story(Reset, 814, tmp_path, offered, taken)[1]
+    assert taken["end", "nothing open"] == 1
+
+
 def test_a_story_that_no_longer_reaches_its_step_is_reported(tmp_path, capsys):
     one = type("One", (Team,), {"always": {1: ("gone",)}, "moves": lambda team: [(("wait",), "wait")],
                                 "wait": lambda team: None})  # every step offered is taken, the named one never
