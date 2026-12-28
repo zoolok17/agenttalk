@@ -1069,6 +1069,7 @@
     var text = el('div', 'c2-agent-text');
     text.appendChild(el('div', 'c2-agent-name', r.short));
     text.appendChild(el('div', 'c2-agent-line tone-' + r.tone, r.line));
+    if (r.turnText) text.appendChild(el('div', 'c2-meta', r.turnText));
     row.appendChild(text);
     if (r.cap) row.appendChild(el('span', 'c2-agent-cap tone-bad', r.cap));
     return row;

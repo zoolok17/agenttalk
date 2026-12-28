@@ -953,7 +953,7 @@ def _last_progress_note_for(agent_msgs: list[Message], health: dict) -> dict | N
     }
 
 
-def _turn_journal_label(store: Store, agent: str, health: object) -> str | None:
+def _turn_journal_label(store: Store, agent: str, health: object, runtime: dict | None = None) -> str | None:
     """The agent's turn-journal label for `status`, or None when this project has
     never used the journal (so `status` reads exactly as it did). Live facts only."""
     try:
@@ -965,7 +965,8 @@ def _turn_journal_label(store: Store, agent: str, health: object) -> str | None:
         mode = marker.get("mode") if isinstance(marker, dict) else None
         if not isinstance(mode, str):
             return None  # not a wrapped agent: nothing to say about its journal
-        runtime = _wr.read_runtime(store.state_dir, agent)
+        if runtime is None:
+            runtime = _wr.read_runtime(store.state_dir, agent)
         record = runtime.get("record") if runtime.get("status") == _wr.STATUS_VALID else None
         label = _te.status_label(
             store.root,
@@ -1136,7 +1137,10 @@ def _gather_status(store: Store) -> dict:
             row["conversation_size"] = size
         if isinstance(runtime, dict) and runtime.get("size_reading_unsaved"):
             row["size_reading_unsaved"] = True  # additive: absent unless the old size could not be ended
-        journal_label = _turn_journal_label(store, a, health)
+        observation, facts = runtime_obs.observe_turn(store.state_dir, a)
+        if facts:
+            row["turn_facts"] = facts
+        journal_label = _turn_journal_label(store, a, health, observation)
         if journal_label is not None:  # additive: absent unless this project uses the journal
             row["turn_events"] = journal_label
         stand_down = store.read_stand_down_status(a)
@@ -2532,6 +2536,8 @@ def cmd_status(args: argparse.Namespace) -> int:
             seen += f' progress="{text}" ({age_str})'
         if isinstance(a.get("turn_events"), str):
             seen += f" turn_events={a['turn_events']}"
+        if a.get("turn_facts"):
+            seen += " " + a["turn_facts"]["text"]
         if isinstance(a.get("stand_down"), dict):
             seen += " stand_down=honoured(release unread behind a held message)"
         fresh = a.get("fresh_request")

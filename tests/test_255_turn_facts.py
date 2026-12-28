@@ -1,13 +1,20 @@
 """#255. The program the wrapper started can exit before its worker does."""
 from __future__ import annotations
 
+import json
+import shutil
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
+from agenttalk import cli, doctor, web
 from agenttalk import store as processes
 from agenttalk import wrapper_runtime as wr
+from agenttalk.wrapper import run
 
 WRAPPER = "2025-01-01T07:08:00.000000Z"
 START = "2025-01-01T07:08:04.000000Z"
@@ -48,7 +55,7 @@ def turn(store, monkeypatch):
 
 
 @pytest.mark.parametrize("case,state,words", CASES)
-def test_turn(store, turn, monkeypatch, case, state, words):
+def test_turn(store, turn, monkeypatch, capsys, case, state, words):
     writer, tokens, live = turn
     writer.idle()
     if case != "idle":
@@ -97,7 +104,70 @@ def test_turn(store, turn, monkeypatch, case, state, words):
     _, facts = wr.observe_turn(store.state_dir, "alpha")
     assert facts["state"] == state
     assert facts["text"] == words
+    keys = {"state", "text"}
+    if state == "running":
+        keys.update(("started_at", "last_progress_at"))
+    assert set(facts) == keys
+
+    args = ["--root", str(store.root), "status"]
+    assert cli.main([*args, "--json"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert cli.main(args) == 0
+    assert words in capsys.readouterr().out
+    checks = doctor._check_heartbeats(store)
+    heartbeat = next(check for check in checks if check.name == "heartbeat.alpha")
+    assert heartbeat.data == {"turn_facts": facts}
+    assert heartbeat.status == next(check.status for check in checks if check.name == "heartbeat.beta")
+    report = doctor.Report("test", "test", str(store.root), checks=checks)
+    cli._render_doctor_human(report)
+    assert words in capsys.readouterr().out
+    page = web.build_state([web.RootDescriptor(store, "test")])["roots"][0]
+    for view in (status, page):
+        agents = {a["name"]: a for a in view["agents"]}
+        assert agents["alpha"]["turn_facts"] == facts
+        assert "turn_facts" not in agents["beta"]
+        assert agents["alpha"]["health"] | {"agent": "beta"} == agents["beta"]["health"] | {"agent": "beta"}
     assert writer.path.read_bytes() == before
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not available")
+def test_both_console_renderers():
+    script = Path(__file__).with_name("console_turn_facts.mjs")
+    subprocess.run(["node", str(script)], input=json.dumps(CASES), check=True, text=True, timeout=20)
+
+
+def test_overlapping_page_reads_share_only_the_current_project(store, tmp_path, monkeypatch):
+    entered = threading.Event()
+    joined = threading.Event()
+    calls = []
+    other = processes.Store(tmp_path / "other")
+
+    def observe(path, name):
+        calls.append((path, name))
+        if path == store.state_dir and not joined.is_set():
+            entered.set()
+            assert joined.wait(10)
+        return {}, {"text": str(path)}
+
+    class JoiningFuture(web.Future):
+        def result(self):
+            if not self.done():
+                joined.set()
+            return super().result(timeout=10)
+
+    monkeypatch.setattr(web, "Future", JoiningFuture)
+    monkeypatch.setattr(wr, "observe_turn", observe)
+    agents = [{"name": "alpha"}]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        first = pool.submit(web._page_turns, store, agents)
+        assert entered.wait(10)
+        separate = pool.submit(web._page_turns, other, agents)
+        assert separate.result(5)["alpha"]["text"] == str(other.state_dir)
+        second = pool.submit(web._page_turns, processes.Store(store.root), agents)
+        assert first.result(12) == second.result(12)
+    assert calls == [(store.state_dir, "alpha"), (other.state_dir, "alpha")]
+    web._page_turns(store, agents)
+    assert calls.count((store.state_dir, "alpha")) == 2
 
 
 def test_zombie_even_with_parentheses_in_name(monkeypatch):
@@ -128,23 +198,30 @@ def test_same_second_restart_during_probe(store, turn, monkeypatch):
     assert facts["last_progress_at"] is None
 
 
-def test_worker_reports_after_parent_exits(store, turn, tmp_path):
-    writer, tokens, live = turn
+def test_worker_reports_after_parent_exits(store, tmp_path):
+    writer = wr.WrapperRuntimeWriter(store.state_dir, "alpha", "live")
+    if not writer.wrapper_start:
+        pytest.skip("this system cannot identify a running process by its start")
     writer.starting(message_id="handover")
     flag = tmp_path / "continue"
     worker = ("import pathlib,sys,time\n"
               "for _ in range(500):\n"
               "    if pathlib.Path(sys.argv[1]).exists(): print('progress'); break\n"
               "    time.sleep(.02)")
-    parent = "import subprocess,sys; subprocess.Popen([sys.executable, '-c', *sys.argv[1:]])"
+    parent = ("import subprocess,sys; sys.stdin.readline(); "
+              "subprocess.Popen([sys.executable, '-c', *sys.argv[1:]])")
     with subprocess.Popen([sys.executable, "-c", parent, worker, str(flag)],
-                          stdout=subprocess.PIPE, text=True) as process:
-        pid = process.pid
-        writer.active(pid, START)
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as process:
+        active = writer.active(process.pid)
+        observer = run._start_windows_launcher_exit_observer(
+            process, active["cli_launcher_start"], turn_generation=1, publish=writer.launcher_exited)
+        assert wr.observe_turn(store.state_dir, "alpha")[1]["state"] == "running"
+        process.stdin.write("go\n")
+        process.stdin.flush()
         assert process.wait(timeout=10) == 0
-        live[pid] = processes.PROC_DEAD
-        tokens.pop(pid, None)
-        writer.launcher_exited(pid, START, str(CREATED), str(CREATED + 100), turn_generation=1)
+        if sys.platform == "win32":
+            observer.join(timeout=10)
+            assert wr.read_runtime(store.state_dir, "alpha")["record"]["cli_launcher_lifetime"]
         assert wr.observe_turn(store.state_dir, "alpha")[1]["text"] == ENDED
         flag.touch()
         assert process.communicate(timeout=15)[0].strip() == "progress"
