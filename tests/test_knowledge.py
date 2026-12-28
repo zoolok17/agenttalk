@@ -2276,3 +2276,26 @@ def test_knowledge_show_prints_one_note_by_its_id(tmp_path, capsys) -> None:
 
     rc, out, err = run("show", "kn-000000000000")
     assert rc == 2 and out == "" and "no note has the id" in err
+
+
+def test_knowledge_show_does_not_call_a_rejected_approval_verified(tmp_path, capsys) -> None:
+    """#369: an approval the normal reading rejects is shown with the reason, and control characters are visible."""
+    store = Store(tmp_path)
+    store.init(["lead", "worker"])
+    published = _publish(body="red \x1b[31m\x07 text", note_id="kn-" + "a" * 12)
+    verify = kn.new_curate_event(base=published, action="verify", curated_by="lead", resolved_from="domain_curator",
+                                 at="t2", reason=None)
+    forged = {**verify, "id": "kn-" + "b" * 12, "body": "another text"}  # not the text that was approved
+    for event in (published, forged):
+        kn.append_event(store, event)
+
+    def show(note_id: str, *extra: str) -> str:
+        assert cli.main(["--root", str(tmp_path), "knowledge", "show", note_id, *extra]) == 0
+        return capsys.readouterr().out
+
+    out = show(forged["id"])
+    assert "(seam, rejected)" in out and "not accepted by the normal reading" in out and "verified" not in out
+    as_json = json.loads(show(forged["id"], "--json"))
+    assert as_json["rejected"] and "authority" not in as_json
+    out = show(published["id"])
+    assert "\x1b" not in out and "\x07" not in out and "red \\x1b[31m\\x07 text" in out

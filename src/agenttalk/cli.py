@@ -10663,25 +10663,36 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
     if action == "show":
         # #369: notes are cited by id, so one can be read by it. Retracted and replaced notes too: say so.
         events, problems = kn.read_events(store)
-        note = next((e for e in events if e.get("id") == args.note_id), None)
-        if note is None:
+        position = next((i for i, e in enumerate(events, 1) if e.get("id") == args.note_id), None)
+        if position is None:
             sys.stderr.write(f"agenttalk knowledge show: no note has the id {pc.meta_text(args.note_id)}"
                              + (f" ({len(problems)} ledger problem(s), see doctor)" if problems else "") + ".\n")
             return 2
-        latest = kn.current_view(events).get((note.get("domain_id"), note.get("key"))) or note
+        note = events[position - 1]
+        # The normal reading checks every entry against the ones before it: an entry it rejects approves nothing.
+        views, refused = kn.resolve_views_with_problems(events)
+        rejected = next((p["error"] for p in refused if p["line"] == position), None)
+        latest = (views.get((note.get("domain_id"), note.get("key"))) or {}).get("latest") or note
         if args.json:
-            print(json.dumps({**note, "latest_id": latest["id"]}, indent=2))
+            shown = {**note, "latest_id": latest["id"]}
+            if rejected:
+                del shown["authority"]
+                shown["rejected"] = rejected
+            print(json.dumps(shown, indent=2))
             return 0
         lesson = note.get("lesson") or {}
-        print(f"{note.get('domain_id')}/{note.get('key')}  {note['id']}  "
-              f"({note.get('type')}, {(note.get('authority') or {}).get('state')})")
+        state = "rejected" if rejected else (note.get("authority") or {}).get("state")
+        print(escape_controls(f"{note.get('domain_id')}/{note.get('key')}  {note['id']}  "
+                              f"({note.get('type')}, {state})"))
+        if rejected:
+            print(escape_controls(f"  not accepted by the normal reading: {rejected}"))
         if latest["id"] != note["id"]:
-            print(f"  not the latest entry of this key: see {latest['id']} "
-                  f"({(latest.get('authority') or {}).get('state')})")
+            print(escape_controls(f"  not the latest entry of this key: see {latest['id']} "
+                                  f"({(latest.get('authority') or {}).get('state')})"))
         for label, value in (("trigger", lesson.get("trigger")), (note.get("type"), note.get("body")),
                              ("evidence", lesson.get("evidence_ref")), ("expires", lesson.get("expires_at"))):
             if value:
-                print(f"  {label}: {_kn_trim(value, sys.maxsize)}")
+                print(escape_controls(f"  {label}: {_kn_trim(value, sys.maxsize)}"))
         return 0
 
     if action in ("pull", "search", "onboard"):
