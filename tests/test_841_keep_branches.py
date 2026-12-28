@@ -574,3 +574,49 @@ def test_gc894_final_record_written_offers_deliver_and_no_recover(tmp_path, monk
     for step in steps:
         assert _run_printed(root, step, "pending894") == 0, step
     assert lanes.load_lanes(store)["lanes"]["pending894"]["publish_pending"] is False
+
+
+# ------------------------------------------------------------- review round 1 (carried from the reviewer's probes)
+
+
+def test_checkout_without_any_recorded_path_is_kept(tmp_path, capsys):
+    """Review P1: a lane row that records no checkout folder never vouches for the folder Git shows."""
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "missingpath")
+    wt = Path(lane["worktree_path"])
+    store = Store(root)
+    data = lanes.load_lanes(store)
+    row = data["lanes"]["missingpath"]
+    row["status"] = "abandoned"
+    row["worktree_state"] = "abandoned"
+    row.pop("worktree_path", None)
+    row.pop("worktree_toplevel_canonical", None)
+    row.pop("worktree_common_git_dir_canonical", None)
+    lanes.save_lanes(store, data)
+    (root / ".git" / "info" / "exclude").write_text(".env\n", encoding="utf-8")
+    secret = wt / ".env"
+    secret.write_text("example test data", encoding="utf-8")
+    item = _gc_item(capsys, root, "missingpath")
+    assert wt.exists() and secret.exists(), item
+    assert item["worktree_remove_safe"] is False and "names no checkout folder" in item["worktree_reason"]
+    assert "save any ignored files" in item["worktree_reason"] and "branch_delete_command" not in item
+
+
+def test_gc_does_not_promise_delivery_can_finish_unlocatable_final(tmp_path, monkeypatch, capsys):
+    """Review P2: a committed final whose signed copy names no locatable checkout cannot be finished by any step."""
+    from test_lane_checkout_paths import _committed_unpublished_delivery, _repair_the_row
+
+    monkeypatch.chdir(tmp_path)
+    store, lane_id, worktree, _, artifact = _committed_unpublished_delivery(
+        tmp_path, monkeypatch, canonical="", relative_worktree=True
+    )
+    _repair_the_row(store, lane_id, worktree)
+    capsys.readouterr()
+    assert cli.main(["--root", str(store.root), "lane", "gc", "--json"]) == 0
+    out = capsys.readouterr()
+    item = next(i for i in json.loads(out.out)["items"] if i["lane_id"] == lane_id)
+    assert cli.main(["--root", str(store.root), "lane", "deliver", "--id", lane_id, "--from", "dev"]) == 2
+    why = capsys.readouterr().err
+    assert "cannot complete this delivery" in why and artifact.exists()
+    assert "lane deliver" not in item["worktree_reason"], item
+    assert "cannot complete this delivery; the evidence is kept; report it" in item["worktree_reason"]

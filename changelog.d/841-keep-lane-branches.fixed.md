@@ -1,16 +1,21 @@
-- **Lane clean-up no longer deletes lane branches; it prints the command for you to run (#841).** A lane branch name
-  belongs to the whole repository, so another store or person can be using it, and agenttalk cannot prove otherwise.
+- **Lane clean-up (gc, abandon) no longer deletes lane branches; it prints the command for you to run (#841).**
+  A lane branch name belongs to the whole repository, so another store or person can be using it, and agenttalk
+  cannot prove otherwise.
   Before, `lane gc --delete` and `lane abandon --delete-branch` deleted the branch when their checks passed. Now they
   still remove a checkout they can prove is the lane's, but keep every branch. Where they would have deleted it, they
   print `git -C <repo> branch -d -- <branch>` for you to run after checking who uses the branch. Git then checks the
   branch's upstream if one is set, otherwise the current checkout, never `--target`, so it may refuse; success does
   not prove that nobody else uses the name. Older clients still delete branches, so update every client that cleans up
-  the same repository.
+  the same repository. A failed `lane assign` can still delete the branch it was setting up; a later change
+  (#848) keeps that one too.
   - In `lane gc --json`, `branch_delete_safe` is always false, `branch_delete_checks_passed` gives the old answer of
     the checks, and `branch_delete_command` holds the printed command. The text output drops `branch-delete=` and
     says "branch kept" with the reason instead.
-  - A checkout that no lane records is now always kept, even when the branch checks pass.
+  - A checkout that no lane records is now always kept, even when the branch checks pass. So is one whose lane
+    record names no checkout folder (an older record can lack it): gc says so and gives the step to remove it by
+    hand, after saving any files Git ignores there.
   - For an unfinished delivery, `lane gc` now names only the step that works (#894): `lane deliver` when the final
-    record is already written, and `lane recover` with no `lane deliver` when the delivery mark is damaged.
+    record is already written, and `lane recover` with no `lane deliver` when the delivery mark is damaged. When
+    the written final names a checkout that cannot be found, it says that no step finishes it and to report it.
   - The help of `lane assign --force` now says what it checks: a reassign that makes a new checkout is refused while
     the lane branch exists, but the previous checkout is not checked; it is kept, not removed.

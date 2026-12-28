@@ -5159,8 +5159,8 @@ def test_a_lanes_own_retained_claim_does_not_stop_its_own_checkout_from_being_re
     assert not first.exists()
 
 
-def test_gc_removes_the_checkout_of_a_retired_lane_whose_row_names_no_folder(tmp_path, capsys):
-    """The control for the lane's own managed folder: gc finds it through Git's list, inside this store's folder."""
+def test_gc_keeps_the_checkout_of_a_retired_lane_whose_row_names_no_folder(tmp_path, capsys):
+    """#841 round 2: gc finds the folder through Git's list, but a row naming no folder cannot prove it's the lane's."""
     from test_lanes import _assign_worktree, _repo
 
     root, base = _repo(tmp_path)
@@ -5171,7 +5171,7 @@ def test_gc_removes_the_checkout_of_a_retired_lane_whose_row_names_no_folder(tmp
 
     assert cli.main(["--root", str(root), "lane", "gc", "--delete", "--target", "HEAD", "--json"]) == 0
 
-    assert not first.exists()
+    assert first.exists()
 
 
 # ---------------------------------------------------------------------------------------------------------------------
