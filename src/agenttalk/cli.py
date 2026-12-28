@@ -7582,7 +7582,7 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
         unproven = "the lane record names no checkout folder"
     elif saved and not lane.get("worktree_toplevel_canonical"):  # nor one naming another folder (canonical: below)
         try:
-            if (lane_mod.canonical_host_path_checked(Path(store.root, saved))
+            if (lane_mod.canonical_host_path_checked(_lane_checkout_folder(saved))  # as the removal reads it
                     != lane_mod.canonical_host_path_checked(worktree_path)):
                 unproven = f"the lane record names another checkout folder ({pc.line(str(saved))})"
         except (OSError, TypeError, ValueError):
