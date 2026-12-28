@@ -113,8 +113,8 @@ class CopilotStart:
         """End what is left of the start and remove its settings folder. False: something may still be running, so
         there must be no new try, and the folder stays."""
         self._used = True
-        self._timer.cancel()
         self._stop()  # first, so that an interruption of the wait below leaves nothing running
+        self._timer.cancel()
         if self._timer.ident is not None:
             self._timer.join()  # it must not use the job once that is closed
         if self._job is not None:
@@ -143,14 +143,18 @@ class CopilotStart:
         print(f"agenttalk wrap: folder stays, not removable or not this start's own: {self._home}", file=sys.stderr)
 
     def _stop(self) -> None:
-        for _ in range(5):
-            if self._job is None or self._job.stop():
-                return
-            time.sleep(0.2)
-        with contextlib.suppress(Exception):
-            self._proc.kill()
-        print("agenttalk wrap: Windows refused to stop GitHub Copilot CLI with all it started; agenttalk tried to end "
-              "the program itself, and something it started may still run", file=sys.stderr)  # fmt: skip
+        stopped = False
+        try:
+            for _ in range(4):
+                if stopped := self._job is None or self._job.stop():
+                    return
+                time.sleep(0.2)
+        finally:  # the last try, also when Ctrl+C ended the ones above
+            if not stopped and not self._job.stop():
+                with contextlib.suppress(Exception):
+                    self._proc.kill()
+                print("agenttalk wrap: Windows refused to stop GitHub Copilot CLI with all it started; agenttalk tried "
+                      "to end the program itself, and something it started may still run", file=sys.stderr)  # fmt: skip
 
     def _popen(self, argv: list[str], **kwargs):
         self.gone = False  # before the call: an interruption in it may leave a running program and no job here

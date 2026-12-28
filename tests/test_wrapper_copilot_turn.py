@@ -111,12 +111,31 @@ def test_a_folder_that_cannot_be_removed_does_not_fail_the_turn(turn, monkeypatc
     assert str(turn.homes()[0]) in capsys.readouterr().err
 
 
-def test_without_a_job_the_program_is_stopped_at_once(turn, tmp_path):
+@pytest.mark.parametrize("kill_works", [True, False])
+def test_without_a_job_the_program_is_stopped_at_once(turn, monkeypatch, kill_works):
     """The suite's own job layer refuses every job."""
-    outcome, start = turn(f"import pathlib\ntime.sleep(3)\npathlib.Path({str(tmp_path / 'late')!r}).touch()\n")
+    start_in_job, started = git_job.start_in_job, []
+
+    def refused():
+        raise PermissionError
+
+    def spy(*args, **kwargs):
+        proc, job = start_in_job(*args, **kwargs)
+        started.append((proc, proc.kill))
+        if not kill_works:
+            proc.kill = refused
+        return proc, job
+
+    monkeypatch.setattr(git_job, "start_in_job", spy)
+    outcome, start = turn("time.sleep(60)\n")
+    ((proc, kill),) = started
+    try:
+        assert (proc.poll() is not None) == kill_works
+    finally:
+        kill()
+        proc.communicate()
     assert not outcome.ok and "job" in start.problem and not start.gone
     assert "tried to end it" in start.problem and "may still run" in start.problem  # no more than what is known
-    assert not (tmp_path / "late").exists()
 
 
 def test_a_start_without_a_settings_folder_does_not_run(turn, tmp_path, monkeypatch):
@@ -259,7 +278,34 @@ def test_the_job_is_stopped_before_the_wait_for_the_timer_and_closed_after_it(tm
     start = copilot_turn.CopilotStart(Store(tmp_path), "beta")
     start._job = start._timer = Recorder()
     start.finish()
-    assert done == ["cancel", "stop", "join", "count_after_stop", "close"]
+    assert done == ["stop", "cancel", "join", "count_after_stop", "close"]
+
+
+@pytest.mark.parametrize("interrupted", ["pause", "stop"])
+@pytest.mark.parametrize("refuses", [False, True], ids=["stopped-at-last", "always-refused"])
+def test_an_interrupted_stop_still_ends_the_program_before_the_interruption_goes_on(
+        tmp_path, monkeypatch, capsys, interrupted, refuses):  # fmt: skip
+    done = []
+
+    class Job:
+        def stop(self):
+            done.append("stop")
+            if len(done) > 1:
+                return not refuses
+            if interrupted == "stop":
+                raise KeyboardInterrupt
+            return False
+
+    def pause(_seconds):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(copilot_turn.time, "sleep", pause)
+    start = copilot_turn.CopilotStart(Store(tmp_path), "beta")
+    start._job, start._proc = Job(), type("Program", (), {"kill": lambda _self: done.append("kill")})()
+    with pytest.raises(KeyboardInterrupt):
+        start.finish()
+    assert done == ["stop", "stop", *(["kill"] if refuses else [])]
+    assert ("may still run" in capsys.readouterr().err) == refuses
 
 
 NO_LOGIN = "Error: No authentication information found."
@@ -272,6 +318,7 @@ ONE_CALL = {"type": "result", "exitCode": 1, "usage": {"premiumRequests": 1, "to
     ((SAMPLES / "r2-login-none.jsonl").read_text(encoding="utf-8").splitlines(), True),
     ([NO_LOGIN, json.dumps(NO_CALL), json.dumps(NO_CALL)], True),
     ([NO_LOGIN, json.dumps(ONE_CALL), json.dumps(NO_CALL)], False),
+    ([NO_LOGIN, json.dumps(NO_CALL), json.dumps(ONE_CALL)], False),
     ([NO_LOGIN, json.dumps(ONE_CALL)], False),
     ([f"The file says: {NO_LOGIN}", json.dumps(NO_CALL)], False),
     ([json.dumps(NO_CALL)], False),
@@ -281,7 +328,8 @@ ONE_CALL = {"type": "result", "exitCode": 1, "usage": {"premiumRequests": 1, "to
     ([NO_LOGIN, json.dumps({"type": "result", "usage": NO_CALL["usage"]})], False),
     ([NO_LOGIN, json.dumps({**NO_CALL, "usage": {"premiumRequests": False, "totalApiDurationMs": 0}})], False),
     ([NO_LOGIN, json.dumps({**NO_CALL, "usage": {"premiumRequests": 0}})], False),
-], ids=["recorded", "said-twice", "said-last-only", "after-a-model-call", "quoted", "no-text", "no-result",
+], ids=["recorded", "said-twice", "said-last-only", "said-first-only",
+        "after-a-model-call", "quoted", "no-text", "no-result",
         "true-code", "other-code", "no-code", "false-counter", "missing-counter"])  # fmt: skip
 def test_only_the_exact_text_and_a_result_without_a_model_call_mean_no_login(turn, lines, set_up):
     """The recording comes from a start with an unknown host name (COPILOT_GH_HOST), not from an expired login."""
