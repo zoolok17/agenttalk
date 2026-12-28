@@ -73,6 +73,32 @@ def test_when_nobody_can_be_told_it_fails_as_before(tmp_path, capsys, gone):
     assert "left the team" not in capsys.readouterr().err
 
 
+def asked_back(root):
+    store = team(root)
+    assert run(root, "reply", "--from", "alpha", "--to-request", RID, "--kind", "question", "-m", "which?",
+               "--quiet") == 0
+    return store
+
+
+def test_after_a_question_back_the_cancellers_own_copy_does_not_count_as_telling_somebody(tmp_path):
+    store = asked_back(tmp_path)
+    for name in ("alpha", "beta", "gamma"):
+        store.retire_agent(name)
+
+    assert cancel(tmp_path) != 0
+
+    assert told(store) == []
+
+
+def test_after_a_question_back_those_still_in_the_team_are_told(tmp_path):
+    store = asked_back(tmp_path)
+    store.retire_agent("alpha")
+
+    assert cancel(tmp_path) == 0
+
+    assert told(store) == ["beta", "gamma", "lead"]  # the canceller's own copy, as before
+
+
 def test_a_busy_store_after_a_skipped_member_lists_only_those_really_told(tmp_path, capsys, monkeypatch):
     store = team(tmp_path)
     store.retire_agent("alpha")

@@ -3309,6 +3309,7 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     have = {m.recipient for m in store.valid_messages() if m.kind == "rescind" and m.sender == sender
             and (m.meta or {}).get("request_id") == rid and (m.meta or {}).get("target_msg_id") in (None, args.to_id)}
     left: list[str] = []  # receivers who are no longer in the team (#287): nobody to tell
+    asked = [r for r in recipients if r != sender]  # a question sent back makes the sender a receiver too
     for index, r in enumerate(recipients):
         try:
             msg = store.send(
@@ -3342,7 +3343,7 @@ def cmd_rescind(args: argparse.Namespace) -> int:
             return 2
         except ValueError:
             members = store.load_config().get("agents") or []
-            if not members or r in store_mod._bus_principals(members) or len(left) + 1 == len(recipients):
+            if not members or r in store_mod._bus_principals(members) or len(left) + 1 == len(asked):
                 raise
             left.append(r)
             continue
