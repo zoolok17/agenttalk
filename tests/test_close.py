@@ -13,6 +13,8 @@ Integration tests use a clean temporary Git repository and a pinned revision.
 
 from __future__ import annotations
 
+from agenttalk import store as store_mod
+
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -1300,6 +1302,36 @@ def test_cli_publish_barrier_send_failure_resumes_exactly_once(
     assert len(barriers) == 1
     assert barriers[0].id == sent[0].id
     assert stored["final"]["barrier_epoch"] == barriers[0].id
+
+
+def test_cli_publish_saved_barrier_release_failure_resumes(tmp_path, monkeypatch, capsys):
+    root = _init(tmp_path)
+    store = Store(root)
+    assert _open(root, "--dirty-artifact", "test:working-tree") == 0
+    assert _accept(root) == 0
+    real_send = Store.send
+
+    def fail_after_barrier(self, **kwargs):
+        message = real_send(self, **kwargs)
+        if (kwargs.get("meta") or {}).get("close_barrier"):
+            error = store_mod.LockReleaseError("do not repeat it")
+            error.saved_message = (message.id, message.recipient)
+            error.base_message = "lock release failed"
+            raise error
+        return message
+
+    monkeypatch.setattr(Store, "send", fail_after_barrier)
+    publish = ["close", "publish", "--id", "rel", "--from", "lead",
+               "--verdict", "go", "--bump-barrier", "--reason", "ship"]
+    assert _run(publish, root) == 2
+    err = capsys.readouterr().err.lower()
+    assert "was saved" in err and "safe" in err and "same publish command" in err
+    assert "do not repeat" not in err
+    assert close.load_close(store, "rel")["final"]["barrier_epoch"] is None
+    monkeypatch.setattr(Store, "send", real_send)
+    assert _run(publish, root) == 0
+    assert len(_release_barriers(store)) == 1
+    assert close.load_close(store, "rel")["final"]["barrier_epoch"] == _release_barriers(store)[0].id
 
 
 def test_cli_publish_barrier_stamp_failure_resumes_existing_message(

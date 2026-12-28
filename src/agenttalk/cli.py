@@ -3309,6 +3309,8 @@ def cmd_rescind(args: argparse.Namespace) -> int:
                              f"  {store_mod._saved_message_advice(*saved)}\n"
                              f"  delivered=[{', '.join(recipients[:index + 1])}]\n"
                              f"  missed=[{', '.join(recipients[index + 1:])}]\n")
+            if recipients[index + 1:]:
+                sys.stderr.write("  Please run the same rescind again.\n")
             return 2
         except store_mod.LockContention as exc:
             if not index:
@@ -5744,6 +5746,7 @@ def cmd_close(args: argparse.Namespace) -> int:
         _check_close_authority(store, actor, "publish")
         verdict = close_mod.VERDICT_GO if args.verdict == "go" else close_mod.VERDICT_HOLD
         barrier_epoch = None
+        barrier_in_progress = False
         try:
             from agenttalk import acceptance_live
             before = close_mod.load_close(store, args.id)
@@ -5770,8 +5773,10 @@ def cmd_close(args: argparse.Namespace) -> int:
                             f"agenttalk close publish: {args.id!r} is already published; "
                             "`close reopen` first.\n")
                         return 2
+                    barrier_in_progress = True
                     barrier_epoch = _ensure_close_release_barrier(
                         store, transaction, actor=actor)
+                    barrier_in_progress = False
                 else:
                     gate_check = close_mod.check_remediation_gates(
                         store.root, scope=record.get("gate_scope"))
@@ -5805,12 +5810,20 @@ def cmd_close(args: argparse.Namespace) -> int:
                             _new_close_barrier_binding(record))
                     transaction.commit()
                     if verdict == close_mod.VERDICT_GO and args.bump_barrier:
+                        barrier_in_progress = True
                         barrier_epoch = _ensure_close_release_barrier(
                             store, transaction, actor=actor)
+                        barrier_in_progress = False
         except (close_mod.CloseConflict, TimeoutError) as e:
             return _close_conflict_result("publish", e)
-        except (close_mod.CloseError, LockReleaseError) as e:  # a release error says itself what was saved (#1184)
-            sys.stderr.write(f"agenttalk close publish: {e}\n")
+        except (close_mod.CloseError, LockReleaseError) as e:
+            saved = getattr(e, "saved_message", None)
+            if barrier_in_progress and saved:
+                sys.stderr.write(f"agenttalk close publish: The message {saved[0]} to {saved[1]} was saved; "
+                                 "running the same publish command again is safe and finishes the job. "
+                                 "Only giving the lock back failed.\n")
+            else:
+                sys.stderr.write(f"agenttalk close publish: {e}\n")
             return 2
         except (OSError, ValueError) as e:
             sys.stderr.write(
@@ -20895,6 +20908,9 @@ def cmd_end(args: argparse.Namespace) -> int:
                              f"  {store_mod._saved_message_advice(*saved)}\n"
                              f"  delivered=[{', '.join(others[:index + 1])}]\n"
                              f"  missed=[{', '.join(others[index + 1:])}]\n")
+            sys.stderr.write("  The transcript has not been saved; " + (
+                "run end again to send the missing copies and save it.\n" if others[index + 1:] else
+                "run agenttalk transcript to save it without sending.\n"))
             return 2
         except store_mod.LockContention as exc:
             if not index:
