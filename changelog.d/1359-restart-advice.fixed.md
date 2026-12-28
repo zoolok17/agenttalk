@@ -4,4 +4,5 @@
   notice explains the choice. The request, made with
   `--force-protected`, waits while the supervisor sees a recent report from the lead (its heartbeat), and a blocked
   copy goes on reporting while it runs. Without a recent report, the supervisor may stop a copy that still runs and
-  start the lead again; `--acknowledge-live-protected-kill` skips that wait. (Refs #1359)
+  start the lead again; `--acknowledge-live-protected-kill` skips that wait. A parked notice also prints how
+  to skip a message that stays stuck. (Refs #1359)

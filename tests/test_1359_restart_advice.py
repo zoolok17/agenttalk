@@ -64,7 +64,8 @@ def test_where_the_command_works_it_is_printed_and_queues_the_restart(tmp_path, 
     reader, body = _notice(store, kind, "beta")
     repaired = "cause of the block" if kind == "parked" else "launch config"
     assert reader == (liaison or "lead")
-    assert body.endswith(f"After repairing the {repaired}, run: " + COMMAND.format(agent="beta", reader=reader)), body
+    advice = f"After repairing the {repaired}, run: " + COMMAND.format(agent="beta", reader=reader)
+    assert body.endswith(advice) if kind == "launch" else advice + "\nIf beta parks on the same message" in body, body
     assert _restart(store, "beta", reader) == 0
     assert store.read_restart_request("beta")["requested_by"] == reader
     assert _planned_agents(store, reader)["beta"]["state"] == "MANUAL_RESTART"
@@ -116,7 +117,7 @@ def test_a_reader_who_would_be_refused_gets_words_about_the_person(tmp_path, mon
 def test_a_protected_agent_is_the_liaisons_decision_in_words(tmp_path, monkeypatch, capsys, kind):
     store = _team(tmp_path, monkeypatch, liaison="desk", managed="lead")
     reader, body = _notice(store, kind, "lead")
-    assert reader == "desk" and "--from desk" not in body and "--for lead" not in body, body
+    assert reader == "desk" and "--from desk" not in body and "request-restart --for" not in body, body
     for word in ("your decision", "--from", "--force-protected",
                  "request waits while the supervisor sees a recent report from lead (its heartbeat)",
                  "a blocked copy goes on reporting while it runs",
@@ -195,3 +196,38 @@ def test_a_parked_protected_copy_waits_on_its_report_and_after_one_look_that_fai
     assert beats[-1] > beats[0] and plans and set(plans) == {"LIVE_PROTECTED_REFUSED"}
     assert set(unread) == {"HEARTBEAT_UNREADABLE"}    # one failed look is not a missing report (#1379)
     assert planned(later=3600) == "MANUAL_RESTART"    # the copy was stopped: no report since
+
+
+@pytest.mark.parametrize("promoted", [False, True], ids=["parked-for-good", "restart-tries-again"])
+def test_the_skip_command_of_a_parked_notice_lets_the_agent_take_the_next_message(tmp_path, monkeypatch, promoted):
+    """The real loop parks; the reader runs the printed command; the same running copy takes the next message."""
+    store = _team(tmp_path, monkeypatch, liaison="desk")
+    stuck = store.send(sender="desk", recipient="beta", kind="message", body="first")
+    store.send(sender="desk", recipient="beta", kind="message", body="second")
+    notify = cli._dead_letter_notifier(store, "beta")
+    taken, printed = [], []
+
+    def drive(record):
+        taken.append(record["body"])
+        if record["body"] == "first" and promoted:    # never started, twice: the loop itself parks it for one retry
+            return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_AMBIGUOUS,
+                                     summary=f"{loop.NEVER_STARTED_SUMMARY_PREFIX}: python not found")
+        if record["body"] == "first":
+            return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_CONFIG_BLOCKED, summary="python not found")
+        return loop.DriveOutcome(ok=True)
+
+    def while_parked(_seconds):
+        notices = [m for m in store.messages_for("desk") if m.sender == "beta"]
+        if not notices or printed:
+            return
+        printed.append(notices[0].body)
+        if not promoted:
+            command = notices[0].body.split("To skip: ")[1].split()
+            assert command == ["agenttalk", "ack", "--for", "beta", "--id", stuck.id]
+            assert cli.main(["--root", str(store.root), *command[1:]]) == 0
+
+    loop.run_loop(store, "beta", drive, sleep=while_parked, clock=lambda: 0.0, max_polls=6, wrapper_generation="one",
+                  k_poison=0, k_escalate=2 if promoted else 0, on_escalate=lambda info: notify(info, disposed=False))
+    [body] = printed
+    assert ("agenttalk ack" in body) is not promoted, body
+    assert taken == (["first", "first"] if promoted else ["first", "second"])

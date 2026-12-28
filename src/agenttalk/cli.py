@@ -16750,6 +16750,7 @@ def _dead_letter_notifier(store, agent: str):
                     "was NOT committed or disposed. "
                     f"Command/error/remediation: {pc.line(summary)}. "
                     + _restart_advice(store, agent, target, parked=True)
+                    + _skip_advice(store, agent, mid)
                 )
                 store.send(sender=agent, recipient=target, kind="question",
                            subject="wrapper config-blocked", body=body, _single_wait=True,
@@ -16915,6 +16916,16 @@ def _restart_advice(store, agent: str, target: str, *, parked: bool) -> str:
             naming = " Or the person names an operator-facing agent with the roster command, and that agent asks."
     return (f"You may not be able to request this restart. Ask the person to repair the {what}, "
             f"{stop if parked else ''}then {again}.{naming}")
+
+
+def _skip_advice(store, agent: str, mid) -> str:
+    """The way past a message that stays parked after a restart; not needed where a restart tries it again."""
+    with contextlib.suppress(Exception):
+        if (store.attempt_record(agent, mid) or {}).get("promoted_by_generation"):
+            return ""
+    return (f"\nIf {agent} parks on the same message again, skip that message and have the work sent again. An agent "
+            "in a wrapped turn is refused this command and asks the person to run it. To skip: "
+            + pc.cmd("agenttalk ack --for {n} --id {m}", n=agent, m=mid))
 
 
 def _launch_config_blocked_notifier(store, agent: str):
