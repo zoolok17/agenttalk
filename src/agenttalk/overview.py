@@ -198,6 +198,8 @@ def render(data: dict, *, width: int = 100) -> str:
         who = f" ({_text(it['agent'])})" if it.get("agent") else ""
         age = "" if it.get("age_unknown") else f", {_age(it.get('age_seconds'))}"
         lines.append(f"  Default severity [{_text(it.get('severity', '?'))}] {_text(it.get('title', ''))}{who}{age}")
+        if it.get("source") == "startup_unconfirmed":
+            lines.append(f"    {_text(it.get('recommendation', ''))}")
     if len(items) > MAX_ATTENTION:
         lines.append(f"  ... and {len(items) - MAX_ATTENTION} more (agenttalk attention)")
 

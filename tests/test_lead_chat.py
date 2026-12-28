@@ -610,6 +610,42 @@ def test_api_lead_chat_answer_rejects_non_string_to_request_without_disconnect(
         srv.server_close()
 
 
+def test_api_lead_chat_stays_open_during_a_silent_start(tmp_path: Path) -> None:
+    from agenttalk.wrapper.health import WrapperHealthWriter
+
+    s = _store(tmp_path)
+    s.write_heartbeat("lead")
+    writer = WrapperHealthWriter(s, "lead", "codex", mode="wrapper-loop")
+    writer.turn_start(None)
+    writer.startup("prompt_unread")
+    live = s.lead_chat_liveness(lead="lead")
+    assert live["available"] and live["status"] == live["code"] == "away"
+    assert live["state"] == hm.STATE_STUCK_SUSPECTED
+    writer.startup("no_output")
+    srv, _t, base = web.serve_in_thread(s, port=0, enable_actions=True)
+    try:
+        token = _session(base)
+        assert _get_json(f"{base}/api/lead-chat")["status"] == "away"
+        assert _post_lead_chat(base, token, {"body": "hello"})["state"] == "sent"
+        assert [m.body for m in s.valid_messages() if m.recipient == "lead"] == ["hello"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    _stale_heartbeat(s)
+    assert not s.lead_chat_liveness(lead="lead", heartbeat_stale_after=60)["available"]
+
+
+def test_watchdog_warning_still_blocks_lead_chat(tmp_path: Path) -> None:
+    s = _store(tmp_path)
+    s.write_heartbeat("lead")
+    now = _now_iso()
+    s.write_health("lead", hm.build_snapshot(
+        agent="lead", cli="codex", mode="wrapper-loop", state=hm.STATE_STUCK_SUSPECTED,
+        updated_at=now, since=now, last_progress_at=now, reason_code="turn_watchdog_fired",
+    ))
+    assert s.lead_chat_liveness(lead="lead")["code"] == "lead_unavailable"
+
+
 def test_api_lead_chat_unavailable_never_queues(tmp_path: Path) -> None:
     s = _store(tmp_path)
     srv, _t, base = web.serve_in_thread(s, port=0, enable_actions=True)

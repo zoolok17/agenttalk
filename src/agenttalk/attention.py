@@ -64,6 +64,7 @@ SUPERVISOR_STATE_UNKNOWN = "Supervisor state unknown"
 SOURCE_NEEDS_OPERATOR = "needs_operator"
 SOURCE_CONFIG_BLOCKED = "config_blocked"
 SOURCE_USAGE_LIMIT_PARK = "usage_limit_park"
+SOURCE_STARTUP = "startup_unconfirmed"
 SOURCE_PROCESS_TREE_HOLD = "process_tree_hold"
 SOURCE_DEAD_LETTER = "dead_letter"
 SOURCE_GATE_HOLD = "gate_hold"
@@ -82,6 +83,7 @@ _SOURCE_WEIGHT = {
     SOURCE_STUCK_QUESTION: 90,
     SOURCE_COORDINATION_STALL: 85,
     SOURCE_USAGE_LIMIT_PARK: 82,
+    SOURCE_STARTUP: 83,
     SOURCE_DEAD_LETTER: 80,
     SOURCE_GATE_HOLD: 70,
     SOURCE_CLOSE_HOLD: 70,
@@ -824,6 +826,39 @@ def stuck_question_items(rows: list[dict]) -> list[dict]:
         it["dedupe_key"] = dedupe_key(SOURCE_STUCK_QUESTION, identity=f"{ag}:{rid}:{asked}")
         out.append(it)
     return out
+
+
+def startup_item(store, agent, health):
+    from agenttalk.cli import _restart_advice
+    if health.get("last_known_state") == "stuck_suspected":
+        health = store.read_health(agent, ttl_seconds=-1)
+    if health.get("state") != "stuck_suspected" or health.get("reason_code") != SOURCE_STARTUP:
+        return None
+    tool, detail = health.get("cli"), health.get("reason_detail")
+    if tool not in ("codex", "claude") or detail not in ("prompt_unread", "no_output"):
+        return source_error_item(SOURCE_STARTUP, "Invalid start report")
+    sent = "is still sending the task" if detail == "prompt_unread" else "finished sending the task"
+    title = (f"{agent}: {tool} has not started to answer after 120 seconds. The wrapper {sent}. "
+             "Reading is unconfirmed. The program was left running.")
+    if health.get("age_seconds", 0) > 30:
+        sent = "was still sending the task" if detail == "prompt_unread" else "had finished sending the task"
+        title = (f"Old report for {agent}. After 120 seconds, {tool} had not started to answer. "
+                 f"The wrapper {sent}. The current state is unknown.")
+    target = store.operator_facing() or store.sole_lead()
+    advice = (f"Run {tool} --version by hand. If it hangs, repair or update {tool}. "
+              + _restart_advice(store, agent, target, parked=True, startup=True))
+    age, unknown = _age_seconds_from_iso(health["since"], None)
+    return _mk_item(SOURCE_STARTUP, item_id(SOURCE_STARTUP, agent), title=title, age_seconds=age,
+                    ident_content=[agent, health["since"], detail], human_can_unblock_now=True,
+                    source_refs=[{"agent": agent}],
+                    fields={"recommendation": advice, "age_unknown": unknown, "priority": "high"})
+
+
+def startup_items(store, roster):
+    try:
+        return [item for name in roster if (item := startup_item(store, name, store.read_health(name)))]
+    except Exception as exc:  # noqa: BLE001 - other sources must still reach the queue
+        return [source_error_item(SOURCE_STARTUP, str(exc))]
 
 
 def usage_limit_park_items(views: list[dict]) -> list[dict]:

@@ -225,6 +225,10 @@ class WrapperHealthWriter:
             return False
         return False
 
+    def startup(self, detail: str | None) -> None:
+        self._write(health_model.STATE_STUCK_SUSPECTED if detail else health_model.STATE_WORKING_SILENT,
+                    reason_code="startup_unconfirmed" if detail else "turn_spawned", reason_detail=detail, force=True)
+
     def turn_start(self, record: dict[str, Any] | None) -> None:
         record = record if isinstance(record, dict) else {}
         request_id = record.get("request_id")
