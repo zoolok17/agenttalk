@@ -258,6 +258,7 @@ the pending transaction with force/abandon/reassign.
 - Verify currentness: `check --for $SELF --to-request <id> --epoch --gates`.
 - Reply with typed evidence: `send --kind review-result --meta status=approved|rejected|needs-info` plus typed evidence meta - `risk_class`, `release_blocker`, `tests_referenced`, `tests_executed`, `evidence`, `residual_risk`, `na_reason`. Only approved/rejected are terminal; `needs-info` gives the obligation back to the requester. (NA shape: `status=approved` + `risk_class=none` + `release_blocker=no` + `na_reason`.) Use `reply --na` for broadcast questions outside your role. A `proposal-response` status is exactly `accepted|rejected|countered`, all terminal.
 - Sign off into a close: `agenttalk close ack --id --lens --status accept|counter|na --from` (+ typed evidence).
+- GitHub Copilot CLI (`--cli copilot`) answers one plain question per start, on Windows only: `wrap --loop --one-shot --to-request <id>`. Send it no tasks or reviews; they are refused and stay in the queue.
 - One-shot ephemeral review: launched via `wrap --loop --one-shot` (evidence-only, never counted as a sign-off).
 
 **Your cadence.**

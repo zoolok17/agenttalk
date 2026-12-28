@@ -295,8 +295,9 @@ def _add_remaining_wrap_arguments(parser: argparse.ArgumentParser) -> None:
         "--cli",
         default="codex",
         action=_TrackedStoreAction,
-        help="Which CLI is being wrapped: 'codex' (codex exec --json) or "
-        "'claude' (stream-json).",
+        help="Which CLI is being wrapped: 'codex' (codex exec --json), "
+        "'claude' (stream-json) or 'copilot' (GitHub Copilot CLI, on Windows, for one question: "
+        "--loop --one-shot --to-request <id>).",
     )
     parser.add_argument(
         "--from",
@@ -533,6 +534,27 @@ def wrap_invocation_from_namespace(
     )
 
 
+_COPILOT_OPTIONS = ("--model", "--effort", "--reasoning-effort", "--max-ai-credits")
+
+
+def _refused_copilot(invocation: WrapInvocation) -> str:
+    """Why this command is not supported with GitHub Copilot CLI, or "". Each allowed option takes one value; any other
+    could widen what Copilot may do."""
+    if not invocation.one_shot:
+        return "GitHub Copilot CLI answers one question per start: use --loop --one-shot --to-request <id>"
+    if invocation.lane_id or invocation.model or invocation.effort:
+        return ("--lane-id, --model and --effort are not supported before `--` with GitHub Copilot CLI; "
+                "give a model after it: -- copilot --model <name>")
+    rest = iter(invocation.child_argv[1:])
+    for arg in rest:
+        name, attached, value = arg.partition("=")
+        value = value if attached else next(rest, "")
+        if name not in _COPILOT_OPTIONS or not value or value.startswith("-"):
+            return (f"{name!r} after `--` is not supported with GitHub Copilot CLI; "
+                    f"supported, each with a value: {', '.join(_COPILOT_OPTIONS)}")
+    return ""
+
+
 def validate_standalone_wrap(args: argparse.Namespace | WrapInvocation) -> WrapParseResult:
     """Apply the existing ``cmd_wrap`` runtime-shape contract."""
 
@@ -547,7 +569,7 @@ def validate_standalone_wrap(args: argparse.Namespace | WrapInvocation) -> WrapP
             "child_executable_empty",
             "agenttalk wrap: the child executable after `--` must not be empty",
         )
-    if invocation.cli not in ("codex", "claude"):
+    if invocation.cli not in ("codex", "claude", "copilot"):
         return WrapRefusal(
             "unsupported_cli",
             f"agenttalk wrap: no wrapper adapter for cli {invocation.cli!r}",
@@ -582,6 +604,8 @@ def validate_standalone_wrap(args: argparse.Namespace | WrapInvocation) -> WrapP
             "agenttalk wrap: --lead-loop is a continuous controller; "
             "it cannot be combined with --one-shot",
         )
+    if invocation.cli == "copilot" and (why := _refused_copilot(invocation)):
+        return WrapRefusal("copilot_unsupported", f"agenttalk wrap: {why}")
     return invocation
 
 

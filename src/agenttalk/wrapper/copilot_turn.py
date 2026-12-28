@@ -1,8 +1,12 @@
-"""One safe start of GitHub Copilot CLI (1.0.129) for the wrapper. Windows only: the start runs in a Windows job.
+"""GitHub Copilot CLI (1.0.129) for the wrapper: one safe start, and the one question it answers.
+
+Windows only: each start runs in a Windows job.
 
 A :class:`CopilotStart` gives its start a new, empty settings folder (nothing the user once approved for Copilot
 counts), an environment without the names that widen its rights, and a job that ends every program it started. The
 working folder is never marked as trusted: Copilot then skips the project's own hooks and tool servers.
+
+:func:`answer_question` lets Copilot write its answer into one file and sends that file. Copilot itself sends nothing.
 """
 
 from __future__ import annotations
@@ -17,9 +21,10 @@ import uuid
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-from agenttalk import git_job
+from agenttalk import git_job, lesson_context, reply_transport
 
-from . import missing_answer, run
+from . import loop, missing_answer, recv_api, run, session
+from .obligations import POLICY_ENV
 
 MAX_TURN_SECONDS = 1800.0
 TOOLS = "view,grep,glob,create,edit,apply_patch"  # no shell, no web, no agents
@@ -92,12 +97,12 @@ class CopilotStart:
     def __init__(self, store, agent: str, *, max_seconds: float = MAX_TURN_SECONDS, **stream_options) -> None:
         self._store, self._agent, self._options = store, agent, stream_options
         self._home = store.state_dir / "copilot-home" / agent / uuid.uuid4().hex
-        self._timer = threading.Timer(max_seconds, self._stop)
+        self._timer = threading.Timer(max_seconds, self._time_up)
         self._timer.daemon = True
         self._proc = None
         self._job: git_job.GitJob | None = None
         self._made: os.stat_result | None = None  # which folder this start made and has not removed yet
-        self._used = self._login_error = False
+        self._used = self._login_error = self.too_long = False
         self._no_model_call: list[bool] = []  # one for each result line
         self.problem = ""  # a set-up problem: the turn did not take place, and the user has to do something
         self.gone = True  # nothing of this start is alive any more; False also when that is not known
@@ -131,6 +136,8 @@ class CopilotStart:
             self.problem = NO_LOGIN_HELP
         if self.gone and self._made:
             self._remove_home()
+        elif self._made:
+            _say(f"GitHub Copilot CLI may still be running, so this folder of it stays: {self._home}")
         return self.gone
 
     def _remove_home(self) -> None:
@@ -147,6 +154,10 @@ class CopilotStart:
                 pass
             time.sleep(0.1)
         _say(f"folder stays, not removable or not this start's own: {self._home}")
+
+    def _time_up(self) -> None:
+        self.too_long = True
+        self._stop()
 
     def _stop(self) -> None:
         stopped = False
@@ -213,3 +224,132 @@ class _CopilotStream(run._ProcStream):
             for line in lines:
                 self._start._note(line)
                 yield line
+
+
+_PROMPT = """You are {agent}. {sender} asks you the question below.
+
+Write your whole answer into exactly this file: {draft}
+The text of that file is sent as your answer when you finish; what you only say here reaches nobody. You can read this
+project. You cannot run commands, write any other file, or send anything yourself.
+{lessons}
+Subject: {subject}
+
+{body}
+"""
+
+
+def _refused_start() -> str:
+    if os.name != "nt":
+        return "GitHub Copilot CLI is supported on Windows only"
+    if os.environ.get(POLICY_ENV):
+        return f"{POLICY_ENV} is set, and answers checked under that policy are not supported with GitHub Copilot CLI"
+    return refused_environment(os.environ)
+
+
+def answer_question(store, agent: str, request_id: str, state, argv: list[str], **options) -> tuple[int, str]:
+    """Answer the question on `request_id`; gives the exit code and its reason.
+
+    The question leaves the queue only when an answer to it is stored, when its request is closed, or when the
+    attempts are used up. In every other case it stays there for the next start."""
+    if why := _refused_start():
+        _say(why)
+        return 2, "copilot_start_refused"
+    try:
+        return _answer(store, agent, request_id, state, argv, **options)
+    except KeyboardInterrupt:
+        _say("interrupted. If no answer was sent yet, the question stays in the queue, and a started attempt counts")
+        raise
+    except OSError as exc:  # nothing is started when the attempt or the ID could not be saved
+        _say(f"stopped, because agenttalk's own files could not be read or written: {exc}")
+        return 1, "copilot_store_error"
+
+
+def _answer(store, agent, request_id, state, argv, *, max_wall: float, max_attempts: int, stream_options=None,
+            sleep=time.sleep, **drive_options) -> tuple[int, str]:  # fmt: skip
+    deadline = time.monotonic() + max_wall  # for the question to arrive; the turns have their own limits
+    while True:
+        store.write_heartbeat(agent)
+        env = recv_api.poll(store, agent, scoped_request_id=request_id)
+        record, scoped = env["record"], env["scoped"]
+        if record and _answered(store, agent, record):
+            return 0, "answered"
+        if scoped["closed"] or scoped["superseded"]:
+            if record:
+                recv_api.commit(store, agent, record)
+            _say(f"request {request_id} is closed, so nothing was started")
+            return 1, "one_shot_request_not_driven"
+        if record is None:
+            if time.monotonic() >= deadline:
+                _say(f"no question arrived on request {request_id}")
+                return 1, "one_shot_request_not_driven"
+            sleep(2)
+            continue
+        offered = loop._with_reply_draft(store, agent, record) if record["kind"] == "question" else record
+        if "reply_draft" not in offered:
+            _say(f"GitHub Copilot CLI answers plain questions only; this {record['kind']} stays in the queue")
+            return 2, "copilot_message_refused"
+        attempt_id = uuid.uuid4().hex[:12]
+        # A new name for each attempt: a Copilot that a crashed wrapper left running cannot write into a new answer.
+        draft = Path(offered["reply_draft"]["path"]).with_suffix(f".{attempt_id}.md")
+        offered["reply_draft"] = {"path": str(draft)}
+        if why := refused_draft(draft):
+            _say(why)
+            return 2, "copilot_start_refused"
+        before = store.attempt_record(agent, record["id"])
+        tried = (before or {}).get("attempts_started") or 0
+        if tried >= max_attempts:
+            # Not store.dead_letter: it moves the cursor of the whole inbox, past other unread messages.
+            recv_api.commit(store, agent, record)
+            missing_answer.notify(store, agent, record, gate=None, told=None, sleep=sleep)
+            store.clear_attempt(agent, record["id"])
+            _say(f"no answer after {tried} attempts, so the question was set aside")
+            return 1, "copilot_attempts_used"
+        session.reset_conversation(state, str(uuid.uuid4()))
+        session.save_session(store, agent, state)
+        store.record_attempt_start(agent, record, attempt_id=attempt_id, at=loop._iso_now())
+        outcome, start = _one_turn(store, agent, record, draft, state, argv, stream_options or {}, drive_options)
+        if start.problem and not outcome.ok:
+            _say(f"{start.problem}. The question stays in the queue")
+            store.clear_attempt(agent, record["id"])  # no turn took place, so no attempt is used
+            if before:
+                ledger = store.dead_letter_attempts(agent)
+                ledger["messages"][record["id"]] = before
+                store._write_attempts(agent, ledger)
+            return 1, "copilot_set_up_problem"
+        if outcome.ok and loop._deliver_reply_draft(store, agent, offered) == "reply_unsent":
+            _say("the answer could not be sent and was kept; the question stays in the queue")
+            return 1, "reply_unsent"
+        if _answered(store, agent, record):
+            return 0, "answered"
+        if not start.gone:
+            _say("a program of this turn may still be running: no new attempt, and the question stays in the queue")
+            return 1, "copilot_still_running"
+        why = "it took too long and was stopped" if start.too_long else outcome.summary or "the answer file is missing"
+        _say(f"attempt {tried + 1} of {max_attempts} gave no answer: {why}")
+        if tried + 1 < max_attempts:
+            sleep(5 * (tried + 1))
+
+
+def _answered(store, agent: str, record: dict) -> bool:
+    """Whether an answer is stored, whoever sent it and however the turn ended. If so, the question is done."""
+    if not reply_transport.landed_reply_exists(store, agent=agent, record=record):
+        return False
+    recv_api.commit(store, agent, record)
+    store.clear_attempt(agent, record["id"])
+    return True
+
+
+def _one_turn(store, agent, record, draft, state, argv, stream_options, drive_options):
+    lessons = lesson_context.render_prompt_section(lesson_context.select_for_record(store, record))
+    prompt = _PROMPT.format(agent=agent, sender=record["from"], draft=draft, subject=record.get("subject") or "",
+                            body=record["body"], lessons=f"\n{lessons}\n" if lessons else "")  # fmt: skip
+    start = CopilotStart(store, agent, **stream_options)
+    # The drive's own prompt tells an agent to run agenttalk commands, which Copilot must not do here.
+    drive = run.make_drive(
+        store, agent, "copilot", state, argv, **drive_options,
+        spawn=lambda command, _prompt: start([*command, *launch_args(draft, state.conversation_id)], prompt),
+    )  # fmt: skip
+    try:
+        return drive(record), start
+    finally:
+        start.finish()

@@ -1786,6 +1786,18 @@ Capital letters count; the apostrophe may be straight or curly.
 
 **Limits to know**
 
+- **GitHub Copilot CLI answers one question per start, on Windows.** Use
+  `agenttalk wrap --for <agent> --cli copilot --loop --one-shot --to-request <id> -- <full path of copilot.exe>`.
+  The `copilot` command that npm installs is a script and is refused; `npm root -g` prints the folder that holds
+  `@github\copilot\node_modules\@github\copilot-win32-x64\copilot.exe`. Tasks, reviews and the other loop modes are
+  refused and stay in the queue.
+  - Copilot can read the project folder and write one file, its answer, which the wrapper sends. It has no shell. After
+    three attempts without an answer the question is set aside and the asker gets a notice.
+  - Each start has a new, empty Copilot settings folder: your own Copilot settings, approvals and tool servers do not
+    count. Give a model after `--`: `-- <copilot.exe> --model <name>`.
+  - If the wrapper itself is ended by force, Copilot can go on running: end it in the Task Manager. Its settings
+    folder is then left in `.agenttalk\state\copilot-home\<agent>\`, and you can remove it once Copilot has ended.
+    Unfinished answers stay in `.agenttalk\state\reply-drafts\<agent>\` and are never sent.
 - **One-time launches do not wait.** `wrap --one-shot` behaves as before, for Claude and for Codex. Seats
   under a commit-gate policy (the policy that enforces replies) wait too, also for a message that owes an
   answer (#1258).

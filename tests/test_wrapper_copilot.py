@@ -253,8 +253,14 @@ def test_streamed_text_and_shell_output_become_events_of_their_own():
     assert (EventType.TOOL_OUTPUT_DELTA, None) in kinds
 
 
-@pytest.mark.parametrize("mode", [[], ["--loop"]], ids=["plain", "loop"])
-def test_wrap_still_refuses_to_start_copilot(tmp_path, monkeypatch, capsys, mode):
+ONE = ["--loop", "--one-shot", "--to-request", "q-1"]
+
+
+@pytest.mark.parametrize(("mode", "tail"), [
+    ([], []), (["--loop"], []), ([*ONE, "--model", "m"], []), ([*ONE, "--effort", "low"], []), (ONE, ["--allow-all"]),
+    (ONE, ["--yolo"]), (ONE, ["--model", "--yolo"]), (ONE, ["--model"]), (ONE, ["--resume=x"]), (ONE, ["-p", "x"]),
+])  # fmt: skip
+def test_wrap_refuses_every_other_way_to_start_copilot(tmp_path, monkeypatch, capsys, mode, tail):
     Store(tmp_path).init(["alpha", "beta"])
 
     def _spawned(*_args, **_kwargs):
@@ -263,8 +269,9 @@ def test_wrap_still_refuses_to_start_copilot(tmp_path, monkeypatch, capsys, mode
     monkeypatch.setattr(run, "_ProcStream", _spawned)
     monkeypatch.setattr(run.subprocess, "Popen", _spawned)
     try:
-        code = cli.main(["--root", str(tmp_path), "wrap", "--for", "beta", "--cli", "copilot", *mode, "--", "copilot"])
+        code = cli.main(["--root", str(tmp_path), "wrap", "--for", "beta", "--cli", "copilot", *mode, "--", "copilot",
+                         *tail])
     except SystemExit as stop:
         code = stop.code
     assert code == 2
-    assert "copilot" in capsys.readouterr().err
+    assert "GitHub Copilot CLI" in capsys.readouterr().err

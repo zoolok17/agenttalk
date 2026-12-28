@@ -109,6 +109,8 @@ def build_turn(state: SessionState, prompt: str) -> TurnSpec:
                 if (state.turns == 0 or not state.resume_available)
                 else ["--resume", state.claude_session_id])
         return TurnSpec(["-p", *_CLAUDE_STREAM, *cont], stdin=prompt, note="claude stream-json")
+    if state.cli == "copilot":
+        return TurnSpec([], stdin=prompt, note="copilot new session")  # copilot_turn adds the options of its start
     raise ValueError(f"no wrapper session policy for cli {state.cli!r}")
 
 

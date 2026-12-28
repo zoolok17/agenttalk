@@ -17192,6 +17192,8 @@ def inject_model_flags(argv: list[str], cli: str, model: str | None,
     argv = list(argv)
     warnings: list[str] = []
     if cli not in ("codex", "claude"):
+        if model or effort:
+            warnings.append(f"model and effort from supervisor.json are not used with {cli}; give them after `--`")
         return argv, warnings
     v_model, mw = _sup.validate_model(model, source="inject")
     if mw:
@@ -17530,6 +17532,10 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
         return True
 
     state = wsession.load_session(store, agent, cli)
+    if cli == "copilot" and state.cli != cli:
+        sys.stderr.write(f"agenttalk wrap: {agent!r} has a saved {state.cli} session, which a Copilot start would "
+                         "replace: use another agent name for Copilot\n")
+        return _wrapper_exit(2, "copilot_start_refused")
     # v0.75.0 runtime fingerprint: reconcile the EFFECTIVE launch (model, effort)
     # against the persisted baseline AFTER load, then PERSIST immediately — BEFORE
     # make_drive — so the early-return path (a make_drive ValueError) cannot lose
@@ -17571,6 +17577,30 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             store, agent, state, save_and_settle,
             owner_check=lambda: wrapper_run.is_active_wrapper(store, agent, wrapper_generation),
             lifecycle_log=lifecycle_log)
+    if cli == "copilot":
+        from .wrapper import copilot_turn
+
+        try:
+            marker = store.read_launch_request(one_shot_request_id) or {}
+            wait_limit = float(int(marker.get("timeout_seconds") or 1800))
+        except (OSError, TypeError, ValueError):
+            wait_limit = 1800.0
+        try:
+            code, reason = copilot_turn.answer_question(
+                store, agent, one_shot_request_id, state, base_argv,
+                max_wall=wait_limit, max_attempts=k_poison,
+                stream_options={"startup_health": health_writer, "on_spawn": runtime_writer.active,
+                                "on_exit": lifecycle_log.child_exited,
+                                "on_launcher_exit": runtime_writer.launcher_exited},
+                sender=sender, min_interval=min_interval, render=render, health_writer=health_writer,
+                runtime_writer=runtime_writer, lifecycle_log=lifecycle_log, wrapper_generation=wrapper_generation)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                health_writer.crashed_or_exited(reason_code="wrapper_exited")
+            raise
+        if code == 0:
+            runtime_writer.idle()
+        return _wrapper_exit(code, reason)
     # The optional turn journal: built here (no I/O), started just before the loop.
     journal = None
     if turn_events and one_shot_request_id is None:

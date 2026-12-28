@@ -918,6 +918,9 @@ def _launch_cli_remediation(cli: str, *, is_windows: bool) -> str:
                     "or set AGENTTALK_CODEX to it")
         return ("pass the full path of codex after --, or set AGENTTALK_CODEX to it "
                 "('command -v codex' prints it)")
+    if cli == "copilot":
+        return ("pass the full path of copilot.exe after -- (with npm: below the folder that 'npm root -g' prints, "
+                "in @github\\copilot\\node_modules\\@github\\copilot-win32-x64)")
     return f"pass the full path of the {cli} executable after --"
 
 
