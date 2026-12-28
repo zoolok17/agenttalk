@@ -156,3 +156,17 @@ def test_a_question_sent_back_is_not_reported_when_the_askers_turn_ends(tmp_path
     turns(store)
 
     assert notes(store) == []
+
+
+@pytest.mark.parametrize("again", ["alpha", "gamma"])
+def test_two_askers_under_one_number_are_each_told(tmp_path, again):
+    store = team(tmp_path, "beta", "gamma")
+    for asker in ("alpha", "gamma"):
+        say(store, asker, "beta", "question")
+        turns(store, lambda record: say(store, "beta", record["from"], "message"))
+    question = say(store, again, "beta", "question")
+
+    turns(store)
+
+    assert [(m.recipient, m.meta["missing_answer_message_id"]) for m in store.valid_messages()
+            if m.kind == "note"] == [(again, question.id)]
