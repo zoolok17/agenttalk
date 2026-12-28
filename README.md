@@ -469,8 +469,9 @@ in the technical reference.
     folder (a git worktree) for one piece of work; an advisory lane assigned
     with `--advisory --no-worktree --worktree-waiver-reason <reason>` creates
     neither. `lane abandon` ordinarily removes that
-    folder if it is clean and idle. Neither `lane abandon` nor `lane gc --delete`
-    (a separate cleanup with its own checks) deletes the branch. When the
+    folder if it is clean and idle. Lane clean-up (gc, abandon) never deletes the
+    branch: neither `lane abandon` nor `lane gc --delete` (a separate cleanup with
+    its own checks) does. When the
     checks pass (with `lane abandon`, only if you add `--delete-branch`), they
     print a `git -C <repo> branch -d -- <branch>` command for you to run after
     checking who uses the branch. Git then checks the branch's upstream if one

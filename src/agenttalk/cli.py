@@ -7532,16 +7532,18 @@ _LANE_BRANCH_DELETE_GUIDANCE = (
 def _lane_publication_hold(lane: dict, store=None) -> str | None:
     if not lane_mod.publication_pending(lane):
         return None
-    hold = "the lane's delivery is unfinished or its publication marker is damaged. Run `lane status`, then "
+    hold = "the lane's delivery is unfinished or its publication marker is damaged. Run `lane status`"
     try:  # #894: offer only the step this state accepts (`recover` refuses a written final, `deliver` a damaged mark)
         state = _lane_recovery_diagnosis(store, lane)[0] if store is not None else None
     except (OSError, lane_mod.LaneError):
         state = None
+    if state == "final_pending_marker" and _lane_row_delivery_unlocatable(store, lane):
+        return f"{hold}; its final record is written, but no step finishes it: {_LANE_CANNOT_COMPLETE_REPORT}."
     if state == "final_pending_marker":
-        return hold + "`lane deliver`; its final record is already written, so delivering finishes it."
+        return hold + ", then `lane deliver`; its final record is already written, so delivering finishes it."
     if state in ("marker_corrupt", "transaction_invalid"):
-        return hold + "`lane recover --id <lane> --reason <why>`, which makes the lane active again."
-    return hold + ("`lane recover --id <lane> --reason <why>`, then `lane deliver` or `lane abandon`. "
+        return hold + ", then `lane recover --id <lane> --reason <why>`, which makes the lane active again."
+    return hold + (", then `lane recover --id <lane> --reason <why>`, then `lane deliver` or `lane abandon`. "
                    "If `recover` refuses, run `lane deliver`.")
 
 
@@ -7575,6 +7577,11 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
                        "lane is left alone")
     if lane is None:  # #841: the branch checks never vouch for a checkout no lane records
         return False, "no lane record; checkout ownership is not verified"
+    if not (lane.get("worktree_path") or lane.get("worktree_toplevel_canonical")):  # nor a row that names none
+        return False, ("the lane record names no checkout folder, so this checkout is not proven to be the lane's "
+                       "and was left alone; " + _lane_by_hand(worktree_path, "if it really is this lane's: inspect "
+                       "it, save any ignored files, then remove it yourself with `git worktree remove` (naming that "
+                       "folder)"))
     probe = dict(lane or {"lane_id": lane_id})
     probe["lane_id"] = lane_id  # the key: a no-op for a record that passed the check above
     probe["worktree_path"] = worktree_path
