@@ -518,9 +518,10 @@ def load(store, name: str, *, registry: RegistryHashes, now: datetime | None = N
                 continue
             else:
                 latest = view["latest"]
-                if _retracted_by_loader(latest) or not kn.is_curated(latest):
+                if _retracted_by_loader(latest) or not (kn.is_curated(latest) or _matches(latest, lesson)):
                     action = "published"                    # reopen our own retraction, or finish a cut-short load
-                elif _matches(latest, lesson) and latest.get("domain_definition_hash") == hashes[1]:
+                elif (kn.is_curated(latest) and _matches(latest, lesson)    # same text, cut short: confirmed below,
+                      and latest.get("domain_definition_hash") == hashes[1]):   # with the dates it already has
                     report.unchanged.append(key)
                     keys[key] = _ledger_entry(latest, lesson.source_hash, _STATE_LOADED)
                     continue

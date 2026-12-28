@@ -1,7 +1,10 @@
 """A changed description of an area must not make lessons disappear without a word (#1388)."""
 from __future__ import annotations
 
+import contextlib
 import json
+import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -183,3 +186,72 @@ def test_an_outside_pack_is_counted_and_loading_it_again_brings_it_back(tmp_path
 def test_a_damaged_areas_file_does_not_stop_the_pack_list(root: Path, capsys) -> None:
     (Store(root).dir / "domains.json").write_text("{broken", encoding="utf-8")
     assert "2 live" in _pack_list(root, capsys)
+
+
+def _dates(root: Path) -> dict:
+    views = kn.current_view(kn.read_events(Store(root))[0])
+    return {key: (note["lesson"]["review_after"], note["lesson"]["expires_at"], kn.is_curated(note))
+            for (_, key), note in views.items()}
+
+
+def _repair(root: Path, day: tuple[int, int, int]):
+    return kp.load(Store(root), "demo", registry=cli._kn_pack_registry(Store(root)),
+                   now=kp.datetime(*day, tzinfo=kp.timezone.utc))
+
+
+@pytest.mark.parametrize("written", [1, 2, 3, 4])
+def test_a_repair_stopped_after_any_write_and_run_later_keeps_the_dates(tmp_path: Path, root: Path, monkeypatch,
+                                                                        written: int) -> None:
+    class Stopped(Exception):
+        pass
+
+    old = _store(tmp_path / "old")
+    kp.load(Store(old), "demo", registry=cli._kn_pack_registry(Store(old)),
+            now=kp.datetime(2025, 1, 1, tzinfo=kp.timezone.utc))  # long expired by the day of the repair
+    _areas(old, process_owner="dev")
+    before = _dates(old)
+    whole = tmp_path / "whole"
+    shutil.copytree(old, whole)
+    _repair(whole, (2027, 6, 1))
+    assert _dates(whole) == before
+
+    real, writes = kn.write_event_locked, []
+
+    def stopping(store, event):
+        if len(writes) == written:
+            raise Stopped
+        writes.append(event)
+        real(store, event)
+
+    monkeypatch.setattr(kn, "write_event_locked", stopping)
+    if written < 4:
+        with pytest.raises(Stopped):
+            _repair(old, (2027, 6, 1))
+    else:  # every event written, stopped before the loader's own record of it
+        monkeypatch.setattr(kp, "_write_ledger", lambda *_: (_ for _ in ()).throw(Stopped()))
+        with contextlib.suppress(Stopped):
+            _repair(old, (2027, 6, 1))
+    monkeypatch.undo()
+    monkeypatch.setattr(kp, "PACKS_DIR", tmp_path / "packs")
+    _repair(old, (2027, 7, 1))
+    assert _dates(old) == _dates(whole)
+
+
+@pytest.mark.parametrize("limit", [("--limit", "0"), ("--limit", "1"), ()])
+def test_the_steps_in_the_hint_show_the_left_out_lesson_and_its_newest_text(root: Path, capsys, limit) -> None:
+    _team_lesson(root, "ours")
+    assert _run(root, "knowledge", "publish", "--from", "dev", "--type", "lesson", "--key", "ours", "--scope",
+                "process", "--trigger", "t", "--evidence-ref", "e", "--review-after", "2099-01-01",
+                "--expires-at", "2100-01-01", "-m", "a newer migration rule nobody has confirmed") == 0
+    _areas(root, process_owner="dev")
+    out = _search(root, capsys, "--type", "lesson", *limit)
+    assert HINT in out
+    assert "--include-stale and no --limit" in out
+    assert "ours" in _search(root, capsys, "--type", "lesson", "--include-stale")
+    # the command as printed, with the two placeholders filled in
+    command = re.search(r"knowledge search (--include-uncurated [^.]*?) -- <key>\.", out).group(1)
+    argv = command.replace("<domain>", PROCESS).replace("<key>", "ours").split()
+    capsys.readouterr()
+    assert _run(root, "knowledge", "search", *argv, "--", "ours") == 0
+    assert "a newer migration rule nobody has confirmed" in capsys.readouterr().out
+    assert out.index("--include-uncurated") < out.index("knowledge curate verify")

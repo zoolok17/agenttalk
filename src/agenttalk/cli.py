@@ -10837,8 +10837,9 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
         unverified_limit = 0
         area_changed = selected["area_changed_count"] if action == "search" else 0
         area_hint = (f"{area_changed} matching lesson(s) left out: the description of their area changed. "
-                     "See them with --include-stale; confirm with knowledge curate verify, or for a shipped "
-                     "pack run knowledge pack load <name>.")
+                     "Search again with --include-stale and no --limit to list them. Read one's newest text first: "
+                     "knowledge search --include-uncurated --include-stale --domain <domain> --key <key> -- <key>. "
+                     "Then confirm it with knowledge curate verify; shipped packs: knowledge pack load <name>.")
         hint_search = (action == "search" and type_filter in (None, kn.TYPE_LESSON)
                        and not exclude_lessons and output_schema != "legacy"
                        and not getattr(args, "include_uncurated", False)
