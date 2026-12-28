@@ -1470,10 +1470,12 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                     except Exception as exc:  # any ordinary error at the last look: could not check (#941)
                         if not unchecked and not isinstance(exc, (OSError, ValueError, TypeError)):
                             raise  # from the removal itself, which may have begun: never reported as kept (as before)
-                        window_error = _use_check_failure(exc)
+                        window_error = _use_check_failure(exc) if unchecked else _exception_text(exc)
                     if window_error is not None:
                         if removal is None:
-                            result, reason, unchecked = "FAILED", window_error, True
+                            # no result, but the delete had begun (unchecked is off): part of it may be gone
+                            result, reason = "FAILED" if unchecked else "stopped", window_error
+                            unchecked = True
                         elif result == "stopped":
                             reason = f"{reason}; {window_error}"
                         else:

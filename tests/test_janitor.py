@@ -2609,7 +2609,7 @@ def test_943_partial_removal_reports_started(tmp_path, monkeypatch, capsys, mode
 
         monkeypatch.setattr(os, "unlink", refuse_held)
     monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
-    monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root: t["cfg"]))
+    monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root, **_: t["cfg"]))
     try:
         assert main(["--root", str(t["cfg"].repo), "janitor", "--apply"]) != 0
         text = capsys.readouterr().out
@@ -2635,7 +2635,7 @@ def test_943_unconfirmable_delete_reports_started_without_reason_guess(tmp_path,
 
     monkeypatch.setattr(janitor, "_rmtree", silent_delete)
     monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
-    monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root: t["cfg"]))
+    monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root, **_: t["cfg"]))
     monkeypatch.setattr(janitor, "build_report", lambda cfg, listing=None: report)
     assert main(["--root", str(t["cfg"].repo), "janitor", "--apply"]) != 0
     text = capsys.readouterr().out
@@ -2643,6 +2643,27 @@ def test_943_unconfirmable_delete_reports_started_without_reason_guess(tmp_path,
     assert "removal started and stopped" in text
     assert "could not confirm it is gone" in text
     assert "remove it yourself" not in text
+
+
+@pytest.mark.parametrize("error", [OSError, ValueError, TypeError])
+def test_943_a_delete_that_broke_off_before_it_returned_is_not_called_kept(tmp_path, monkeypatch, capsys, error):
+    from agenttalk.cli import main
+
+    t = _stale_scratch_task(tmp_path)
+    report = janitor.build_report(t["cfg"])
+
+    def broke_off(path):
+        (path / "old.txt").unlink()
+        raise error("broke off")
+
+    monkeypatch.setattr(janitor, "remove_plainly", broke_off)
+    monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
+    monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root, **_: t["cfg"]))
+    monkeypatch.setattr(janitor, "build_report", lambda cfg, listing=None: report)
+    assert main(["--root", str(t["cfg"].repo), "janitor", "--apply"]) != 0
+    text = capsys.readouterr().out
+    assert "removal started and stopped" in text and "broke off" in text
+    assert "kept, not removed, and not checked" not in text and "anything is using it" not in text
 
 
 @pytest.mark.parametrize("failure", ["os", "value", "type", "fence", "refused"])
@@ -2682,7 +2703,7 @@ def test_943_window_error_preserves_removal_outcome(tmp_path, monkeypatch, capsy
             raise PermissionError(13, "delete broke", str(path / "unfinished.txt"))
         monkeypatch.setattr(janitor, "_rmtree", fail_delete)
     monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
-    monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root: cfg))
+    monkeypatch.setattr(janitor.JanitorConfig, "load", classmethod(lambda cls, root, **_: cfg))
     monkeypatch.setattr(janitor, "build_report", lambda cfg, listing=None: report)
     assert main(["--root", str(cfg.repo), "janitor", "--apply"]) != 0
     text = capsys.readouterr().out
