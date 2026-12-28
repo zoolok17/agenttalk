@@ -12,8 +12,9 @@
     the checks, and `branch_delete_command` holds the printed command. The text output drops `branch-delete=` and
     says "branch kept" with the reason instead.
   - A checkout that no lane records is now always kept, even when the branch checks pass. So is one whose lane
-    record names no checkout folder (an older record can lack it): gc says so and gives the step to remove it by
-    hand, after saving any files Git ignores there.
+    record names no checkout folder (an older record can lack it), or names a different folder than the one Git
+    shows for the lane: gc says so and gives the step to remove it by hand, after saving any files Git ignores
+    there.
   - For an unfinished delivery, `lane gc` now names only the step that works (#894): `lane deliver` when the final
     record is already written, and `lane recover` with no `lane deliver` when the delivery mark is damaged. When
     the written final names a checkout that cannot be found, it says that no step finishes it and to report it.
