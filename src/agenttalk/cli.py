@@ -3310,7 +3310,7 @@ def cmd_rescind(args: argparse.Namespace) -> int:
                              f"  delivered=[{', '.join(recipients[:index + 1])}]\n"
                              f"  missed=[{', '.join(recipients[index + 1:])}]\n")
             if recipients[index + 1:]:
-                sys.stderr.write("  Please run the same rescind again.\n")
+                sys.stderr.write("  Please run the same rescind again. Those who already have it get a second copy.\n")
             return 2
         except store_mod.LockContention as exc:
             if not index:
@@ -3319,7 +3319,7 @@ def cmd_rescind(args: argparse.Namespace) -> int:
                 f"agenttalk rescind: partial — copy for {r!r} failed: {_partial_send_failure(exc)}\n"
                 f"  delivered=[{', '.join(recipients[:index])}]\n"
                 f"  missed=[{', '.join(recipients[index:])}]\n"
-                "  Please run the same rescind again.\n")
+                "  Please run the same rescind again. Those who already have it get a second copy.\n")
             return 2
         if not args.quiet:
             print(render(msg, header=f"AGENTTALK :: RESCIND  {sender} -> {r}"))
@@ -20909,7 +20909,8 @@ def cmd_end(args: argparse.Namespace) -> int:
                              f"  delivered=[{', '.join(others[:index + 1])}]\n"
                              f"  missed=[{', '.join(others[index + 1:])}]\n")
             sys.stderr.write("  The transcript has not been saved; " + (
-                "run end again to send the missing copies and save it.\n" if others[index + 1:] else
+                "run end again to send the missing copies and save it. Those who already have it get a second copy.\n"
+                if others[index + 1:] else
                 "run agenttalk transcript to save it without sending.\n"))
             return 2
         except store_mod.LockContention as exc:
@@ -20919,7 +20920,8 @@ def cmd_end(args: argparse.Namespace) -> int:
                 f"agenttalk end: partial — copy for {other!r} failed: {_partial_send_failure(exc)}\n"
                 f"  delivered=[{', '.join(others[:index])}]\n"
                 f"  missed=[{', '.join(others[index:])}]\n"
-                "  The transcript has not been saved; run end again to send the missing copies and save it.\n")
+                "  The transcript has not been saved; run end again to send the missing copies and save it."
+                " Those who already have it get a second copy.\n")
             return 2
     out = tx.export(store, fmt="md")
     print(f"agenttalk: ended session, transcript at {out}")
