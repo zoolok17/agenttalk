@@ -2330,8 +2330,9 @@ old one (checked both ways). To start
 fresh: make sure it has no unfinished work, relay your human's decision as in W11, and wait until
 your human confirms it ended. Change its `--effort` one step in the start script (for example
 `medium` to `high`), then run the script.
-Reset because the seat is mixing up tasks or citing something already corrected, not
-just because a task ended.
+Reset because the seat is mixing up tasks or citing something already corrected, or because
+its next task is a new subject and its history is long, not just because a task ended. See
+[Long conversations and long pauses](OPERATIONS.md#long-conversations-and-long-pauses).
 
 **The handover note, every two hours,** goes in `<team>/handover/<date-time>.md`. It
 says, in plain words: what was done, what is in progress and with whom, what is

@@ -59,6 +59,7 @@ assume the first command found on `PATH` is the team's runtime.
 - [A message file is damaged](#a-message-file-is-damaged)
 - [Back up and restore](#back-up-and-restore)
 - [Move a team to another computer](#move-a-team-to-another-computer)
+- [Long conversations and long pauses](#long-conversations-and-long-pauses)
 - [Find logs and scheduled tasks](#find-logs-and-scheduled-tasks)
 - [Clean up scratch files](#clean-up-scratch-files)
 
@@ -1975,6 +1976,37 @@ the owner three lists: what was compared and equal, what was carried over withou
 again), and what was left behind or not looked at (with the backup from step 2).
 The owner decides what is deleted, one named piece at a time. The transfer folder `$Move` is one of these pieces: it
 holds every message.
+
+## Long conversations and long pauses
+
+**What costs.** At each step the model reads the whole conversation again, so the longer it is, the more every step
+takes. `status` shows each wrapped agent's size as `conversation=`. It adds `WARN` above 150,000 tokens for Claude and
+190,000 for Codex (`conversation_warn_tokens` in `supervisor.json` changes that). Without a token reading it counts
+turns instead, warns above 300, and that count goes on after a fresh start.
+
+**When to start an agent fresh:** its next task is a new subject. A good moment is after a pause longer than the cache
+lasts (below), because the history is then written again anyway. Ask while no message waits for it, then send the task:
+
+```powershell
+& $ToolPy -I -m agenttalk --root $Project status
+& $ToolPy -I -m agenttalk --root $Project session fresh --for builder-1 --from lead --reason "new task"
+```
+
+Use your own names; only the agent itself, a lead or the liaison may ask. `status` shows `fresh=pending`, then
+`fresh=applied`. The agent keeps its files, instructions, messages and the team's knowledge notes, and forgets the
+conversation. So the next order must name the notes it has to read.
+
+**How long the cache lasts (Claude).** The cache is the conversation the model service keeps ready. It lasts one hour
+on a Claude subscription within the plan's included usage, and five minutes past it, with an API key or with a cloud
+provider. To ask for one hour, which costs more to write, set `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` in the environment the
+agent is started from (Claude Code 2.1.242 or later). An agent started with `--setting-sources project` does not read
+your personal settings file. See [Claude Code's page on prompt caching](https://code.claude.com/docs/en/prompt-caching).
+
+**How to count it.** Add `--turn-events` to the agent's `wrap --loop` command, or set `AGENTTALK_TURN_EVENTS=1` where it
+is started, and restart it. Each turn's start names its message; its end holds input, output, cache read and cache write
+tokens (Claude only; none for Codex). [Find logs](#find-logs-and-scheduled-tasks) says where the files are.
+
+**Send fewer, fuller messages.** A wrapped agent gives each message a turn of its own, and each turn reads the history.
 
 ## Find logs and scheduled tasks
 
