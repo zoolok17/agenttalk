@@ -333,6 +333,8 @@ def test_checkpoint_save_preserves_partial_snapshot_on_malformed_bus_state(
     assert saved["context"]["pct"] == 78.4
     assert saved["bus"] == {
         "unread": None,
+        "unread_messages": None,
+        "unread_control": None,
         "owed_out": [],
         "owed_in": [],
         "reply_waiting": [],
@@ -602,6 +604,8 @@ def test_truncated_checkpoint_does_not_report_prefix_as_total(tmp_path, monkeypa
     saved = checkpoint.read_checkpoint(store, "alpha")
     assert saved["bus"]["truncated"] is True
     assert saved["bus"]["unread"] is None
+    assert saved["bus"]["unread_messages"] is None
+    assert saved["bus"]["unread_control"] is None
     if background == "answered":
         assert [item["id"] for item in saved["bus"]["owed_in"]] == ["q-answered"]
     # The existing truncated marker qualifies every retained list as partial.

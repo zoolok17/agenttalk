@@ -1048,7 +1048,7 @@ def test_api_state_unwrapped_fresh_heartbeat_stays_raw_unknown(tmp_path: Path) -
         alpha = next(a for a in root["agents"] if a["name"] == "alpha")
         assert set(alpha) == {
             "name", "last_seen", "last_seen_age_seconds", "health",
-            "unread", "sent", "received",
+            "unread", "unread_messages", "unread_control", "sent", "received",
         }
         assert alpha["health"]["state"] == "unknown"
         assert 0 <= alpha["last_seen_age_seconds"] <= 120
@@ -1071,7 +1071,7 @@ def test_api_state_unwrapped_stale_heartbeat_stays_raw_unknown(tmp_path: Path) -
         alpha = next(a for a in root["agents"] if a["name"] == "alpha")
         assert set(alpha) == {
             "name", "last_seen", "last_seen_age_seconds", "health",
-            "unread", "sent", "received",
+            "unread", "unread_messages", "unread_control", "sent", "received",
         }
         assert alpha["health"]["state"] == "unknown"
         assert alpha["last_seen_age_seconds"] > 120

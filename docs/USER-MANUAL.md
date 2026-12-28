@@ -363,6 +363,12 @@ agenttalk status
 agenttalk status --json
 ```
 
+`status` and `whoami` show unread messages and notices separately. A notice
+means someone is writing a reply or reporting progress. In JSON, `unread`
+is still the total. Use `unread_messages` to check for messages and
+`unread_control` to count notices. Checking these counts leaves the read
+position unchanged.
+
 Use `recv` to peek and `drain` to consume:
 
 ```powershell
@@ -770,7 +776,8 @@ for an ordinary read or when no Git checkout is found. Resume text still shows
 unavailable Git fields as `unknown`.
 
 If the bounded bus scan is incomplete, the saved `bus.truncated: true` means
-every bus list may be incomplete or out of date, and `bus.unread` is null (unknown).
+every bus list may be incomplete or out of date. The three counts
+`bus.unread`, `bus.unread_messages` and `bus.unread_control` are null (unknown).
 Empty lists do not mean there is no work; a listed question may already have
 been answered if its reply was not scanned. `checkpoint show`, `checkpoint resume`
 and the session-start text label those lists "may be incomplete or out of date"

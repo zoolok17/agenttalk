@@ -1980,6 +1980,19 @@ class CompactMoveError(OSError):
         self.records = records
 
 
+def unread_counts(messages: list[Message] | None, agent: str, cursor: str) -> dict[str, int | None]:
+    """Count a validated snapshot after the saved position. None means the count is unknown."""
+    if messages is None:
+        return {"unread": None, "unread_messages": None, "unread_control": None}
+    total = notices = 0
+    for message in messages:
+        if message.recipient == agent and message.id > cursor:
+            total += 1
+            if message.kind in CONTROL_KINDS:
+                notices += 1
+    return {"unread": total, "unread_messages": total - notices, "unread_control": notices}
+
+
 class Store:
     on_lock_wait: Callable[[], None] | None = None  # called after each lost part of a longer wait: a sign of life
 

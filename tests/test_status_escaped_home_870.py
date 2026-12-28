@@ -20,7 +20,8 @@ def test_real_escaped_warnings_hide_home_but_show_personal_preserves_it(tmp_path
     assert note is not None
     advice = cli._drain_advice(host)
     status_advice = cli._status_warnings(
-        [{"name": host, "unread": 1, "cursor": None, "capacity": {"state": "observed"}}], {host}
+        [{"name": host, "unread": 1, "unread_messages": 1, "unread_control": 0,
+          "cursor": None, "capacity": {"state": "observed"}}], {host}
     )[0]
     fake_store = SimpleNamespace(operator_facing=lambda: None, cursor=lambda _: None, retired_agents=lambda: [])
     row = SimpleNamespace(state="reply-waiting", request_id=host, needs_operator=False, is_broadcast=False)
