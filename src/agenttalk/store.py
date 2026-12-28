@@ -394,9 +394,9 @@ class ResetRefused(OSError):
             return f"nothing was changed. {used} {remedy}, then run the same command again."
         aside = ", ".join(pc.line(str(p)) for p in self.left)
         return (f"refused. {used} These folders could not be put back and still lie aside: {aside}. Nothing was "
-                f"deleted. {remedy}, then start an agent: it finishes the reset and keeps the old session "
-                "under archived/. Do that before the next `agenttalk reset`: a reset finishes it too, then resets once "
-                "more, and a new message under one of its request numbers can then be refused (#1381).")
+                f"deleted. {remedy}, then start an agent with `agenttalk wrap`: it finishes the reset and keeps the old "
+                "session under archived/. Do that before the next `agenttalk reset`: a reset finishes it too, then "
+                "resets once more, and a new message under one of its request numbers can then be refused (#1381).")
 
 
 def _held_file(folder: Path) -> Path:
@@ -2304,8 +2304,8 @@ class Store:
                 os.rename(path, dst)
                 kept.append(dst)
             except OSError as exc:
-                sys.stderr.write(f"agenttalk reset: {pc.line(str(path))} is still there ({pc.line(str(exc))}); "
-                                 "starting an agent finishes this.\n")
+                sys.stderr.write(f"agenttalk reset: {pc.line(str(path))} is still there ({pc.line(str(exc))}). "
+                                 "Starting an agent with `agenttalk wrap` retries the move.\n")
         return kept
 
     def finish_stopped_reset(self) -> None:
@@ -5052,7 +5052,8 @@ class Store:
             if session_changed or not self.messages_dir.exists():
                 why = "The store was reset; send it again."
                 if not session_changed and self._reset_asides():
-                    why = "A reset is under way or was cut short. If none runs, start an agent: that finishes it."
+                    why = ("A reset is under way or was cut short. If it stopped, starting an agent with "
+                           "`agenttalk wrap` retries it.")
                 raise PreparedMessageRefused(
                     "The prepared message is missing or has changed while waiting to be published; "
                     f"nothing was published. {why}"

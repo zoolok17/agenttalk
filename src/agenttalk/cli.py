@@ -15821,10 +15821,10 @@ def _reset_open_work(store: Store) -> tuple[list[str], list[str], list | None]:
     if aside := ", ".join(pc.line(p.name) for p, *_ in asides):  # cut short: power, window, held file
         now = any(of == current for *_, of in asides)  # #1381: going on finishes it and then resets once more
         advice = (
-            "start an agent before you go on, it finishes that reset alone; going on now finishes it and resets once "
-            "more, and a new message under one of its request numbers can then be refused"
+            "start an agent with `agenttalk wrap` before you go on, it finishes that reset alone; going on now finishes "
+            "it and resets once more, and a new message under one of its request numbers can then be refused"
             if now
-            else "starting an agent finishes it; so does this reset"
+            else "starting an agent with `agenttalk wrap` finishes it; so does this reset"
         )
         lines.append(f"a reset was interrupted ({aside} lie aside): {advice}")
     with contextlib.suppress(lane_mod.LaneError):  # a damaged lanes.json is refused later, under the lane lock
@@ -15943,7 +15943,7 @@ def cmd_reset(args: argparse.Namespace) -> int:
     if left:
         print(
             f"previous session only partly archived to: {archive_path}; still left: {left}. Starting an agent "
-            "finishes this; nothing was deleted."
+            "with `agenttalk wrap` retries the move (nothing was deleted)."
         )
     else:
         print(f"archived previous session to: {archive_path}; it takes disk space until you remove that folder.")

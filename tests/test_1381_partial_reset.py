@@ -82,7 +82,7 @@ def test_main_after_a_reset_left_state_aside_the_list_says_to_start_an_agent_fir
     rc, _, err = _run(capsys, store, "reset")
     text = " ".join(err.split())
     assert rc == 2 and aside in text, text
-    assert "start an agent before you go on" in text and "refused" in text, text
+    assert "start an agent with `agenttalk wrap` before you go on" in text and "refused" in text, text
     store.finish_stopped_reset()  # what an agent does when it starts
     assert not list(store.dir.glob("*.reset-*")) and store.load_config()["session_id"] != session
     rc, out, err = _run(capsys, store, "reset")  # nothing open any more: it goes through
