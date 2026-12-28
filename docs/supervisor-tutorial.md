@@ -299,7 +299,7 @@ launch prompt drops the agent straight into `/agenttalk.listen`.
   "cli": "codex",
   "auto_restart": true,
   "wrapped": true,
-  "stuck_after_seconds": 1200,     // see the threshold note below
+  "stuck_after_seconds": 2400,     // see the threshold note below
   "cwd": "D:\\Projects\\example",
   "env": { "AGENTTALK_SELF": "codex-dev" },
   "launch": {
@@ -351,6 +351,13 @@ Key differences for a wrapped agent:
 > live, its resolved deadline plus the 300s margin. The value is never
 > silently coerced; a threshold below a live watchdog's hard floor cannot
 > authorize autonomous stall recovery.
+>
+> **Why a wrapped Codex has a lower limit.** Keep stuck_after_seconds at least
+> 600 and, when the turn watchdog is active, above its deadline plus 300
+> seconds. With the default watchdog, 2100 or less blocks restart on a stale
+> heartbeat alone. The default setting is 2400. `"allow_low_stuck_after": true`
+> keeps the restart with a lower value, at your own risk.
+> `agenttalk supervise --bootstrap-check` reports a value that is too low.
 
 > **An interpreter-option prefix before `-m agenttalk` (wrapped agents
 > only).** If `windows_args` needs a Python interpreter flag ahead of

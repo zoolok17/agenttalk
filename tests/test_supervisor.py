@@ -11,6 +11,7 @@ import hashlib
 import inspect
 import io
 import json
+import math
 import os
 import re
 import shlex
@@ -3513,6 +3514,48 @@ def test_supervise_bootstrap_check_warns_on_roster_only_placeholders(
         if c["id"] == "roster_identity_not_live"
     }
     assert {"claude", "codex"} <= stale_roster
+
+
+@pytest.mark.parametrize(
+    "cli_name,settings,needed",
+    [
+        ("codex", {}, None),
+        ("codex", {"stuck_after_seconds": 1200}, "above 2100"),
+        ("codex", {"stuck_after_seconds": 2100}, "above 2100"),
+        ("codex", {"stuck_after_seconds": 2101}, None),
+        ("codex", {"stuck_after_seconds": 1200, "allow_low_stuck_after": True}, None),
+        ("codex", {"stuck_after_seconds": 1200, "turn_watchdog": {"enabled": False}}, None),
+        ("codex", {"stuck_after_seconds": 500, "turn_watchdog": {"enabled": False}}, "at least 600"),
+        ("claude", {"stuck_after_seconds": 180}, None),
+        ("codex", {"stuck_after_seconds": 599.9, "turn_watchdog": {"enabled": False}}, "at least 600"),
+        ("codex", {"stuck_after_seconds": 2100.25, "turn_watchdog": {"turn_elapsed_seconds": 1800.25}},
+         "above 2100.25"),
+        # the nearest number below 600: a refused value is never printed as the allowed one
+        ("codex", {"stuck_after_seconds": math.nextafter(600, 0), "turn_watchdog": {"enabled": False}},
+         "at least 600"),
+    ],
+)
+def test_supervise_bootstrap_check_warns_when_stuck_after_turns_restart_off(
+    tmp_path: Path, capsys: pytest.CaptureFixture,
+    cli_name: str, settings: dict, needed: str | None,
+) -> None:
+    s = _team(tmp_path, "Polaris,Zeno")
+    s.set_role("Polaris", "lead")
+    s.set_operator_facing("Polaris")
+    for name in ("Polaris", "Zeno"):
+        s.write_heartbeat(name)
+    _write_supervisor_config(s, {"Zeno": {**_wrapped_supervisor_agent("Zeno", cli_name), **settings}})
+
+    _run(["supervise", "--bootstrap-check"], tmp_path)
+
+    found = [c for c in json.loads(capsys.readouterr().out)["checks"]
+             if c["id"] == "supervisor_agent_stuck_after_too_low"]
+    if needed is None:
+        assert found == []
+    else:
+        assert [(c["agent"], c["status"]) for c in found] == [("Zeno", "warn")]
+        assert needed in found[0]["detail"]
+        assert f"is {settings['stuck_after_seconds']}: a stale heartbeat alone" in found[0]["detail"]
 
 
 def test_supervise_bootstrap_check_errors_on_stale_managed_agent(
