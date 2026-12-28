@@ -10668,6 +10668,12 @@ def _process_liveness(pid: object) -> str:
         return PROC_UNKNOWN  # uncertain -> never steal
 
 
+def _windows_start_seconds(ticks: int) -> float:
+    # Keep the float divisor. An integer divisor rounds some starts differently from saved records.
+    FILETIME_EPOCH_DELTA_SECONDS = 11644473600
+    return (ticks / 10_000_000.0) - FILETIME_EPOCH_DELTA_SECONDS
+
+
 def _process_start_token(pid: object) -> str | None:
     """Best-effort process start token, or None on any ambiguity.
 
@@ -10684,7 +10690,6 @@ def _process_start_token(pid: object) -> str | None:
             import ctypes  # stdlib; lazy so POSIX never pays for it
             from ctypes import wintypes
             PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-            FILETIME_EPOCH_DELTA_SECONDS = 11644473600
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             kernel32.OpenProcess.restype = wintypes.HANDLE
             kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
@@ -10716,7 +10721,7 @@ def _process_start_token(pid: object) -> str | None:
                 ticks = (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
                 if ticks <= 0:
                     return None
-                seconds = (ticks / 10_000_000.0) - FILETIME_EPOCH_DELTA_SECONDS
+                seconds = _windows_start_seconds(ticks)
                 return datetime.fromtimestamp(seconds, timezone.utc).isoformat(
                     timespec="microseconds").replace("+00:00", "Z")
             finally:
