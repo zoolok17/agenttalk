@@ -151,13 +151,17 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 - **A practice store for trying commands.** Make a throwaway store in your scratch folder and point one terminal at it, so experiments never touch the team's real records.
   Start with: `agenttalk scratch store`.
   Details: [new-user manual, trying commands](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md#trying-commands-without-touching-the-live-store).
-- **Finding and clearing leftovers.** The janitor lists stray temporary folders and old working folders. When you ask it to clean up, it removes only what its rules allow. A working folder that Git lists, and that it is about to remove, first gets its unfinished work saved as a commit on that folder's own branch. Other folders get no such commit, so read the preview first. It keeps a working folder that an active lane, a launch or a running session still uses, and says why. When Git cannot list the registered working folders, the report says "unknown" instead of zero, and `--apply` then removes nothing. When it cannot check whether a folder is in use, it keeps the folder, says "could not check" and ends with an error. It refuses to run when a Git setting points it at another repository, or when the team's folder sits inside another project's repository without one of its own.
+- **Finding and clearing leftovers.** The janitor lists stray temporary folders and old working folders. When you ask it to clean up, it removes only what its rules allow. A working folder that Git lists, and that it is about to remove, first gets its unfinished work saved as a commit on that folder's own branch. Other folders get no such commit, so read the preview first. It checks working folders Git still lists for use by an active lane, a launch or a running session and says why it keeps them. When Git cannot list the registered working folders, the report says "unknown" instead of zero, and `--apply` then removes nothing. When it cannot check whether a folder is in use, it keeps the folder, says "could not check" and ends with an error. It refuses to run when a Git setting points it at another repository, or when the team's folder sits inside another project's repository without one of its own.
   Start with: `agenttalk janitor`. This is the preview; it removes nothing.
   The preview names at most 15 candidates for deletion, files included. If it says "and N more", some
-  names are missing. Only working folders Git still lists get the checks for `.agenttalk` and the chance
-  to save changes as a commit. An unlisted folder can be deleted with its messages and work
-  ([#1366](https://github.com/zoolok17/agenttalk/issues/1366)). Do not use `--apply` while anything it could remove might contain work or messages
-  you need.
+  names are missing. It keeps a leftover working folder under `.worktrees/` that holds agenttalk data
+  (`.agenttalk`) or a `.env` file. Other ignored files alone do not protect
+  a folder that Git no longer lists. When looking for old tasks, it skips
+  a folder directly under the shared scratch root if the folder itself is named `.git` or `.agenttalk` or
+  contains either name at its top level. A `.env` file alone does not protect the project there.
+  Only working folders Git still lists get the chance to save changes as a commit. An old lane folder in
+  another place can still be deleted with its data ([#1380](https://github.com/zoolok17/agenttalk/issues/1380)).
+  Do not use `--apply` while anything it could remove might contain work or messages you need.
   Only then: `agenttalk janitor --apply`.
   Details: [scratch hygiene](https://github.com/zoolok17/agenttalk/blob/master/docs/ops/scratch-hygiene.md).
 

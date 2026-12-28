@@ -2023,16 +2023,18 @@ background “free space” job.
    Read `FAILED to list` and keep/refusal reasons too: incomplete discovery is not
    proof that nothing remains. A shared scratch root can include other seats' work.
 3. Review every candidate and the roots shown. The report names at most 15 things it would remove,
-   files included. If it says "and N more", some names are missing. An unlisted working folder can be
-   deleted with its messages and work ([#1366](https://github.com/zoolok17/agenttalk/issues/1366)). Do not run `--apply` while anything it could
-   remove might contain messages or work that you need. Commit or save wanted work yourself.
+   files included. If it says "and N more", some names are missing. An old lane folder outside
+   `.worktrees/` can still be deleted with its data ([#1380](https://github.com/zoolok17/agenttalk/issues/1380)).
+   Do not run `--apply` while anything it could remove might contain messages or work that you need. Commit or save wanted work yourself.
    Stop other processes from changing or beginning to use those trees before
    allowing deletion. Do not widen name families simply to silence leftovers.
 4. If approved, run `janitor --apply` in that quiet window. A dirty worktree selected
    for removal may have tracked **and untracked** changes WIP-committed to its own
    branch. Default-branch and detached dirty worktrees are refused; commit failures
-   keep the work. Protected bus/secret contents and unknown ignored files in a worktree Git still lists cause
-   keeps. Known cache directories are disposable, so never store evidence there.
+   keep the work. In a working folder Git still lists, `--apply` keeps the folder if it finds
+   `.agenttalk`, `.env` or an ignored file outside the known cache directories. Under the project's own
+   `.worktrees/`, it also checks unlisted folders for `.agenttalk` and `.env`. Other ignored files alone do
+   not protect an unlisted folder. Known cache directories are disposable, so never store evidence there.
    A registered checkout that an active or pending lane, a launch or supervisor record,
    or a held lane session still names is kept too, by the same activity rules as
    `janitor --release` (#858); the report says `KEPT` with the reason (the sweep says
