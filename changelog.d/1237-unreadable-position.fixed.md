@@ -11,7 +11,9 @@
   first, so after a restart it finishes saving that turn and never runs it again. A one-time reviewer (a wrapped
   agent started for one question) whose turn has finished still marks that question read, because the mark is its
   only note that the turn is done and it does not change the read position. It then stops with the error, which
-  says that only that question was marked read, and after a restart it does not run the question again. A missing file still means "nothing read yet". An empty
+  says that only that question was marked read, and after a restart it does not run the question again.
+  After such a stop, repair the file and start the agent again the same way as before: as a one-time agent again,
+  not as a continuous wrapper, which would run the finished question once more. A missing file still means "nothing read yet". An empty
   file gets one more look and, if it is still empty, also means "nothing read yet", as before.
   - Limits that stay for now: an empty file cannot tell a deliberate reset from a write that was cut off, so that
     case can still deliver messages again. Two programs that write the same agent's position at the same moment can

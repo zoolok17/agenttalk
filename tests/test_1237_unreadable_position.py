@@ -482,3 +482,67 @@ def test_completed_one_shot_is_not_repeated(tmp_path, monkeypatch, use_gate):
         store, "beta", drive, commit_gate=gate(), sleep=lambda _: None, max_polls=5, max_turns=1, only_request_id="r1"
     )
     assert calls == ["work"]
+
+
+# ------------------------------------- round 6: one-time stop, then a restart (codex-rev cross-mode case, #1237 limit)
+
+
+def _blocked_position(monkeypatch, store: Store) -> list[bool]:
+    blocked = [False]
+    real = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path == store.state_dir / "beta.cursor" and blocked[0]:
+            raise PermissionError(13, "denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(store_mod.time, "sleep", lambda _: None)
+    return blocked
+
+
+def test_later_same_thread_message_survives(tmp_path, monkeypatch):
+    """A message that arrives in the same thread during the one-time turn is still unread after the stop."""
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    first = store.send(sender="alpha", recipient="beta", kind="question", body="first", meta={"request_id": "r1"})
+    blocked = _blocked_position(monkeypatch, store)
+    other = []
+
+    def drive(record):
+        other.append(
+            store.send(sender="alpha", recipient="beta", kind="message", body="second", meta={"request_id": "r1"})
+        )
+        blocked[0] = True
+        return loop.DriveOutcome(ok=True)
+
+    with pytest.raises(CursorUnreadable):
+        loop.run_loop(store, "beta", drive, sleep=lambda _: None, max_polls=5, max_turns=1, only_request_id="r1")
+    blocked[0] = False
+    assert store.thread_seen("beta", "r1") == first.id
+    assert [r["id"] for r in recv_api.records(store, "beta", scoped_request_id="r1")] == [other[0].id]
+
+
+@pytest.mark.xfail(
+    strict=True, reason="#1237 known limit: a continuous restart after a one-time stop repeats the finished turn"
+)
+def test_continuous_restart_does_not_redrive_finished_one_shot(tmp_path, monkeypatch):
+    """After a one-time stop, start the agent one-time again (the guide says so). A continuous wrapper started
+    instead reads only the global position, which the stop did not move, so it runs the finished question again."""
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.send(sender="alpha", recipient="beta", kind="question", body="work", meta={"request_id": "r1"})
+    blocked = _blocked_position(monkeypatch, store)
+    calls = []
+
+    def drive(record):
+        calls.append(record["body"])
+        if len(calls) == 1:
+            blocked[0] = True
+        return loop.DriveOutcome(ok=True)
+
+    with pytest.raises(CursorUnreadable):
+        loop.run_loop(store, "beta", drive, sleep=lambda _: None, max_polls=5, max_turns=1, only_request_id="r1")
+    blocked[0] = False
+    loop.run_loop(store, "beta", drive, sleep=lambda _: None, max_polls=5, max_turns=1)
+    assert calls == ["work"]

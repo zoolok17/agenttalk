@@ -266,7 +266,7 @@ the pending transaction with force/abandon/reassign.
 - Verify currentness: `check --for $SELF --to-request <id> --epoch --gates`.
 - Reply with typed evidence: `send --kind review-result --meta status=approved|rejected|needs-info` plus typed evidence meta - `risk_class`, `release_blocker`, `tests_referenced`, `tests_executed`, `evidence`, `residual_risk`, `na_reason`. Only approved/rejected are terminal; `needs-info` gives the obligation back to the requester. (NA shape: `status=approved` + `risk_class=none` + `release_blocker=no` + `na_reason`.) Use `reply --na` for broadcast questions outside your role. A `proposal-response` status is exactly `accepted|rejected|countered`, all terminal.
 - Sign off into a close: `agenttalk close ack --id --lens --status accept|counter|na --from` (+ typed evidence).
-- One-shot ephemeral review: launched via `wrap --loop --one-shot` (evidence-only, never counted as a sign-off).
+- One-shot ephemeral review: launched via `wrap --loop --one-shot` (evidence-only, never counted as a sign-off). If it stops because it cannot read its read position, repair that file and start it again the same way as before (one-shot again, not as a continuous wrapper, which would run the finished question once more).
 
 **Your cadence.**
 1. `wait`; on a `review-request`, `check` it's still current (exit 3 = rescinded or unreadable or malformed history -> stop). A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A non-barrier file rejected only for its team, signature or unknown kind does not stop `check` (#1156); run `agenttalk doctor`. An invalid barrier stops `check --epoch`.

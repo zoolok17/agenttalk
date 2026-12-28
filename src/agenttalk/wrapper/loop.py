@@ -154,7 +154,7 @@ def _contention_backoff(attempt: int) -> float:
 # again, once a second, for at most this many seconds; then the run ends with the error, reported and repairable.
 CURSOR_UNREADABLE_WAIT = 30.0
 CURSOR_UNREADABLE_PAUSE = 1.0
-ONE_SHOT_MARKED = "only the question whose turn just finished was marked read"  # what a one-shot stop says
+ONE_SHOT_MARKED = "only the finished question was marked read; once repaired, start it one-time again, not continuous"
 
 
 def _read_position_patiently(step: Callable[[], object], beat: Callable[[], None], sleep: Callable[[float], None],
