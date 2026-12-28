@@ -8,6 +8,7 @@ a reason. A direct write (the Codex sandbox) can be caught empty or half-written
 
 from __future__ import annotations
 
+import os
 import threading
 from pathlib import Path
 
@@ -16,7 +17,7 @@ import pytest
 from agenttalk import cli
 from agenttalk import store as store_mod
 from agenttalk.store import Store
-from agenttalk.wrapper import loop, recv_api
+from agenttalk.wrapper import loop, obligations, recv_api
 
 CANNOT = "Cannot read this agent's position"
 
@@ -26,6 +27,24 @@ def team(tmp_path):
     store = Store(tmp_path)
     store.init(["alpha", "beta"])
     return store
+
+
+@pytest.fixture(params=[False, True], ids=["no-gate", "wrap-gate"])
+def run_loop(request, monkeypatch):
+    """#1368: run the loop as the tests always did, and again with the commit gate that ``agenttalk wrap`` always
+    passes (DetectionCommitGate.from_environment, with no policy set), so code that runs only without one is seen."""
+    if not request.param:
+        return loop.run_loop
+    monkeypatch.delenv("AGENTTALK_COMMIT_GATE_POLICY", raising=False)
+
+    def with_wraps_gate(store, agent, drive, **kwargs):
+        store.write_waiting(
+            agent, {"mode": "wrapper-loop", "wrapper_generation": "w1", "wait_token": "w1", "pid": os.getpid()}
+        )
+        gate = obligations.DetectionCommitGate.from_environment(store, agent, fence="w1")
+        return loop.run_loop(store, agent, drive, commit_gate=gate, **kwargs)
+
+    return with_wraps_gate
 
 
 def _position(store: Store) -> Path:
@@ -237,18 +256,18 @@ def _handled_one_unread_one(team):
     return first
 
 
-def test_wrapper_admission_with_an_unreadable_position_drives_no_turn(team, monkeypatch):
+def test_wrapper_admission_with_an_unreadable_position_drives_no_turn(team, monkeypatch, run_loop):
     """Before: the position read as nothing, and the handled message was delivered again (a paid turn)."""
     _handled_one_unread_one(team)
     _pauses(monkeypatch)
     _unreadable(monkeypatch, team)
     drive = Drive()
     with pytest.raises(store_mod.CursorUnreadable, match=CANNOT):
-        loop.run_loop(team, "beta", drive, clock=lambda: 0.0, sleep=lambda _d: None, max_polls=5)
+        run_loop(team, "beta", drive, clock=lambda: 0.0, sleep=lambda _d: None, max_polls=5)
     assert drive.bodies == []
 
 
-def test_wrapper_waits_for_a_write_in_progress_and_then_goes_on_without_a_turn_meanwhile(team, monkeypatch):
+def test_wrapper_waits_for_a_write_in_progress_and_then_goes_on_without_a_turn_meanwhile(team, monkeypatch, run_loop):
     first = _handled_one_unread_one(team)
     _position(team).write_text(first.id[:15], encoding="utf-8")
     store_pauses = _pauses(monkeypatch)
@@ -260,33 +279,33 @@ def test_wrapper_waits_for_a_write_in_progress_and_then_goes_on_without_a_turn_m
             _position(team).write_text(first.id, encoding="utf-8")
 
     drive = Drive()
-    turns = loop.run_loop(team, "beta", drive, clock=lambda: 0.0, sleep=sleep, max_polls=3)
+    turns = run_loop(team, "beta", drive, clock=lambda: 0.0, sleep=sleep, max_polls=3)
     assert drive.bodies == ["unread"] and turns == 1 and waits and store_pauses
 
 
-def test_wrapper_reports_a_write_that_never_finishes_after_a_stated_time(team, monkeypatch):
+def test_wrapper_reports_a_write_that_never_finishes_after_a_stated_time(team, monkeypatch, run_loop):
     first = _handled_one_unread_one(team)
     _position(team).write_text(first.id[:15], encoding="utf-8")
     _pauses(monkeypatch)
     waits: list[float] = []
     drive = Drive()
     with pytest.raises(store_mod.CursorUnreadable, match="write may still be under way"):
-        loop.run_loop(team, "beta", drive, clock=lambda: 0.0, sleep=waits.append, max_polls=3)
+        run_loop(team, "beta", drive, clock=lambda: 0.0, sleep=waits.append, max_polls=3)
     assert drive.bodies == [] and sum(waits) >= loop.CURSOR_UNREADABLE_WAIT
 
 
-def test_wrapper_boundary_after_a_turn_with_an_unreadable_position_drives_no_second_turn(team, monkeypatch):
+def test_wrapper_boundary_after_a_turn_with_an_unreadable_position_drives_no_second_turn(team, monkeypatch, run_loop):
     team.send(sender="alpha", recipient="beta", body="only")
     broken = []
     _pauses(monkeypatch)
     _unreadable(monkeypatch, team, when=lambda: bool(broken))
     drive = Drive(then=lambda: broken.append(True))
     with pytest.raises(store_mod.CursorUnreadable):
-        loop.run_loop(team, "beta", drive, clock=lambda: 0.0, sleep=lambda _d: None, max_polls=5)
+        run_loop(team, "beta", drive, clock=lambda: 0.0, sleep=lambda _d: None, max_polls=5)
     assert drive.bodies == ["only"]
 
 
-def test_scoped_wrapper_with_an_unreadable_position_drives_no_turn(team, monkeypatch):
+def test_scoped_wrapper_with_an_unreadable_position_drives_no_turn(team, monkeypatch, run_loop):
     """Before: the scoped floor fell back to nothing, and a message the agent had already read was delivered again."""
     done = team.send(sender="alpha", recipient="beta", kind="question", body="already read", meta={"request_id": "r-1"})
     team.advance_cursor("beta", done.id)
@@ -294,11 +313,11 @@ def test_scoped_wrapper_with_an_unreadable_position_drives_no_turn(team, monkeyp
     _unreadable(monkeypatch, team)
     drive = Drive()
     with pytest.raises(store_mod.CursorUnreadable):
-        loop.run_loop(team, "beta", drive, clock=lambda: 0.0, sleep=lambda _d: None, max_polls=5, only_request_id="r-1")
+        run_loop(team, "beta", drive, clock=lambda: 0.0, sleep=lambda _d: None, max_polls=5, only_request_id="r-1")
     assert drive.bodies == []
 
 
-def test_scoped_wrapper_waits_for_a_write_in_progress_without_a_turn(team, monkeypatch):
+def test_scoped_wrapper_waits_for_a_write_in_progress_without_a_turn(team, monkeypatch, run_loop):
     done = team.send(sender="alpha", recipient="beta", kind="question", body="already read", meta={"request_id": "r-1"})
     team.advance_cursor("beta", done.id)
     _position(team).write_text(done.id[:15], encoding="utf-8")
@@ -311,7 +330,7 @@ def test_scoped_wrapper_waits_for_a_write_in_progress_without_a_turn(team, monke
             _position(team).write_text(done.id, encoding="utf-8")
 
     drive = Drive()
-    turns = loop.run_loop(team, "beta", drive, clock=lambda: 0.0, sleep=sleep, max_polls=3, only_request_id="r-1")
+    turns = run_loop(team, "beta", drive, clock=lambda: 0.0, sleep=sleep, max_polls=3, only_request_id="r-1")
     assert (drive.bodies, turns, waits[0]) == ([], 0, loop.CURSOR_UNREADABLE_PAUSE)
 
 
