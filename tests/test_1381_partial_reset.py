@@ -315,3 +315,34 @@ def test_a_read_error_after_the_first_move_keeps_the_entry_of_what_lies_aside(
     store.finish_stopped_reset()  # what the start of `agenttalk wrap` does
     assert not store._reset_asides() and (store.dir / "archived" / aside[3] / "messages").is_dir()
     assert _outcome(store, _task()) == expected
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["first-reset", "after-a-reset"])
+def test_a_store_that_cannot_be_listed_after_a_refusal_keeps_the_entry_of_what_lies_aside(
+        tmp_path, capsys, monkeypatch, earlier):
+    """The refusal already names messages/ as aside. A second look at the store must not be needed: one that fails
+    would show no folder at all."""
+    store = _team(tmp_path)
+    if earlier:
+        store.reset()
+    _withdrawn(store)
+    expected = _outcome(store, _task())
+    mark = GO_ON.search(_run(capsys, store, "reset")[2])
+    argv = ["reset", "--seen-list", mark["mark"]] if mark else ["reset"]
+    refused, asides = Store._reset_refused, Store._reset_asides
+    known: list[Path] = []
+
+    def refuse(self, *args):
+        error = refused(self, *args)
+        known.extend(error.left)
+        return error
+
+    with monkeypatch.context() as patch:
+        _refuse(patch, lambda source, target: source.name == "state" or target.name == "messages")
+        patch.setattr(Store, "_reset_refused", refuse)
+        patch.setattr(Store, "_reset_asides", lambda self: [] if known else asides(self))
+        rc, _, err = _run(capsys, store, *argv)
+    assert rc == 2 and "could not be put back" in err, err
+    assert [path.name.split(".")[0] for path in known] == ["messages"] and known[0].is_dir()
+    store.finish_stopped_reset()
+    assert not store._reset_asides() and _outcome(store, _task()) == expected
