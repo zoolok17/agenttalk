@@ -175,12 +175,16 @@ def test_trust_failure_advice_points_to_the_affected_file(team, capsys, broken):
     assert "messages/" not in result["advice"]
 
 
+@pytest.mark.parametrize("with_copy", [False, True], ids=["no-copy", "recovery-copy"])
 @pytest.mark.parametrize("as_json", [False, True], ids=["text", "json"])
 @pytest.mark.parametrize(
     "payload,expected", [(b"{", "Expecting property name"), (b"\xff", "codec can't decode")], ids=["json", "utf8"]
 )
-def test_damaged_config_error_names_file(team, capsys, as_json, payload, expected):
+def test_damaged_config_error_names_file(team, capsys, as_json, payload, expected, with_copy):
     question(team)
+    copy = team.dir / "config.json.recover"
+    if with_copy:
+        copy.write_bytes(team.config_path.read_bytes())
     team.config_path.write_bytes(payload)
     code, output = check(team, capsys, as_json=as_json)
     assert code == 3
@@ -189,6 +193,7 @@ def test_damaged_config_error_names_file(team, capsys, as_json, payload, expecte
         assert result["request_id"] == "q" and result["state"] == "unreadable" and result["rescind"] is None
         output = result["error"]
     assert str(team.config_path) in output and expected in output
+    assert (copy.name in output) == with_copy
     assert team.config_path.read_bytes() == payload
 
 

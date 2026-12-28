@@ -860,6 +860,8 @@ def _projection_config(store: Store) -> tuple[dict | None, str | None]:
     try:
         cfg = store.load_config()
     except (OSError, ValueError, FileNotFoundError) as exc:
+        if isinstance(exc.__cause__, (json.JSONDecodeError, UnicodeDecodeError)):
+            exc = exc.__cause__
         return None, f"project config is unavailable: {type(exc).__name__}"
     roster = cfg.get("agents")
     if not isinstance(roster, list) or not roster:
