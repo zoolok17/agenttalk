@@ -918,6 +918,14 @@ Retry the same `lane deliver` after a publication or teardown failure. It
 resumes the bound transaction, and a committed artifact remains valid while
 cleanup is pending. Lane verdicts are advisory HOLD/GO evidence, not file locks.
 
+`lane gc --delete` and `lane abandon --delete-branch` never delete a lane
+branch. When their checks pass, they print `git -C <repo> branch -d -- <branch>`
+(in `--json`, as `branch_delete_command`) for you to run after checking who
+uses the branch. Git then checks the branch's upstream if one is set, otherwise
+the current checkout, never `--target`, and may refuse; success does not prove
+that nobody else uses the name. Older clients still delete branches, so keep
+them stopped (see below).
+
 Before upgrading, stop every supervisor, wrapper, scheduled job and shell using
 this store. Upgrade every entry point, then restart. Never run an older client
 against an upgraded store. Clients older than the release with #654 do not know

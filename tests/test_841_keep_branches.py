@@ -1,0 +1,576 @@
+"""#841: lane clean-up keeps lane branches and prints a `git branch -d` command; the rest of #894: gc's advice for an
+unfinished delivery offers only a step that is accepted. Carried from origin/fix/841-keep-lane-branches (5fc14b80)
+and the old #894 branch, rewritten for today's gc loop."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from agenttalk import cli, lanes
+from agenttalk.store import Store
+from test_lanes import (
+    _abandon_with_the_worktree_kept,
+    _assign_worktree,
+    _branch,
+    _commit,
+    _gc_item,
+    _git_rc,
+    _lane,
+    _lane_branch_present,
+    _leave_rebound_publish_pending,
+    _repo,
+    _run_raw,
+)
+
+_REPO = Path(__file__).resolve().parents[1]
+_GC_KEYS = {
+    "lane_id",
+    "branch",
+    "status",
+    "worktree",
+    "worktree_remove_safe",
+    "worktree_reason",
+    "branch_delete_safe",
+    "branch_delete_checks_passed",
+    "reason",
+}
+
+
+def _no_branch_delete(monkeypatch: pytest.MonkeyPatch) -> list:
+    real = cli._git_write
+    writes: list = []
+
+    def record(root_arg, argv, **kwargs):  # noqa: ANN001,ANN003
+        writes.append(argv)
+        assert argv[:2] not in (["branch", "-D"], ["branch", "-d"], ["update-ref", "-d"])
+        return real(root_arg, argv, **kwargs)
+
+    monkeypatch.setattr(cli, "_git_write", record)
+    return writes
+
+
+# ------------------------------------------------------------------ #841: no branch is deleted by gc or abandon
+
+
+def test_gc_delete_never_writes_a_branch_delete(tmp_path, monkeypatch, capsys):
+    root, base = _repo(tmp_path)
+    _assign_worktree(root, base, "gclate")
+    _abandon_with_the_worktree_kept(root, "gclate")
+    writes = _no_branch_delete(monkeypatch)
+    item = _gc_item(capsys, root, "gclate")
+    assert item["worktree_removed"] is True and item["branch_deleted"] is False
+    assert ["worktree", "remove", "--", item["worktree"]] in writes
+    assert _lane_branch_present(root, "gclate")
+
+
+@pytest.mark.parametrize("output", ["json", "text"])
+def test_gc_reports_the_retained_branch_in_text_and_json(tmp_path, monkeypatch, capsys, output):
+    root, base = _repo(tmp_path)
+    _assign_worktree(root, base, "gcrace")
+    _abandon_with_the_worktree_kept(root, "gcrace")
+    _no_branch_delete(monkeypatch)
+    capsys.readouterr()
+    assert _run_raw(["lane", "gc", "--delete"] + (["--json"] if output == "json" else []), root) == 0
+    captured = capsys.readouterr()
+    if output == "json":
+        item = next(i for i in json.loads(captured.out)["items"] if i["lane_id"] == "gcrace")
+        assert item["branch_deleted"] is False and item["branch_delete_command"]
+    else:
+        assert "branch -d -- lane/gcrace" in captured.out
+        assert "branch-delete=" not in captured.out
+    assert _lane_branch_present(root, "gcrace")
+
+
+def test_gc_delete_removes_the_worktree_but_keeps_the_branch_of_a_single_checkout(tmp_path, capsys):
+    root, base = _repo(tmp_path)
+    wt = Path(_assign_worktree(root, base, "gcsingle")["worktree_path"])
+    _abandon_with_the_worktree_kept(root, "gcsingle")
+    item = _gc_item(capsys, root, "gcsingle")
+    assert item["worktree_removed"] is True and item["branch_deleted"] is False
+    assert not wt.exists() and _lane_branch_present(root, "gcsingle")
+
+
+def test_abandon_never_writes_a_branch_delete(tmp_path, monkeypatch, capsys):
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "ablate")
+    _no_branch_delete(monkeypatch)
+    capsys.readouterr()
+    assert _run_raw(["lane", "abandon", "--id", "ablate", "--delete-branch"], root) == 0
+    out = capsys.readouterr().out
+    assert not Path(lane["worktree_path"]).exists()
+    assert _lane_branch_present(root, "ablate")
+    assert "branch -d -- lane/ablate" in out and "branch deleted" not in out
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_abandon_keeps_the_branch_for_merged_and_unmerged_work(tmp_path, capsys, merged):
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "absingle")
+    if not merged:
+        _commit(Path(lane["worktree_path"]), "src/core/a.py", "unmerged work\n")
+    capsys.readouterr()
+    assert _run_raw(["lane", "abandon", "--id", "absingle", "--delete-branch", "--target", _branch(root)], root) == 0
+    captured = capsys.readouterr()
+    assert not Path(lane["worktree_path"]).exists()
+    assert _lane_branch_present(root, "absingle")
+    assert "branch deleted" not in captured.out
+    if merged:
+        assert "branch -d -- lane/absingle" in captured.out and not captured.err
+    else:
+        assert "branch kept: branch is not proven ancestor of target" in captured.err
+        assert "branch -d" not in captured.out
+
+
+def test_gc_keeps_eligible_branch_and_prints_manual_command(tmp_path, capsys):
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "manualgc")
+    assert _run_raw(["lane", "abandon", "--id", "manualgc"], root) == 0
+    item = _gc_item(capsys, root, "manualgc")
+    assert item["branch_deleted"] is False and item["branch_delete_safe"] is False
+    assert item["branch_delete_checks_passed"] is True
+    assert "branch -d -- lane/manualgc" in item["branch_delete_command"]
+    assert item.get("branch_delete_command_reason") is None
+    assert set(item) == _GC_KEYS | {"branch_deleted", "branch_delete_command", "branch_delete_guidance"}
+    assert "upstream if set" in item["branch_delete_guidance"] and "not --target" in item["branch_delete_guidance"]
+    assert "may refuse" in item["branch_delete_guidance"]
+    assert _lane_branch_present(root, "manualgc")
+    assert not Path(lane["worktree_path"]).exists()
+
+
+def test_abandon_keeps_eligible_branch_and_prints_manual_command(tmp_path, capsys):
+    root, base = _repo(tmp_path)
+    _assign_worktree(root, base, "manualabandon")
+    assert _run_raw(["lane", "abandon", "--id", "manualabandon", "--delete-branch"], root) == 0
+    out = capsys.readouterr().out
+    assert _lane_branch_present(root, "manualabandon")
+    assert "branch kept; after checking who uses the name, you may run: " in out
+    assert "branch -d -- lane/manualabandon" in out and "may refuse" in out
+
+
+def test_gc_text_suggests_manual_command_for_eligible_branch(tmp_path, capsys):
+    root, base = _repo(tmp_path)
+    _assign_worktree(root, base, "manualtext")
+    assert _run_raw(["lane", "abandon", "--id", "manualtext"], root) == 0
+    capsys.readouterr()
+    assert _run_raw(["lane", "gc", "--delete"], root) == 0
+    captured = capsys.readouterr()
+    assert "branch -d -- lane/manualtext" in captured.out
+    assert "branch-delete=yes" not in captured.out
+    assert _lane_branch_present(root, "manualtext")
+
+
+def test_gc_dry_run_names_no_command_for_an_eligible_branch(tmp_path, capsys):
+    root, base = _repo(tmp_path)
+    _assign_worktree(root, base, "manualdry")
+    assert _run_raw(["lane", "abandon", "--id", "manualdry"], root) == 0
+    capsys.readouterr()
+    assert _run_raw(["lane", "gc"], root) == 0
+    captured = capsys.readouterr()
+    assert "branch kept: dry run; use lane gc --delete to recheck cleanup" in captured.out
+    assert "branch -d" not in captured.out
+
+
+def test_gc_no_manual_command_for_held_branch(tmp_path, capsys):
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "manualheld")
+    (Path(lane["worktree_path"]) / "src" / "core" / "a.py").write_text("changed\n", encoding="utf-8")
+    assert _run_raw(["lane", "abandon", "--id", "manualheld"], root) == 0
+    capsys.readouterr()
+    assert _run_raw(["lane", "gc", "--delete"], root) == 0
+    captured = capsys.readouterr()
+    # #790: when the checkout is kept, its reason is the one line printed; the branch is kept with it
+    assert "manualheld: worktree kept:" in captured.err and "branch kept:" not in captured.err
+    assert "branch -d" not in captured.out
+    assert _lane_branch_present(root, "manualheld")
+
+
+@pytest.mark.parametrize("command", ["gc", "abandon"])
+def test_cleanup_help_explains_manual_branch_deletion(command, capsys):
+    with pytest.raises(SystemExit) as caught:
+        cli.main(["lane", command, "--help"])
+    assert caught.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert "upstream if set" in text and "current checkout" in text
+    assert "not --target" in text or "does not check --target" in text
+    assert "nobody else uses the name" in text
+
+
+# The old test also read CHANGELOG.md; this repository writes its notes to changelog.d until a release, so the note
+# file stands in for it.
+@pytest.mark.parametrize(
+    "name", ["README.md", "docs/AGENTTALK-NEW-USER-MANUAL.md", "changelog.d/841-keep-lane-branches.fixed.md"]
+)
+def test_cleanup_documentation_warns_about_retained_branches(name):
+    text = " ".join((_REPO / name).read_text(encoding="utf-8").split())
+    assert "Older clients still delete branches" in text
+    assert "upstream if" in text and "current checkout" in text and "--target" in text
+
+
+def test_manual_branch_delete_checks_upstream_before_current_checkout(tmp_path):
+    root, _base = _repo(tmp_path)
+    assert _git_rc(root, "branch", "upstream-check").returncode == 0
+    _commit(root, "src/core/a.py", "on current checkout\n")
+    assert _git_rc(root, "branch", "lane/manualgit").returncode == 0
+    assert _git_rc(root, "branch", "--set-upstream-to", "upstream-check", "lane/manualgit").returncode == 0
+    assert _git_rc(root, "branch", "-d", "--", "lane/manualgit").returncode != 0
+    assert _git_rc(root, "branch", "--unset-upstream", "lane/manualgit").returncode == 0
+    assert _git_rc(root, "branch", "-d", "--", "lane/manualgit").returncode == 0
+
+
+def _printed_command(root: Path, capsys, lane_id: str, *extra: str) -> tuple[list[str], dict]:
+    capsys.readouterr()
+    assert _run_raw(["lane", "gc", "--delete", "--json", *extra], root) == 0
+    item = next(i for i in json.loads(capsys.readouterr().out)["items"] if i["lane_id"] == lane_id)
+    return shlex.split(item["branch_delete_command"]), item
+
+
+def test_suggested_branch_command_runs_for_a_normal_lane(tmp_path, capsys):
+    folder = tmp_path / "repository with spaces"
+    folder.mkdir()
+    root, base = _repo(folder)
+    _assign_worktree(root, base, "copyable")
+    assert _run_raw(["lane", "abandon", "--id", "copyable"], root) == 0
+    args, _item = _printed_command(root, capsys, "copyable")
+    assert args == ["git", "-C", str(root), "branch", "-d", "--", "lane/copyable"]
+    subprocess.run(args, check=True, capture_output=True)  # noqa: S603 - the printed command, run as printed
+    assert not _lane_branch_present(root, "copyable")
+
+
+def test_printed_command_is_refused_by_git_when_the_upstream_lacks_the_lane_work(tmp_path, capsys):
+    folder = tmp_path / "repository with spaces"
+    folder.mkdir()
+    root, base = _repo(folder)
+    lane = _assign_worktree(root, base, "upstream")
+    _commit(Path(lane["worktree_path"]), "src/core/a.py", "lane work\n")
+    assert _git_rc(root, "branch", "merged-target", "lane/upstream").returncode == 0
+    assert _git_rc(root, "branch", "--set-upstream-to", _branch(root), "lane/upstream").returncode == 0
+    assert _run_raw(["lane", "abandon", "--id", "upstream"], root) == 0
+    args, item = _printed_command(root, capsys, "upstream", "--target", "merged-target")
+    assert item["branch_delete_checks_passed"] is True
+    assert "may refuse" in item["branch_delete_guidance"] and "upstream if set" in item["branch_delete_guidance"]
+    result = subprocess.run(args, capture_output=True, text=True)  # noqa: S603 - the printed command, as printed
+    assert result.returncode != 0 and "not fully merged" in result.stderr
+    assert _lane_branch_present(root, "upstream")
+
+
+@pytest.mark.parametrize(
+    ("repo", "branch"),
+    [
+        ("repo & other", "lane/normal"),
+        ("repo", "lane/bad;command"),
+        ("repo", "lane/bad..ref"),
+    ],
+)
+def test_manual_branch_command_marks_unsafe_values_as_placeholders(repo, branch):
+    command, reason = cli._lane_manual_branch_command(Path(repo), branch)
+    assert command is None
+    assert reason and "manual quoting" in reason
+
+
+def test_gc_delete_keeps_registered_checkout_without_lane_record(tmp_path, capsys):
+    root, base = _repo(tmp_path)
+    checkout = Path(_assign_worktree(root, base, "missingrecord")["worktree_path"])
+    store = Store(root)
+    data = lanes.load_lanes(store)
+    del data["lanes"]["missingrecord"]
+    lanes.save_lanes(store, data)
+    item = _gc_item(capsys, root, "missingrecord")
+    assert item["worktree_remove_safe"] is False
+    assert item["worktree_reason"] == "no lane record; checkout ownership is not verified"
+    assert checkout.exists() and _lane_branch_present(root, "missingrecord")
+
+
+@pytest.mark.parametrize("action", ["abandon", "gc"])
+def test_cleanup_text_explains_unready_command(tmp_path, capsys, action):
+    folder = tmp_path / "unsafe & repository"
+    folder.mkdir()
+    root, base = _repo(folder)
+    _assign_worktree(root, base, "text-name")
+    capsys.readouterr()
+    if action == "gc":
+        assert _run_raw(["lane", "abandon", "--id", "text-name"], root) == 0
+        capsys.readouterr()
+        assert _run_raw(["lane", "gc", "--delete"], root) == 0
+    else:
+        assert _run_raw(["lane", "abandon", "--id", "text-name", "--delete-branch"], root) == 0
+    output = capsys.readouterr().out
+    assert "branch kept; no ready command" in output
+    assert "repository path needs manual quoting" in output
+    assert "dry run" not in output
+
+
+def test_unready_command_reason_names_source_of_truncated_path():
+    command, reason = cli._lane_manual_branch_command(Path("a" * 270 + "&"), "lane/normal")
+    assert command is None
+    assert "the whole value is the store project folder" in reason
+
+
+def test_lane_abandon_does_not_accept_json(capsys):
+    with pytest.raises(SystemExit) as error:
+        cli.build_parser().parse_args(["lane", "abandon", "--id", "example", "--json"])
+    assert error.value.code == 2
+    assert "unrecognized arguments: --json" in capsys.readouterr().err
+
+
+def test_gc_json_adds_fields_without_losing_existing_fields(tmp_path, capsys):
+    root, base = _repo(tmp_path)
+    _assign_worktree(root, base, "additive")
+    assert _run_raw(["lane", "abandon", "--id", "additive"], root) == 0
+    capsys.readouterr()
+    assert _run_raw(["lane", "gc", "--json"], root) == 0
+    before = next(i for i in json.loads(capsys.readouterr().out)["items"] if i["lane_id"] == "additive")
+    after = _gc_item(capsys, root, "additive")
+    assert set(before) == _GC_KEYS and set(before) <= set(after)
+    assert after["branch_delete_checks_passed"] is True and after["branch_deleted"] is False
+
+
+def test_gc_json_has_strict_shape_for_unready_manual_command(tmp_path, capsys):
+    folder = tmp_path / "unsafe & repository"
+    folder.mkdir()
+    root, base = _repo(folder)
+    _assign_worktree(root, base, "unsafe-command")
+    assert _run_raw(["lane", "abandon", "--id", "unsafe-command"], root) == 0
+    item = _gc_item(capsys, root, "unsafe-command")
+    assert item["branch_delete_command"] is None
+    assert "repository path needs manual quoting" in item["branch_delete_command_reason"]
+    assert set(item) == _GC_KEYS | {
+        "branch_deleted",
+        "branch_delete_command",
+        "branch_delete_command_reason",
+        "branch_delete_guidance",
+    }
+
+
+# ------------------------------------------------- zteam's two 2026-11-19 #841 cases, as guards on today's code
+
+
+def _add_row(root: Path, lane_id: str, **fields) -> None:
+    store = Store(root)
+    data = lanes.load_lanes(store)
+    data["lanes"][lane_id] = _lane(lane_id=lane_id, status=lanes.STATUS_ACTIVE, **fields)
+    lanes.save_lanes(store, data)
+
+
+@pytest.mark.parametrize("claim", ["relative canonical", "unplaced path"])
+def test_another_lanes_claim_it_cannot_rule_out_keeps_the_checkout(tmp_path, capsys, claim):
+    root, base = _repo(tmp_path)
+    wt = Path(_assign_worktree(root, base, "done1")["worktree_path"])
+    _abandon_with_the_worktree_kept(root, "done1")
+    if claim == "relative canonical":  # another lane names this folder with a relative full-checkout spelling
+        _add_row(
+            root,
+            "other",
+            worktree_path=str(tmp_path / "elsewhere"),
+            worktree_toplevel_canonical=os.path.relpath(wt, root),
+        )
+        expected = ("other", True)
+    else:  # a relative path that names nothing here, with no full path to settle it: never skipped
+        _add_row(root, "other", worktree_path="not-here/checkout", worktree_toplevel_canonical=None)
+        expected = ("other", False)
+    assert cli._lane_checkout_owned_by_another(Store(root), "done1", str(wt)) == expected
+    item = _gc_item(capsys, root, "done1")
+    assert wt.exists() and _lane_branch_present(root, "done1")
+    assert item["worktree_remove_safe"] is False and "lane other" in item["worktree_reason"]
+    assert item["branch_delete_checks_passed"] is False and "branch_delete_command" not in item
+
+
+def _pending(root: Path, base: str, monkeypatch, lane_id: str = "pending894") -> tuple[Path, Store]:
+    wt = Path(_assign_worktree(root, base, lane_id)["worktree_path"])
+    head = _commit(wt, "src/core/a.py", "base\nreviewed work\n")
+    store, _row = _leave_rebound_publish_pending(
+        root, ["lane", "deliver", "--id", lane_id, "--from", "dev", "--head", head], lane_id, monkeypatch
+    )
+    return wt, store
+
+
+def test_a_pending_deliverys_snapshot_checkout_is_kept(tmp_path, monkeypatch, capsys):
+    root, base = _repo(tmp_path)
+    wt, store = _pending(root, base, monkeypatch)
+    snapshot = lanes.load_lanes(store)["lanes"]["pending894"]["publish_pending"]["lane_snapshot"]
+    assert Path(snapshot["worktree_path"]) == wt
+    item = _gc_item(capsys, root, "pending894")
+    assert wt.exists() and _lane_branch_present(root, "pending894")
+    assert item["worktree_remove_safe"] is False and "delivery is unfinished" in item["worktree_reason"]
+    assert item["branch_delete_checks_passed"] is False and "branch_delete_command" not in item
+
+
+# ------------------------------------- the rest of #894: carried JSON and helper tests, rewritten advice tests
+
+
+def _set_marker(root: Path, lane_id: str, marker, *, cleanup=None) -> None:
+    store = Store(root)
+    data = lanes.load_lanes(store)
+    row = data["lanes"][lane_id]
+    row["status"] = row["worktree_state"] = lanes.STATUS_DELIVERED
+    row["publish_pending"] = marker
+    if cleanup is None:
+        row.pop("cleanup_pending", None)
+    else:
+        row["cleanup_pending"] = cleanup
+    lanes.save_lanes(store, data)
+
+
+def _held_line(root: Path, capsys) -> str:
+    capsys.readouterr()
+    assert _run_raw(["lane", "gc", "--delete"], root) == 0
+    return next(line for line in capsys.readouterr().err.splitlines() if "worktree kept:" in line)
+
+
+def _run_printed(root: Path, step: str, lane_id: str) -> int:
+    argv = step.strip("`").replace("<lane>", lane_id).replace("<why>", "repair").split()
+    if argv[:2] == ["lane", "deliver"]:
+        argv += ["--id", lane_id, "--from", "dev"]
+    return _run_raw(argv, root)
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_gc894_real_pending_json(tmp_path, monkeypatch, capsys, delete):
+    root, base = _repo(tmp_path)
+    wt, _store = _pending(root, base, monkeypatch)
+    capsys.readouterr()
+    assert _run_raw(["lane", "gc", "--json"] + (["--delete"] if delete else []), root) == 0
+    item = next(i for i in json.loads(capsys.readouterr().out)["items"] if i["lane_id"] == "pending894")
+    assert wt.exists()
+    assert item["worktree_remove_safe"] is False and "delivery is unfinished" in item["worktree_reason"]
+    assert item["branch_delete_checks_passed"] is False
+    assert set(item) == _GC_KEYS
+
+
+@pytest.mark.parametrize("row_id", [None, "other"])
+def test_gc894_uses_checked_key_for_both_hold_messages(tmp_path, capsys, row_id):
+    root, base = _repo(tmp_path)
+    wt = Path(_assign_worktree(root, base, "keyed")["worktree_path"])
+    _set_marker(root, "keyed", {})
+    store = Store(root)
+    data = lanes.load_lanes(store)
+    if row_id is None:
+        data["lanes"]["keyed"].pop("lane_id")
+    else:
+        data["lanes"]["keyed"]["lane_id"] = row_id
+    lanes.save_lanes(store, data)
+    item = _gc_item(capsys, root, "keyed")
+    assert wt.exists()
+    assert item["worktree_remove_safe"] is False and item["branch_delete_checks_passed"] is False
+    assert item["reason"] == item["worktree_reason"] == lanes.row_identity_reason("keyed", data["lanes"]["keyed"])
+    assert "lane recover" not in item["reason"] and "branch_delete_command" not in item
+
+
+@pytest.mark.parametrize("marker", [{}, True, "corrupt", None, 0])
+def test_gc894_branch_and_checkout_hold_match(tmp_path, capsys, marker):
+    root, base = _repo(tmp_path)
+    wt = Path(_assign_worktree(root, base, "held894")["worktree_path"])
+    _set_marker(root, "held894", marker)
+    store = Store(root)
+    row = lanes.load_lanes(store)["lanes"]["held894"]
+    allowed, reason = cli._lane_branch_gc_allowed(row, store=store)
+    assert allowed is False
+    assert cli._lane_worktree_remove_safe(store, "held894", row, str(wt)) == (False, reason)
+    item = _gc_item(capsys, root, "held894")
+    assert wt.exists()
+    assert item["reason"] == item["worktree_reason"] == reason
+    assert "branch_delete_command" not in item
+    assert _run_raw(["lane", "gc", "--delete"], root) == 0
+    err = " ".join(capsys.readouterr().err.split())
+    assert f"worktree kept: {reason.rstrip('.')}" in err  # #790: the kept checkout's reason, and no other line
+    assert "branch kept:" not in err
+
+
+def test_gc894_existing_state_reasons_take_precedence(tmp_path):
+    root, base = _repo(tmp_path)
+    lane = _assign_worktree(root, base, "precedence894")
+    lane["publish_pending"] = {}
+    store = Store(root)
+    assert cli._lane_branch_gc_allowed(lane, store=store) == (False, "lane is still active or not in a cleanup state")
+    assert cli._lane_worktree_remove_safe(store, "precedence894", lane, lane["worktree_path"]) == (
+        False,
+        "lane is not delivered, abandoned, or cleanup-pending",
+    )
+    lane["worktree_state"] = lanes.STATUS_CLEANUP_ACKNOWLEDGED
+    assert "acknowledged" in cli._lane_branch_gc_allowed(lane, store=store)[1]
+    assert "acknowledged" in cli._lane_worktree_remove_safe(store, "precedence894", lane, lane["worktree_path"])[1]
+
+
+@pytest.mark.parametrize("cleanup", [True, False])
+def test_gc894_finished_rows_removable(tmp_path, capsys, cleanup):
+    root, base = _repo(tmp_path)
+    wt = Path(_assign_worktree(root, base, "finished894")["worktree_path"])
+    _set_marker(root, "finished894", False, cleanup=cleanup)
+    capsys.readouterr()
+    assert _run_raw(["lane", "gc", "--delete"], root) == 0
+    assert not wt.exists()
+    assert "branch -d -- lane/finished894" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("marker", [{}, True, "corrupt", None, 0])
+def test_gc894_damaged_marker_offers_recover_and_no_deliver(tmp_path, capsys, marker):
+    root, base = _repo(tmp_path)
+    wt = Path(_assign_worktree(root, base, "damage894")["worktree_path"])
+    _set_marker(root, "damage894", marker)
+    line = _held_line(root, capsys)
+    assert wt.exists() and "marker is damaged" in line
+    assert "`lane recover --id <lane> --reason <why>`" in line
+    assert "lane deliver" not in line and "lane gc` again" not in line
+
+
+@pytest.mark.parametrize("marker", [{}, "corrupt", None])
+@pytest.mark.parametrize("cleanup", [None, True])
+def test_gc894_damaged_marker_printed_steps_are_accepted(tmp_path, capsys, marker, cleanup):
+    root, base = _repo(tmp_path)
+    wt = Path(_assign_worktree(root, base, "damage894")["worktree_path"])
+    _set_marker(root, "damage894", marker, cleanup=cleanup)
+    line = _held_line(root, capsys)
+    steps = [step for step in line.split("`")[1::2] if step.startswith("lane ")]
+    assert steps == ["lane status", "lane recover --id <lane> --reason <why>"]
+    for step in steps:
+        assert _run_printed(root, step, "damage894") == 0, step
+    assert lanes.load_lanes(Store(root))["lanes"]["damage894"]["status"] == lanes.STATUS_ACTIVE
+    assert wt.exists()
+
+
+@pytest.mark.parametrize("action", ["deliver", "recover"])
+def test_gc894_printed_pending_steps_are_accepted(tmp_path, monkeypatch, capsys, action):
+    root, base = _repo(tmp_path)
+    wt, store = _pending(root, base, monkeypatch)
+    line = _held_line(root, capsys)
+    assert "delivery is unfinished" in line and "lane gc` again" not in line
+    steps = [step for step in line.split("`")[1::2] if step.startswith("lane ")]
+    assert steps[:2] == ["lane status", "lane recover --id <lane> --reason <why>"]
+    assert _run_printed(root, "lane status", "pending894") == 0
+    assert _run_printed(root, next(s for s in steps if s.startswith(f"lane {action}")), "pending894") == 0
+    row = lanes.load_lanes(store)["lanes"]["pending894"]
+    if action == "deliver":
+        assert row["publish_pending"] is False
+    else:
+        assert row["status"] == lanes.STATUS_ACTIVE
+    assert _run_raw(["lane", "gc", "--delete"], root) == 0
+    assert wt.exists() is (action == "recover")
+
+
+def test_gc894_printed_damaged_recover_works_after_a_real_delivery(tmp_path, monkeypatch, capsys):
+    root, base = _repo(tmp_path)
+    wt, store = _pending(root, base, monkeypatch)
+    _set_marker(root, "pending894", "corrupt")
+    line = _held_line(root, capsys)
+    assert _run_printed(root, "lane recover --id <lane> --reason <why>", "pending894") == 0
+    assert "`lane recover --id <lane> --reason <why>`" in line
+    assert lanes.load_lanes(store)["lanes"]["pending894"]["status"] == lanes.STATUS_ACTIVE
+    assert wt.exists()
+
+
+def test_gc894_final_record_written_offers_deliver_and_no_recover(tmp_path, monkeypatch, capsys):
+    root, base = _repo(tmp_path)
+    wt, store = _pending(root, base, monkeypatch)
+    lanes.publish_delivery_artifact(store, lanes.load_lanes(store)["lanes"]["pending894"]["publish_pending"])
+    line = _held_line(root, capsys)
+    assert wt.exists() and "lane recover" not in line
+    steps = [step for step in line.split("`")[1::2] if step.startswith("lane ")]
+    assert steps == ["lane status", "lane deliver"]
+    for step in steps:
+        assert _run_printed(root, step, "pending894") == 0, step
+    assert lanes.load_lanes(store)["lanes"]["pending894"]["publish_pending"] is False

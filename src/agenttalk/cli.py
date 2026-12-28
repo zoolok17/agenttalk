@@ -7358,7 +7358,7 @@ def _lane_unlisted_checkout_evidence(store, lane_id: str, lane: dict | None) -> 
             return (f"the lane's stored worktree folder {stored!r} still exists, but Git does not list it as a "
                     "worktree of this branch (its Git record was pruned or the folder was moved). Check the folder "
                     "by hand; " + _lane_by_hand(stored, "once it is finished with, remove it yourself, and "
-                    "`lane gc --delete` can then delete the branch"))
+                    "`lane gc --delete` may then suggest a command to delete the branch"))
     except OSError:
         return (f"the lane's stored worktree folder {stored!r} cannot be checked, so it is not known whether a "
                 "checkout of this branch is still there; check it by hand")
@@ -7376,15 +7376,57 @@ def _lane_branch_delete_safe(root, lane_id: str, target: str) -> tuple[bool, str
     return True, "branch tip is ancestor of target"
 
 
-def _lane_publication_hold(lane: dict) -> str | None:
+def _lane_manual_branch_command(repo: Path, branch: str) -> tuple[str | None, str | None]:
+    """Print a copyable command for conservative PowerShell/POSIX-safe values."""
+    template = "git -C {repo} branch -d -- {branch}"
+    path = str(repo)
+    components = branch.split("/")
+    safe_branch = (
+        branch.startswith("lane/")
+        and re.fullmatch(r"[A-Za-z0-9._/-]+", branch) is not None
+        and ".." not in branch
+        and all(part and not part.startswith(".") and not part.endswith((".", ".lock")) for part in components)
+    )
+    safe_path = re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", path) is not None
+    if safe_path and safe_branch:
+        return pc.cmd(template.format(repo=shlex.quote(path), branch=branch)), None
+    reasons = []
+    if not safe_path:
+        reasons.append(
+            "repository path needs manual quoting: "
+            + pc.shown(path, pc.PATH_SHOWN_MAX_CHARACTERS, source="is the store project folder")
+        )
+    if not safe_branch:
+        reasons.append(
+            "branch name needs manual quoting: " + pc.shown(branch, source="is the lane branch name for this cleanup")
+        )
+    return None, "; ".join(reasons)
+
+
+_LANE_BRANCH_DELETE_GUIDANCE = (
+    "Git checks the upstream if set, otherwise the current checkout, not --target, and may refuse. "
+    "Success does not prove a merge into the target or that nobody else uses the branch name. "
+    "Ready commands use PowerShell or POSIX shell quoting."
+)
+
+
+def _lane_publication_hold(lane: dict, store=None) -> str | None:
     if not lane_mod.publication_pending(lane):
         return None
-    return ("the lane's delivery is unfinished or its publication marker is damaged. Run `lane status`, then "
-            "`lane recover --id <lane> --reason <why>`, then `lane deliver` or `lane abandon`. "
-            "If `recover` refuses, run `lane deliver`.")
+    hold = "the lane's delivery is unfinished or its publication marker is damaged. Run `lane status`, then "
+    try:  # #894: offer only the step this state accepts (`recover` refuses a written final, `deliver` a damaged mark)
+        state = _lane_recovery_diagnosis(store, lane)[0] if store is not None else None
+    except (OSError, lane_mod.LaneError):
+        state = None
+    if state == "final_pending_marker":
+        return hold + "`lane deliver`; its final record is already written, so delivering finishes it."
+    if state in ("marker_corrupt", "transaction_invalid"):
+        return hold + "`lane recover --id <lane> --reason <why>`, which makes the lane active again."
+    return hold + ("`lane recover --id <lane> --reason <why>`, then `lane deliver` or `lane abandon`. "
+                   "If `recover` refuses, run `lane deliver`.")
 
 
-def _lane_branch_gc_allowed(lane: dict | None) -> tuple[bool, str]:
+def _lane_branch_gc_allowed(lane: dict | None, store=None) -> tuple[bool, str]:
     if lane is None:
         return False, "no lane record; branch deletion needs manual review"
     if lane.get("worktree_state") == lane_mod.STATUS_CLEANUP_ACKNOWLEDGED:
@@ -7397,15 +7439,14 @@ def _lane_branch_gc_allowed(lane: dict | None) -> tuple[bool, str]:
         lane_mod.STATUS_CLEANUP_PENDING,
     }
     if lane.get("status") in removable_states or lane.get("worktree_state") in removable_states:
-        if (reason := _lane_publication_hold(lane)) is not None:
+        if (reason := _lane_publication_hold(lane, store)) is not None:
             return False, reason
         return True, "lane is retired or cleanup-pending"
     return False, "lane is still active or not in a cleanup state"
 
 
 def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
-                               worktree_path: str | None,
-                               branch_delete_safe: bool) -> tuple[bool, str]:
+                               worktree_path: str | None) -> tuple[bool, str]:
     if not worktree_path:
         return False, "no worktree path discovered"
     if lane is not None and (identity := lane_mod.row_identity_reason(lane_id, lane)) is not None:
@@ -7413,8 +7454,8 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
     if lane is not None and lane.get("worktree_state") == lane_mod.STATUS_CLEANUP_ACKNOWLEDGED:
         return False, ("the worktree cleanup was acknowledged by a person, not verified; a worktree found for this "
                        "lane is left alone")
-    if lane is None and not branch_delete_safe:
-        return False, "no lane record and branch is not proven safe"
+    if lane is None:  # #841: the branch checks never vouch for a checkout no lane records
+        return False, "no lane record; checkout ownership is not verified"
     probe = dict(lane or {"lane_id": lane_id})
     probe["lane_id"] = lane_id  # the key: a no-op for a record that passed the check above
     probe["worktree_path"] = worktree_path
@@ -7428,7 +7469,7 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
     }
     if lane is not None and status not in removable_states and wt_state not in removable_states:
         return False, "lane is not delivered, abandoned, or cleanup-pending"
-    if lane is not None and (reason := _lane_publication_hold(lane)) is not None:
+    if lane is not None and (reason := _lane_publication_hold(lane, store)) is not None:
         return False, reason
     in_use = _lane_worktree_launch_use(store, probe)
     if in_use is not None:
@@ -8710,7 +8751,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                             f"lane branch {branch!r} already exists"
                             + (
                                 "; to refresh stamps use agenttalk lane restamp; to start over, "
-                                "abandon it, then use a new lane id (or delete the branch yourself)"
+                                "abandon it, then use a new lane id; check who uses the branch before "
+                                "deleting it yourself"
                                 if lane_mod._is_wellformed(previous)
                                 and previous.get("status") == lane_mod.STATUS_ACTIVE
                                 else ""
@@ -9526,7 +9568,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     "id is mistyped); nothing was changed.\n"
                 )
                 return 2
-            deleted = False  # still under the config lock: no lane writer gets in before the branch is gone
+            manual_command = manual_reason = None  # #841: the branch is kept; a person may delete it
             if getattr(args, "delete_branch", False):
                 ok, reason = (
                     (False, branch_delete_block_reason)
@@ -9534,7 +9576,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     _lane_branch_delete_safe(store.root, lane_id, args.target)
                 )
                 if ok:
-                    # List after our removal; Git's delete below also protects a checkout made after this snapshot.
+                    # List after our removal: a command is suggested only when no checkout still uses the branch.
                     registered = _worktree_records(store.root)
                     if registered is None:
                         ok, reason = (
@@ -9551,21 +9593,20 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                             ok, reason = False, _other_checkouts_text(left)
                 if not ok:
                     sys.stderr.write(
-                        f"agenttalk lane abandon: branch {lane_mod.lane_branch(lane_id)!r} "
-                        f"not deleted - {reason}.\n")
+                        f"agenttalk lane abandon: branch kept: {reason} ({lane_mod.lane_branch(lane_id)!r}).\n")
                 else:
-                    rc, _out, err = _git_write(store.root, ["branch", "-D", "--", lane_mod.lane_branch(lane_id)])
-                    if rc == 0:
-                        deleted = True
-                    else:
-                        sys.stderr.write("agenttalk lane abandon: Git did not delete the branch: "
-                                         f"{err.strip() or 'no reason given'}\n")
+                    manual_command, manual_reason = _lane_manual_branch_command(
+                        store.root, lane_mod.lane_branch(lane_id))
         if kept_reason is not None:
             sys.stderr.write(
                 f"agenttalk lane abandon: lane {lane_id} is abandoned, but its worktree cleanup is not finished: "
                 f"{_lane_kept_text(kept_reason)}.\n" + ("" if os.path.lexists(str(lane.get("worktree_path"))) else
                 f"If the folder is gone: `lane abandon --id {lane_id} --acknowledge-missing-worktree`.\n"))
-        print(f"abandoned lane {lane_id}" + ("; branch deleted" if deleted else ""))
+        print(f"abandoned lane {lane_id}")
+        if manual_command or manual_reason:
+            print(f"branch kept; after checking who uses the name, you may run: {manual_command}" if manual_command
+                  else f"branch kept; no ready command: {manual_reason}")
+            print(_LANE_BRANCH_DELETE_GUIDANCE)
         return 0
 
     if action == "gc":
@@ -9626,14 +9667,14 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             others = [str(r.get("worktree")) for r in regs_by_branch.get(branch, []) if r is not wt_rec]
             safe, reason = _lane_branch_delete_safe(store.root, lane_id, args.target)
             branch_allowed, branch_allowed_reason = _lane_branch_gc_allowed(
-                lane if isinstance(lane, dict) else None)
+                lane if isinstance(lane, dict) else None, store)
             if not branch_allowed:
                 safe = False
                 reason = branch_allowed_reason if reason.startswith("branch tip is") else reason
             if isinstance(lane, dict) and (identity := lane_mod.row_identity_reason(lane_id, lane)) is not None:
                 safe, reason = False, identity  # #834: a damaged record keeps its branch too, with the reason
             wt_safe, wt_reason = _lane_worktree_remove_safe(
-                store, lane_id, lane if isinstance(lane, dict) else None, wt_path, safe)
+                store, lane_id, lane if isinstance(lane, dict) else None, wt_path)
             if not wt_path and others:  # Git lists it, but not inside this store's folder: say that, remove nothing
                 wt_reason = (
                     "no checkout of this branch lies inside this store's folder; it is checked out at "
@@ -9649,7 +9690,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 "`git worktree repair <new folder>` only mends Git's record; it does not change the path stored in the "
                 "lane, so gc will keep it still. Check the checkout by hand; once it is finished with, remove it "
                 "yourself (`git worktree remove <folder>`, or `git worktree prune` if the folder is really gone), and "
-                "`lane gc --delete` can then delete the branch")
+                "`lane gc --delete` may then suggest a command to delete the branch")
             if safe and wt_path and not wt_safe:
                 safe, reason = False, kept_reason
             if safe and registered is None:
@@ -9670,7 +9711,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 "worktree": wt_path,
                 "worktree_remove_safe": wt_safe,
                 "worktree_reason": wt_reason,
-                "branch_delete_safe": safe,
+                "branch_delete_safe": False,  # #841: the checks below cannot prove who uses a repository-wide name
+                "branch_delete_checks_passed": safe,
                 "reason": reason,
             }
             if getattr(args, "delete", False):
@@ -9685,7 +9727,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 except OSError:
                     changed = True
                 if changed:
-                    wt_safe = item["worktree_remove_safe"] = safe = item["branch_delete_safe"] = False
+                    wt_safe = item["worktree_remove_safe"] = safe = item["branch_delete_checks_passed"] = False
                     item["worktree_reason"] = item["reason"] = "the lane changed while gc was judging it; run gc again"
                 if wt_path and wt_safe:
                     try:
@@ -9699,48 +9741,28 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                         item["worktree_removed"] = False
                         item["remove_error"] = str(e)
                     if not item["worktree_removed"]:
-                        safe = item["branch_delete_safe"] = False
+                        safe = item["branch_delete_checks_passed"] = False
                         item["reason"] = kept_reason
                 if safe:
-                    # Look again after this run's removals: the branch goes only if NO registered worktree still has it
-                    # checked out (a failed look is "could not be established", which keeps it).
+                    # Look again after this run's removals: a command is suggested only if NO registered worktree
+                    # still has the branch checked out (a failed look is "could not be established": no command).
                     again = _worktree_records(store.root)
                     if again is None:
-                        safe = item["branch_delete_safe"] = False
+                        safe = item["branch_delete_checks_passed"] = False
                         item["reason"] = ("which worktrees are registered could not be established after the "
                                           "removal, so the branch is kept; run `lane gc --delete` again")
                     else:
                         left = [str(r.get("worktree")) for r in again if r.get("branch") == f"refs/heads/{branch}"]
                         if left:
-                            safe = item["branch_delete_safe"] = False
+                            safe = item["branch_delete_checks_passed"] = False
                             item["reason"] = _other_checkouts_text(left)
-                if safe:
-                    # Git does the deleting, with its own check: `branch -D` refuses a branch that is checked out in
-                    # any worktree, where `update-ref -d` would not - so a checkout made after the listings above
-                    # (they are only snapshots) still keeps its branch. `-D`, not `-d`: `-d` asks whether the branch is
-                    # merged into the store's current HEAD, which is not the question; gc has already proved the tip is
-                    # an ancestor of the target (`_lane_branch_delete_safe`), and `-D` leaves out only that second,
-                    # different test. A failed delete may also mean somebody else already deleted the branch.
-                    rc2, _out, err = _git_write(store.root, ["branch", "-D", "--", branch])
-                    item["branch_deleted"] = rc2 == 0
-                    if rc2 != 0:
-                        item["delete_error"] = err.strip()
-                        safe = item["branch_delete_safe"] = False
-                        ref_rc, _out = _git(store.root, ["show-ref", "--verify", "--quiet", f"refs/heads/{branch}"])
-                        if ref_rc == 1:
-                            item["branch_absent"] = True
-                            item["reason"] = "the branch was already deleted (not by this command)"
-                        elif ref_rc == 0:
-                            item["reason"] = (
-                                f"Git did not delete the branch: {err.strip() or 'no reason given'}. "
-                                "If it is checked out in a worktree, finish with that checkout first, then run "
-                                "`lane gc --delete` again"
-                            )
-                        else:
-                            item["reason"] = (
-                                "whether the branch still exists could not be established after Git did not delete it; "
-                                "check the branch with `git show-ref` in the store before trying again"
-                            )
+                if safe:  # #841: never deleted here; Git's own `-d` check runs when a person runs the command
+                    item["branch_deleted"] = False
+                    command, command_reason = _lane_manual_branch_command(store.root, branch)
+                    item["branch_delete_command"] = command
+                    if command_reason:
+                        item["branch_delete_command_reason"] = command_reason
+                    item["branch_delete_guidance"] = _LANE_BRANCH_DELETE_GUIDANCE
             if item["reason"] is hand_advice:  # only the text above tells a person to remove the folder
                 item["reason"] = _lane_by_hand(wt_path, item["reason"])
             items.append(item)
@@ -9751,23 +9773,19 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         else:
             print("lane gc " + ("delete" if getattr(args, "delete", False) else "dry-run"))
             for item in items:
-                branch_delete = (
-                    "absent" if item.get("branch_absent") else "yes" if item["branch_delete_safe"] else "manual"
-                )
-                print(
-                    f"  {item['lane_id']}: {item['status']} {item.get('worktree') or '[no worktree]'} "
-                    f"branch-delete={branch_delete}"
-                )
+                print(f"  {item['lane_id']}: {item['status']} {item.get('worktree') or '[no worktree]'}")
+                command, why = item.get("branch_delete_command"), item.get("branch_delete_command_reason")
+                if command or why:
+                    print(f"    branch kept; after checking who uses the name, you may run: {command}" if command
+                          else f"    branch kept; no ready command: {why}")
+                    print(f"    {item['branch_delete_guidance']}")
+                elif item["branch_delete_checks_passed"]:
+                    print("    branch kept: dry run; use lane gc --delete to recheck cleanup")
                 if item.get("worktree") and not item["worktree_remove_safe"]:
                     sys.stderr.write(
                         f"agenttalk lane gc: {item['lane_id']}: worktree kept: "
                         f"{_lane_kept_text(str(item['worktree_reason']))}.\n")
-                elif "delete_error" in item:
-                    label = "branch absent" if item.get("branch_absent") else "branch not deleted"
-                    sys.stderr.write(
-                        f"agenttalk lane gc: {item['lane_id']}: {label}: {str(item['reason']).rstrip('.')}.\n"
-                    )
-                elif not item["branch_delete_safe"]:
+                elif not item["branch_delete_checks_passed"]:  # #790: a kept checkout's reason is the only line
                     sys.stderr.write(
                         f"agenttalk lane gc: {item['lane_id']}: branch kept: {str(item['reason']).rstrip('.')}.\n")
         return 0
@@ -21725,7 +21743,10 @@ def build_parser() -> argparse.ArgumentParser:
     lassign.add_argument("--path", action="append",
                          help="Repo-relative path PREFIX in scope (repeatable; omit = whole domain).")
     lassign.add_argument("--notes", help="Free-text notes.")
-    lassign.add_argument("--force", action="store_true", help="Overwrite an existing lane id.")
+    lassign.add_argument("--force", action="store_true",
+                         help="Overwrite an existing lane id. A reassign that makes a new checkout is refused while "
+                              "the lane branch exists, but it does not check whether the previous checkout is still "
+                              "there or in use; it removes nothing and keeps that checkout as a retained claim.")
     lassign.add_argument(
         "--worktrees-root",
         help="Managed worktree root (default: <store folder>/.worktrees; "
@@ -21828,11 +21849,14 @@ def build_parser() -> argparse.ArgumentParser:
             "supervisor problem before retrying. " + _LANE_WRAP_NOT_DETECTED + _LANE_UPGRADE_STOP_FIRST
         ),
     )
+    labandon.description += (" Branches are kept. A suggested git branch -d command checks the upstream if set, "
+                             "otherwise the current checkout, not --target, and may refuse. Success does not prove "
+                             "a merge into the target or that nobody else uses the name.")
     labandon.add_argument("--id", required=True)
     labandon.add_argument("--target", default="HEAD",
-                          help="Target ref used to prove branch ancestry before deletion.")
+                          help="Target ref used to assess whether to suggest a manual branch deletion command.")
     labandon.add_argument("--delete-branch", action="store_true",
-                          help="Delete lane branch only when merge-base --is-ancestor proves it safe.")
+                          help="Keep the branch and suggest a manual deletion command when the existing checks pass.")
     labandon.add_argument("--acknowledge-missing-worktree", action="store_true",
                           help="Finish the bookkeeping for a lane with a missing worktree or damaged checkout path: "
                                "records your "
@@ -21843,14 +21867,19 @@ def build_parser() -> argparse.ArgumentParser:
     lgc = lsub.add_parser(
         "gc", help="Discover/clean managed lane worktree leftovers.",
         description=(
-            "Discover/clean managed lane worktree leftovers. A worktree is kept (and said so on the error output) "
+            "Discover/clean managed lane worktree leftovers. Branches are kept. A suggested git branch -d command "
+            "checks the upstream if set, otherwise the current checkout; it does not check --target and may refuse. "
+            "Success does not prove a merge into the target or that nobody else uses the name. "
+            "In JSON, branch_delete_safe is false because branch ownership is not proven; "
+            "branch_delete_checks_passed reports the existing eligibility checks. "
+            "A worktree is kept (and said so on the error output) "
             "while a launch uses it, or when that cannot be established. "
             + _LANE_WRAP_NOT_DETECTED
             + _LANE_UPGRADE_STOP_FIRST
         ),
     )
     lgc.add_argument("--target", default="HEAD",
-                     help="Target ref used to prove branch ancestry before deletion.")
+                     help="Target ref used to assess whether to suggest a manual branch deletion command.")
     lgc.add_argument("--delete", action="store_true",
                      help="Perform proven cleanups; default is dry-run only.")
     lgc.add_argument("--json", action="store_true")
