@@ -1,1 +1,2 @@
-{"type": "result", "exitCode": 1}
+Error: No authentication information found.
+{"type": "result", "exitCode": 1, "usage": {"premiumRequests": 0, "totalApiDurationMs": 0, "sessionDurationMs": 282}}

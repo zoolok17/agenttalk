@@ -2172,7 +2172,7 @@ class _ProcStream:
         # With no environment given, the stream builds one; ``agent`` (the seat served) makes it the child's identity.
         child_env = dict(child_env) if child_env is not None else _child_env(agent=agent)
         lane_occupancy.guard_spawn(argv)
-        self._proc = subprocess.Popen(  # noqa: S603  # nosec B603
+        self._proc = self._popen(
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
             bufsize=1, env=child_env, **_child_window_kwargs(child_env), **lane_occupancy.child_kwargs(),
@@ -2266,6 +2266,9 @@ class _ProcStream:
                 self._startup.stop()
             self._cleanup_after_constructor_error()
             raise
+
+    def _popen(self, argv: list[str], **kwargs):
+        return subprocess.Popen(argv, **kwargs)  # noqa: S603  # nosec B603
 
     def __iter__(self) -> Iterator[str]:
         consumer_aborted = False
