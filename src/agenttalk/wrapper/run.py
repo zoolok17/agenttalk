@@ -3137,8 +3137,9 @@ def fresh_before(store, agent: str, session_state, persist, record: dict, told: 
         return True
     except Exception as exc:  # noqa: BLE001 - whatever failed, the old conversation must not get this task
         try:
-            mark = store.state_dir / f"{agent}.fresh-held-told"
-            if rid in told or (mark.exists() and mark.read_text(encoding="utf-8") == rid):
+            if rid in told or any(m.sender == agent and m.meta.get("fresh_held_for") == record["id"]
+                                  for m in store.valid_messages()):  # read once per task, also after a restart
+                told.add(rid)
                 return False
             store.send(sender=agent, recipient=sender, kind="note", subject="task waiting: fresh start failed",
                        meta={"fresh_held_for": record["id"]}, body=(
@@ -3148,8 +3149,6 @@ def fresh_before(store, agent: str, session_state, persist, record: dict, told: 
                            "computer. To give the task up instead, cancel it: "
                            + pc.cmd("agenttalk rescind --to-request {r} -m TEXT", r=meta.get("request_id"))))
             told.add(rid)
-            from agenttalk import _atomic
-            _atomic.write_text(mark, rid)
         except Exception as notice_exc:  # noqa: BLE001 - told on a later try
             sys.stderr.write(f"agenttalk wrap: could not report the waiting task: {pc.line(str(notice_exc))}\n")
         return False

@@ -199,9 +199,9 @@ def test_a_one_shot_holds_the_task_too(tmp_path):
     s = _store(tmp_path)
     assert _task(s, "B", "--fresh", "--meta", "request_id=one-shot-1") == 0
     state, calls = _state(s, "claude"), []
-    loop.run_loop(s, "beta", _drive(s, state, calls), only_request_id="one-shot-1", max_turns=1, max_polls=4,
-                  prepare_head=lambda r: run.fresh_before(s, "beta", state, _broken, r, set()),
-                  clock=lambda: 0.0, sleep=lambda _: None)
+    loop.run_loop(s, "beta", _drive(s, state, calls), only_request_id="one-shot-1", max_turns=1,  # no-gate: one-shot
+                  max_polls=4, clock=lambda: 0.0, sleep=lambda _: None,
+                  prepare_head=lambda r: run.fresh_before(s, "beta", state, _broken, r, set()))
     assert not calls and len(_notes(s)) == 1
 
 
