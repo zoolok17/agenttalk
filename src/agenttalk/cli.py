@@ -22229,7 +22229,9 @@ def build_parser() -> argparse.ArgumentParser:
                             help="Where a claim/finding came from.")
     onb_record.add_argument("--confidence", choices=sorted(ob.CONFIDENCE_LEVELS))
     onb_record.add_argument("--blocking", action="store_true",
-                            help="Mark any kind of record as blocking. This flags it for attention.")
+                            help="Mark any kind of record as blocking. `onboarding show` displays the mark. "
+                                 "The dashboard's Onboarding page counts it under Human needed. "
+                                 "`attention` does not list it.")
     onb_record.add_argument("--json", action="store_true")
     onb_record.set_defaults(func=cmd_onboarding)
 

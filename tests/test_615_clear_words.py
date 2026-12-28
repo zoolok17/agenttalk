@@ -9,7 +9,7 @@ from agenttalk import cli, onboarding
 
 @pytest.mark.parametrize("command,label", [
     ("attention", "Priority [unknown]"),
-    ("overview", "Source severity [high]"),
+    ("overview", "Default severity [high]"),
 ])
 def test_escalation_without_priority(tmp_path, capsys, command, label):
     def run(*args):
@@ -28,7 +28,8 @@ def test_escalation_without_priority(tmp_path, capsys, command, label):
     ("close open", "Without an acceptance plan, a full 40-character commit ID can be recorded even if Git cannot"),
     ("close reopen", "--reason is required only with --successor"),
     ("onboarding state", "The state is advisory. You can still add or update records after closing the run."),
-    ("onboarding record", "Mark any kind of record as blocking"),
+    ("onboarding record", "Mark any kind of record as blocking. `onboarding show` displays the mark. "
+     "The dashboard's Onboarding page counts it under Human needed. `attention` does not list it."),
     ("knowledge pull", "Includes retracted records, still marked as retracted"),
     ("doctor", "home folder for installed skills and Codex settings"),
     ("doctor", "temporary folder for leftover files"),
