@@ -402,9 +402,7 @@ Ask each question with its proposed default. "Accept all defaults" is one answer
   before W7;
 - **each tool's full path,** found in W1 or given by your human. Codex installed with the Codex desktop app is never
   on PATH, and Git can be missing or portable: ask for the full path then. The start script uses these paths, so no
-  seat depends on a PATH it may not have. **Git's folder goes on PATH, so it must be Git's own** (for Git for Windows,
-  its `cmd` folder): no `;` in its path, and no program in it but Git and the helpers that come with Git.
-  Otherwise ask for another trusted Git before W7;
+  seat depends on a PATH it may not have;
 - **the Claude permission mode.** It has no default, and "accept all defaults" never chooses it. For a Codex-only
   team, do not ask it. A seat runs hidden, with nobody to approve anything, so it needs a mode that never waits for a
   person and lets it write its reply. **The wizard offers only these modes:** `auto` and `bypassPermissions`. In
@@ -1002,15 +1000,6 @@ $env:AGENTTALK_PY = $Py
 Remove-Item -LiteralPath Env:AGENTTALK_SELF -ErrorAction SilentlyContinue
 # wrap reads AGENTTALK_CODEX before the Codex path on a seat's own line: an inherited one could start another Codex.
 Remove-Item -LiteralPath Env:AGENTTALK_CODEX -ErrorAction SilentlyContinue
-# Seats look for git by name: the folder of the Git written above goes first on PATH, so a portable Git is found.
-$GitFolder = [System.IO.Path]::GetDirectoryName($Git)
-$Others = @(Get-ChildItem -LiteralPath $GitFolder -File -Force -ErrorAction SilentlyContinue | Where-Object {
-    $_.Extension -in '.com', '.exe', '.bat', '.cmd', '.ps1' -and
-    $_.BaseName -notmatch '^(git.*|scalar|tig|bash|sh|aslr-manager|start-ssh-agent|start-ssh-pageant)$' })
-if ($GitFolder.Contains(';') -or $Others) {
-    throw "Git must be in a folder of its own, with no ; in its path and no other program beside it: $GitFolder. Nothing was started; write the full path of such a git.exe (for Git for Windows, the one in its cmd folder) into this script and the Start me again line."
-}
-$env:PATH = $GitFolder + ';' + $env:PATH
 # Git's repository settings (agenttalk's own list, as in W8): one of them set, even empty, sends each seat's Git to
 # another repository. Refused before any Git command or launch; only its name is shown, never its value.
 foreach ($Name in 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES') {
@@ -1443,7 +1432,7 @@ Your team: <shape> (<mark>), in <team>.
 Start it: run pwsh -NoProfile -File '<team>\start-team.ps1'. It starts nothing twice.
 Is a seat alive? Run pwsh -NoProfile -File '<team>\check-team.ps1': status shows that a seat is alive and when it last did something.
 Does it work? Ask me to send it a fresh question: an answer under its own name shows that it works.
-Start me again: in PowerShell, run Set-Location -LiteralPath '<team>\lead'; $env:AGENTTALK_PY = '<agenttalk python>'; $PyDir = Split-Path $env:AGENTTALK_PY; $env:PATH = ((@($PyDir, (Join-Path $PyDir 'Scripts'), [System.IO.Path]::GetDirectoryName('<git>')) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) }) -join ';') + ';' + $env:PATH; $env:AGENTTALK_SELF = '<lead>' and start me there, not in the team folder: my instructions are in that folder, agenttalk then knows me as <lead>, and I use the agenttalk this team was set up with. The line puts that Python's folder, its Scripts folder when it has one, and Git's folder first on PATH, so git, agenttalk and that Python's -m agenttalk work, in a virtual environment and in a plain Python install (a new terminal, after a reboot too, needs these lines again).
+Start me again: in PowerShell, run Set-Location -LiteralPath '<team>\lead'; $env:AGENTTALK_PY = '<agenttalk python>'; $PyDir = Split-Path $env:AGENTTALK_PY; $env:PATH = ((@($PyDir, (Join-Path $PyDir 'Scripts')) | Where-Object { Test-Path -LiteralPath $_ -PathType Container }) -join ';') + ';' + $env:PATH; $env:AGENTTALK_SELF = '<lead>' and start me there, not in the team folder: my instructions are in that folder, agenttalk then knows me as <lead>, and I use the agenttalk this team was set up with. The line puts that Python's folder, and its Scripts folder when it has one, first on PATH, so both agenttalk and that Python's -m agenttalk work, in a virtual environment and in a plain Python install (a new terminal, after a reboot too, needs these lines again).
 After a reboot, in this order: first start me again (<lead assistant>, in <team>\lead, as the line "Start me again" says), then start the team with the line "Start it", then ask me to check the team. Messages wait in the store meanwhile, so nothing is lost; starting me first means I see questions at once.
 A first message: tell me what you want done, and I hand it to a seat.
 Your project: to give the team a project you already have, or to start a new one with a Java starter, ask me to run the project-setup wizard. I follow `docs/PROJECT-SETUP-WIZARD.md` under agenttalk's `module path` (the line `doctor` prints), draft a map of how the project is organised for you to confirm, and bring the project into each seat's folder.
@@ -1454,7 +1443,7 @@ A check fails: tell me what you saw. I read status and the seat's log, and say w
 ```
 
 The mark is the plan's (W7: "not verified" for a mixed team whose companies are not confirmed different). Leave out the `(<mark>)` when the
-mark is "none", and add the Codex-lead note of W12 for a team with a Codex lead. Fill `<agenttalk python>` in the guide with the same full path as in the start script (W13), `<git>` likewise, and `<lead assistant>`
+mark is "none", and add the Codex-lead note of W12 for a team with a Codex lead. Fill `<agenttalk python>` in the guide with the same full path as in the start script (W13), and `<lead assistant>`
 with the assistant you are: Claude Code or Codex.
 
 **Not part of this wizard:** installs, project set-up (its own wizard: `docs/PROJECT-SETUP-WIZARD.md`), a settings file that agenttalk reads, a
@@ -1505,10 +1494,8 @@ What the checks mean:
   `claude.exe` or `codex.exe`, W1a's bullets on `claude.exe` and `codex.exe` say when a seat cannot start through
   it and where the program itself is.
 - **Git in each launch environment.** Git must be available to every terminal and start
-  script that runs agenttalk or a seat. Ask your human to install it or supply a trusted
-  portable copy if missing. For portable Git, add the directory containing its executable
-  (one that holds Git only) to PATH in that terminal and in the team start script before starting seats; check
-  `git --version` in each launch environment. Do not change the computer-wide PATH yourself.
+  script that runs agenttalk or a seat. Ask your human to install it if missing, and check
+  `git --version` in each launch environment.
 - **Signed in, not just installed.** A seat that is not signed in fails on its first
   message. `claude auth status` and `codex login status` tell you.
 - **PowerShell 7 is not needed on Linux or macOS.** There, a wrapped Codex seat needs
@@ -2067,9 +2054,6 @@ $Py   = '<env>\Scripts\python.exe'          # the Python that has agenttalk (abs
 $Claude = '<full path of claude.exe>'       # from: (Get-Command claude).Source
 $Codex  = 'codex'                           # see the note below the script
 $Scratch = Join-Path (Split-Path $Team -Parent) 'atk-scratch'   # where the seats' scratch folders live
-# Optional, if using portable Git: replace the placeholder with its executable's folder, one that holds Git only
-# (no ; in its path).
-# $env:PATH = '<portable Git folder>;' + $env:PATH
 
 New-Item -ItemType Directory -Force "$Team\logs", "$Team\pids", "$Team\inbox", $Scratch | Out-Null
 $env:AGENTTALK_ROOT = $Team                 # which team's store
@@ -2143,9 +2127,6 @@ PY="<env>/bin/python"                       # the Python that has agenttalk (abs
 CLAUDE_BIN="<full path of claude>"          # from: command -v claude  (often $HOME/.local/bin/claude)
 CODEX_BIN="<full path of codex>"            # from: command -v codex
 SCRATCH="$(dirname "$TEAM")/atk-scratch"    # where the seats' scratch folders live
-# Optional, if using portable Git: replace the placeholder with its executable's folder, one that holds Git only
-# (no : in its path).
-# export PATH="<portable Git folder>:$PATH"
 
 mkdir -p "$TEAM/logs" "$TEAM/pids" "$TEAM/inbox" "$SCRATCH"
 export AGENTTALK_ROOT="$TEAM" AGENTTALK_PY="$PY"

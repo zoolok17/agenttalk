@@ -767,15 +767,7 @@ class Lead:
         return run.stdout.strip() == "true" and (run.returncode == 0 or not exit_rule)
 
 
-def _own_git() -> str:
-    """Git's full path as the guide asks for it: the copy in Git for Windows' `cmd` folder, although a Git Bash
-    terminal finds one among many other programs first."""
-    found = shutil.which("git") or "git"
-    cmd = (folder / "cmd" / "git.exe" for folder in Path(found).parents)
-    return next((str(path) for path in cmd if path.is_file()), found)
-
-
-GIT = _own_git()
+GIT = shutil.which("git") or "git"
 
 
 def _in_work_tree(folder: Path) -> bool:
@@ -3335,67 +3327,6 @@ def test_5_an_inherited_agenttalk_codex_never_reaches_a_seat(lead, tmp_path) -> 
     assert all("codex-env=[]" in line for line in starts), starts
 
 
-# #1003: with a portable Git the script's own checks used its full path, but a seat looks for `git` by name.
-GIT_FOLDER_STAND_IN = (
-    "function Start-Process { Write-Host ('STAND-IN START first-on-path=[' + ($env:PATH -split ';')[0] + ']'); "
-    "[pscustomobject]@{ Id = 999999 } }"
-)
-
-
-@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-def test_5_every_seat_finds_the_git_the_script_was_given(lead, tmp_path) -> None:
-    script, status = _lock_script(lead, tmp_path)
-    [git] = re.findall(r"^\$Git = '(.*)'$", script.read_text(encoding="utf-8"), re.M)
-    code, out = _run(script, f"{status}; {GIT_FOLDER_STAND_IN}", _script_env(tmp_path))
-    starts = [line for line in out.splitlines() if line.startswith("STAND-IN START")]
-    assert code == 0 and len(starts) == len(lead.seats), out
-    assert all(f"first-on-path=[{Path(git).parent}]" in line for line in starts), starts
-
-
-# #1003: Git's folder goes first on PATH, so it must be Git's own: a `;` splits it in two, and any other program
-# beside git.exe would take the place of the one the person checked.
-BY_NAME_STAND_IN = (
-    "function Start-Process { $found = foreach ($n in 'git', 'claude', 'codex') "
-    "{ $n + '=' + (Get-Command $n -CommandType Application -ErrorAction SilentlyContinue | "
-    "Select-Object -First 1).Source }; Write-Host ('STAND-IN START ' + ($found -join '|')); "
-    "[pscustomobject]@{ Id = 999999 } }"
-)
-
-
-@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-@pytest.mark.parametrize(
-    "folder, beside",
-    [("Portable;Git", None), ("tools", "codex.cmd"), ("tools", "claude.exe"), ("tools", "node.exe")],
-)
-def test_5_a_git_folder_that_would_break_or_swap_a_program_starts_nothing(folder, beside, lead, tmp_path) -> None:
-    script, status = _lock_script(lead, tmp_path)
-    git = tmp_path / folder / "git.exe"
-    git.parent.mkdir()
-    git.write_bytes(b"")
-    if beside:
-        (git.parent / beside).write_bytes(b"")
-    text = script.read_text(encoding="utf-8")
-    filled = re.sub(r"^\$Git = '.*'$", lambda _: f"$Git = '{git}'", text, flags=re.M)
-    script.write_text(filled, encoding="utf-8")
-    code, out = _run(script, f"{status}; {BY_NAME_STAND_IN}", _script_env(tmp_path))
-    assert code != 0 and "STAND-IN START" not in out and "a folder of its own" in out, out
-
-
-@pytest.mark.skipif(not WINDOWS_PWSH, reason="the start script is for Windows with PowerShell 7")
-def test_5_by_name_a_seat_gets_the_given_git_and_the_same_assistants(lead, tmp_path) -> None:
-    script, status = _lock_script(lead, tmp_path)
-    [git] = re.findall(r"^\$Git = '(.*)'$", script.read_text(encoding="utf-8"), re.M)
-    tools = _stand_ins(tmp_path / "assistants", dict.fromkeys(("claude", "codex"), "answers"))
-    env = _script_env(tmp_path)
-    env["PATH"] = os.pathsep.join([str(tools), env["PATH"]])
-    code, out = _run(script, f"{status}; {BY_NAME_STAND_IN}", env)
-    starts = [line.lower() for line in out.splitlines() if line.startswith("STAND-IN START")]
-    assert code == 0 and len(starts) == len(lead.seats), out
-    for line in starts:
-        assert f"git={git}".lower() in line, line
-        assert f"claude={tools}\\claude.cmd".lower() in line and f"codex={tools}\\codex.cmd".lower() in line, line
-
-
 # The review bot on #1010 (4814267616), #1011 item 9: a Git repository setting in the person's terminal (GIT_DIR or
 # another of agenttalk's own list) sends Git to another repository, so W8's "is this folder a repository?" said yes for
 # an empty seat folder and the seat worked in that other project. W8 and the start script both refuse it, even empty,
@@ -5609,8 +5540,7 @@ def test_9_starting_the_lead_again_sets_its_agenttalk_python_and_path(shape_inde
     team = tmp_path / f"t {HOSTILE}"
     python = tmp_path / f"py {HOSTILE}" / "python.exe"
     values = {"shape": shape["Team"], "mark": shape["Mark"], "team": str(team), "lead": lead}
-    git = tmp_path / f"git {HOSTILE}" / "git.exe"
-    guide = _fill(_block("guide"), _script_values({**values, "agenttalk python": str(python), "git": str(git)}))
+    guide = _fill(_block("guide"), _script_values({**values, "agenttalk python": str(python)}))
     start_again = next(line for line in guide.splitlines() if line.startswith("Start me again"))
     command = start_again.split(": in PowerShell, run ", 1)[1].split(" and start me there", 1)[0]
     assert command.index("$env:AGENTTALK_PY = ") < command.index("$env:PATH = "), command
@@ -5619,10 +5549,9 @@ def test_9_starting_the_lead_again_sets_its_agenttalk_python_and_path(shape_inde
         return
     (team / "lead").mkdir(parents=True)
     python.parent.mkdir()  # the Python's own folder goes first on PATH (it has no Scripts folder here)
-    git.parent.mkdir()  # and Git's folder after it, for a portable Git
-    parts = ("$env:AGENTTALK_PY", "($env:PATH -split ';')[0]", "($env:PATH -split ';')[1]")
     show = "; ".join(
-        f"[Console]::Out.WriteLine({part})" for part in (*parts, "$env:AGENTTALK_SELF", "(Get-Location).Path")
+        f"[Console]::Out.WriteLine({part})"
+        for part in ("$env:AGENTTALK_PY", "($env:PATH -split ';')[0]", "$env:AGENTTALK_SELF", "(Get-Location).Path")
     )
     run = subprocess.run(  # noqa: S603
         ["pwsh", "-NoProfile", "-NonInteractive", "-Command", f"{command}; {show}"],
@@ -5634,8 +5563,7 @@ def test_9_starting_the_lead_again_sets_its_agenttalk_python_and_path(shape_inde
         timeout=120,
     )
     assert run.returncode == 0, run.stdout + run.stderr
-    expected = [str(python), str(python.parent), str(git.parent), lead, str(team / "lead")]
-    assert run.stdout.splitlines() == expected, run.stdout
+    assert run.stdout.splitlines() == [str(python), str(python.parent), lead, str(team / "lead")], run.stdout
     assert not list(tmp_path.rglob(f"{CANARY}*")), run.stdout  # nothing in a value ran
 
 

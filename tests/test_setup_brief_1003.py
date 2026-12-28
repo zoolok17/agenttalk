@@ -98,16 +98,9 @@ def test_advice_the_wizard_already_gives_is_written_once():
 
 def test_tools_are_available_in_the_launch_environment():
     text = section(BRIEF, '"Not found" is not', "**Signed in")
-    for phrase in ("full path", "$codex", "--cli codex", "portable", "path", "start script", "git --version", "w1a"):
+    for phrase in ("full path", "$codex", "--cli codex", "path", "start script", "git --version", "w1a"):
         assert phrase in text
     assert "`codex_bin`" in text and "%userprofile%\\.local\\bin" in text and "~/.local/bin" in text
-
-
-def test_portable_git_path_examples_are_local_to_each_script():
-    windows = BRIEF.split("### 5b.", 1)[1].split("### 5c.", 1)[0]
-    unix = BRIEF.split("### 5c.", 1)[1].split("### 5d.", 1)[0]
-    assert "$env:PATH = '<portable Git folder>;' + $env:PATH" in windows
-    assert 'export PATH="<portable Git folder>:$PATH"' in unix
 
 
 def test_separate_account_access_check_is_not_a_guarantee():
@@ -220,19 +213,14 @@ def test_step_2c_says_what_does_not_prove_a_new_store():
 
 
 @pytest.mark.skipif(not PWSH, reason="the Windows script needs PowerShell 7")
-def test_the_windows_script_starts_the_codex_it_names_and_finds_a_portable_git(tmp_path):
+def test_the_windows_script_starts_the_codex_it_names(tmp_path):
     script = code_block("### 5b.", "### 5c.", "powershell", "function Start-Seat").split("function Q(", 1)[0]
-    portable = tmp_path / "portable git"
-    portable.mkdir()
-    line = "# $env:PATH = '<portable Git folder>;' + $env:PATH"
-    assert line in script
-    script = script.replace(line, line[2:]).replace("<portable Git folder>", str(portable))
     script = script.replace("<env>", str(tmp_path))
     file = tmp_path / "team" / "start-team.ps1"
     file.parent.mkdir()
-    file.write_text(script + "\"codex=[$env:AGENTTALK_CODEX]\"; ($env:PATH -split ';')[0]\n", encoding="utf-8")
+    file.write_text(script + "\"codex=[$env:AGENTTALK_CODEX]\"\n", encoding="utf-8")
     out = run([PWSH, "-NoProfile", "-NonInteractive", "-File", str(file)], AGENTTALK_CODEX="C:/stale/codex.exe")
-    assert out.splitlines()[-2:] == ["codex=[]", str(portable)], out
+    assert out.splitlines()[-1] == "codex=[]", out
 
 
 def test_the_unix_script_and_a_hand_start_drop_an_inherited_codex():
@@ -244,4 +232,4 @@ def test_the_unix_script_and_a_hand_start_drop_an_inherited_codex():
 
 def test_the_readme_asks_for_git_before_the_install_that_uses_it():
     text = flat(README.split("Give agenttalk its own Python environment", 1)[1].split("Windows (PowerShell):", 1)[0])
-    assert "git --version" in text and "portable git" in text and "path" in text
+    assert "git --version" in text
