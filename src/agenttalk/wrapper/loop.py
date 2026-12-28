@@ -67,10 +67,7 @@ CONNECTION_OUTAGE_LIMIT_SECONDS = 2 * 60 * 60
 # deterministic: the loop promotes it to CLASS_CONFIG_BLOCKED and escalates once via
 # _park_config_blocked. Unlike CLASS_GATEWAY_HELD/_hold_park's #62 self-healing
 # re-probe (which clears its attempt and re-drives every poll), a config_blocked park
-# is STICKY - the entry-mirror check below re-parks WITHOUT ever driving again, so
-# there is no automatic re-probe here; an operator must clear the underlying denial
-# (and the attempt ledger) before this head can proceed. This avoids burning the
-# K_escalate ceiling on 20 ambiguous retries for a deterministic denial.
+# lasts until restart so a setup failure cannot use up all 20 tries in one run.
 NEVER_STARTED_SUMMARY_PREFIX = "turn never started"
 NEVER_STARTED_REMEDY = (
     "child CLI never started; check: workspace is a git repo / trusted directory, "
@@ -1860,6 +1857,19 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         except Exception:  # noqa: BLE001 - a doubt never stands the wrapper down
             return False
         if not found:
+            if polls == 1:  # #147: reset only after checking for releases. Keep the interruption warning.
+                data = store.dead_letter_attempts(agent)
+                saved = data["messages"].get(head_id)
+                if (isinstance(saved, dict) and saved.get("last_failure_class") == CLASS_CONFIG_BLOCKED
+                        and not saved.get("in_progress") and not saved.get("promoted_by_generation")
+                        and missing_answer.withdrawn(store, agent, record) is False):
+                    saved.update(last_failure_class=None, escalated=False, escalation_routed=False,
+                                 attempts_started=0, excluded_attempts=0, ambiguous_failures=0,
+                                 poison_eligible_failures=0, infra_failures=0, interrupted_watchdog_consecutive=0)
+                    try:
+                        store._write_attempts(agent, data)
+                    except OSError:
+                        pass  # The ordinary check below still honours a saved stop.
             return False
         # Ownership first, OUTSIDE the broad except above and before anything is recorded: a managed controller
         # that lost its lease must not consume the operator's stand-down. The check raises and the loop exits
@@ -2552,8 +2562,6 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             continue
         rec = store.attempt_record(agent, head_id) or {}
         if rec.get("last_failure_class") == CLASS_CONFIG_BLOCKED:
-            if isinstance(head_id, str):
-                config_blocked_ids.add(head_id)
             # #205 cold-review P1-A: a sticky config_blocked park never re-fires under
             # an unchanged class - but the operator CAN fix the underlying denial
             # (workspace trust, git, auth) and RESTART the wrapper. A restart mints a
@@ -2567,19 +2575,14 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             # workspace is still broken, the never-started counting (below) re-
             # promotes and re-parks recording the NEW generation, so a same-generation
             # entry after that re-parks immediately again (no re-probe storm).
-            #
-            # Scoped to #205's never-started promotion ONLY: a config_blocked
-            # classification reached DIRECTLY from drive() (e.g. #58's sandbox/
-            # workspace denials) never writes ``promoted_by_generation`` - it stays
-            # sticky-forever exactly as before (that mechanism's own contract, not
-            # changed here). Only a present, non-empty recorded generation that
-            # DIFFERS from the current one triggers the re-probe.
             promoted_gen = rec.get("promoted_by_generation")
             if (wrapper_generation is not None
                     and isinstance(promoted_gen, str) and promoted_gen
-                    and promoted_gen != wrapper_generation):
+                    and promoted_gen != wrapper_generation and head_id not in config_blocked_ids
+                    and missing_answer.withdrawn(store, agent, record) is False):
                 reprobe_generation_consumed = wrapper_generation
             else:
+                config_blocked_ids.add(head_id)
                 _park_config_blocked(record)
                 continue
         # AUTO-DISPOSE WITHOUT DRIVE if a cap is already reached on entry (covers the

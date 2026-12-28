@@ -379,12 +379,16 @@ def test_a_write_that_really_failed_leaves_nothing_marked_and_the_agent_running(
 
 
 def test_many_waiting_releases_are_all_remembered_not_only_the_latest_twenty(tmp_path) -> None:
+    from _wrap_loop import run_wrapped_loop
+
     s, head = _seed_parked(tmp_path)
     releases = [_valid_release(s) for _ in range(25)]
 
-    counts = [_polls(s) for _ in range(4)]
-
-    assert counts == [1, 5, 5, 5]      # the first run stands down once; no later run is stopped by an old release
+    assert _polls(s) == 1  # The first run stands down without a turn.
+    for _ in range(3):
+        drive = _Drive(_blocked)
+        assert run_wrapped_loop(s, "beta", drive) == 0
+        assert drive.calls == [head.id]  # Each restart can try once. No old release stops it again.
     assert all(s.stand_down_honoured("beta", r.id) for r in releases)
     assert recv_api.next_record(s, "beta")["id"] == head.id
 

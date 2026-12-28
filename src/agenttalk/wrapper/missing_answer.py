@@ -23,15 +23,15 @@ def withdrawn(store, agent, record):
             return False
         messages, problems = store.validated_messages_with_problems(locked=False)
         if any(not p.get("id") or (_ID_RE.fullmatch(p["id"]) and p["id"] > record["id"]) for p in problems):
-            return False
+            return None
         opener = next((m for m in messages if m.id == record["id"] and m.recipient == agent
                        and m.kind in OPENER_KINDS), None)
         if opener is None or not (rid := (opener.meta or {}).get("request_id")):
-            return False
+            return None if opener is None else False
         group = [m for m in messages if (m.meta or {}).get("request_id") == rid]
         return threads._find_superseding_rescind(group, opener.sender, opener.id) is not None
     except Exception:  # A failed check keeps the normal retry behavior.
-        return False
+        return None
 
 
 def still_owed(store, agent, record):
