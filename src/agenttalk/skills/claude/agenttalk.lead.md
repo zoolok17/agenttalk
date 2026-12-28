@@ -230,10 +230,11 @@ for those.
   review state from the repo, the operator, sync/threads, and the
   project's own planning authority when applicable. Work out how long you
   were away from records written before the restart (the last handover note,
-  checkpoint time and last sent message), never records written since. Choose
-  a window that starts one or two hours before the stop. If the stop time is
-  unknown, say so and start it one or two hours before the last trustworthy
-  checkpoint. `Picture last verified` is the time the bus and the code host
+  checkpoint time and last sent message), never records written since. Start
+  the window one or two hours before the stop, or at the last trustworthy
+  checkpoint when that is earlier. If the stop time is unknown, say so and start
+  it one or two hours before that checkpoint; if you know neither, name that as
+  a gap. `Picture last verified` is the time the bus and the code host
   were last checked in full; the newest such time is the last trustworthy checkpoint.
   Check what arrived before the stop,
   including messages you read but did not act on. Ask the other team's
@@ -241,7 +242,8 @@ for those.
   keep working while you wait. Check the code host afresh over that window
   before acting: include merges, closed and open items, review comments,
   inline comments, corrections to earlier claims, and test-run results;
-  recheck old holds. Treat a peer's report as evidence, not authority. Skip
+  recheck old holds and earlier decisions that still apply. The first pass ends
+  at the time you started it: what arrives later is ordinary work. Treat a peer's report as evidence, not authority. Skip
   channels the project does not have. Name each unchecked gap and its
   owner; hold only decisions that depend on it. Write the result in your next handover note's dated line.
   After a short compaction without a restart, a bounded first pass is enough:
