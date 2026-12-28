@@ -219,3 +219,47 @@ def test_no_session_number_a_refusal_that_changes_nothing_leaves_the_settings_as
     assert rc == 2 and "nothing was changed" in err, err
     assert not list(store.dir.glob("*.reset-*"))
     assert json.loads(store.config_path.read_text(encoding="utf-8")) == cfg
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["first-reset", "after-a-reset"])
+@pytest.mark.parametrize(("number", "name"), [
+    ("missing", "config.json"), ("null", "config.json"),
+    ("missing", "reset-index.json"), ("null", "reset-index.json"), ("saved", "reset-index.json"),
+])
+def test_a_file_that_cannot_be_saved_leaves_the_list_and_the_settings_as_they_were(
+        tmp_path, capsys, monkeypatch, number, name, earlier):
+    """A list that names requests which never moved makes agenttalk look for them in the archive: then a live task
+    cannot be answered and a question under a listed number is refused."""
+    store = _team(tmp_path)
+    if earlier:  # a list of an earlier reset is there already
+        store.send(sender="lead", recipient="alpha", kind="question", body="old", meta={"request_id": "r-0"})
+        assert _run(capsys, store, "reset", "--seen-list", _mark(_run(capsys, store, "reset")[2]))[0] == 0
+    cfg = store.load_config()
+    if number == "missing":
+        del cfg["session_id"]
+    elif number == "null":
+        cfg["session_id"] = None
+    store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
+    question = _ask(store)
+    task = store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": "live"})
+    index = store.dir / "reset-index.json"
+    before = index.read_bytes() if earlier else None
+    mark = _mark(_run(capsys, store, "reset")[2])
+    real = store_mod._atomic_write_text
+
+    def write(path, *args, **kwargs):
+        if Path(path).name == name:
+            raise PermissionError(13, "Access is denied", str(path))
+        return real(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_mod, "_atomic_write_text", write)
+        rc, _, err = _run(capsys, store, "reset", "--seen-list", mark)
+    assert rc == 2 and name in err, err
+    assert json.loads(store.config_path.read_text(encoding="utf-8")) == cfg
+    assert (index.read_bytes() if index.exists() else None) == before
+    assert not store._reset_asides() and [m.id for m in store.valid_messages()] == [question.id, task.id]
+    _ask(store, "again")  # accepted: no PreparedMessageRefused
+    rc, _, err = _run(capsys, store, "reply", "--from", "alpha", "--to-request", "live", "--kind", "task-response",
+                      "--meta", "status=done", "-m", "done")
+    assert rc == 0, err
