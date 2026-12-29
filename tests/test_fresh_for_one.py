@@ -245,8 +245,8 @@ def test_a_marked_task_is_let_go_runs_fresh_or_waits(tmp_path, monkeypatch, row,
                 before()
             return ready
 
-        scope = {"only_request_id": "one-shot-1", "max_turns": 1} if one_shot else {}  # no-gate: one-shot
-        loop.run_loop(s, "beta", _drive(s, state, calls), prepare_head=prepare, max_polls=4,
+        scope = {"only_request_id": "one-shot-1", "max_turns": 1} if one_shot else {}
+        loop.run_loop(s, "beta", _drive(s, state, calls), prepare_head=prepare, max_polls=4,  # no-gate: table
                       clock=lambda: 0.0, sleep=lambda _: None, **scope)
 
     def die():
