@@ -1744,7 +1744,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 # The saved time wins over a restart for a cool-down. A wake that cannot be trusted
                 # (absent, invalid, already used, or beyond any wake the schedule arms) is armed
                 # again here, at its current step, and the head is NOT probed at once.
-                rec = store.rearm_cooldown_wake(agent, head_id, now_epoch=now_e) or rec
+                rec = unsaved_waits.get(head_id) or store.rearm_cooldown_wake(agent, head_id, now_epoch=now_e) or rec
             wake_is_due = usage_park.wake_due(rec, now_e)
             if rec.get("park_detail") == "connection":
                 started = _outage_state().get("connection_at", _iso_epoch(rec.get("parked_at")) or now_e)
@@ -2573,13 +2573,14 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         # re-probe.
         reprobe_generation_consumed: str | None = None
         head_id = record.get("id")
-        waiting = store.attempt_record(agent, head_id) or {}
+        waiting = unsaved_waits.get(head_id) or store.attempt_record(agent, head_id) or {}
         if (waiting.get("park_detail") == "connection"
                 and (missing_answer.withdrawn(store, agent, record)
                      or reply_transport.landed_reply_exists(store, agent=agent, record=record))
                 and _commit(record, legacy_gate_resolution)):
             _disposed(record, site="withdrawn", counted_turn=False)
             store.clear_attempt(agent, head_id)
+            unsaved_waits.pop(head_id, None)
             continue
         held, usage_probe = _usage_wait(record)
         if held:
@@ -2949,7 +2950,11 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             started = _outage_state("connection", continued=usage_probe is not None)["connection_at"]
             if (_now_epoch() >= started + CONNECTION_OUTAGE_LIMIT_SECONDS
                     or _safe_int((store.attempt_record(agent, head_id) or {}).get("connection_failures")) >= 2):
-                _escalate_once(record, CLASS_AMBIGUOUS)
+                if ((missing_answer.withdrawn(store, agent, record) or reply_transport.landed_reply_exists(
+                        store, agent=agent, record=record)) and _commit(record, legacy_gate_resolution)):
+                    _disposed(record, site="withdrawn", counted_turn=False)
+                    store.clear_attempt(agent, head_id)
+                    continue
                 _dispose(record, failure_class=CLASS_AMBIGUOUS, reason="provider connection failed",
                          child_output_tail=outcome.child_output_tail)
                 continue

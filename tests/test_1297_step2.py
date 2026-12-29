@@ -67,6 +67,7 @@ def test_connection_outage_has_three_starts_across_wrapper_restarts(tmp_path, ki
             wrapper_generation=generation,
             usage_limit_park=True,
             on_escalate=lambda info: notices.append(info) or True,
+            on_dead_letter=notices.append,
         )
     assert starts == [0, 900, 4500]
     assert store.cursor(SEAT) >= message.id
@@ -488,3 +489,204 @@ def test_unsaved_connection_count_restarts_with_the_wrapper(tmp_path, monkeypatc
     assert calls == [(msg.id, 0), (msg.id, 1), (msg.id, 901), (msg.id, 4501)]
     assert store.cursor(SEAT) >= msg.id
     assert store.dead_lettered_count(SEAT) == 1
+
+
+@pytest.mark.parametrize("kind", ["question", "task", "review-request"])
+def test_unsaved_wait_survives_next_poll_and_uses_corrected_clock(tmp_path, monkeypatch, kind):
+    store = _store(tmp_path)
+    msg = store.send(sender="alpha", recipient=SEAT, kind=kind, body="work", meta={"request_id": "rq-memory"})
+    clock = Steps(T0, step=900)
+    starts, corrected = [], []
+    save = store.record_attempt_result
+    cooldown_clock = loop.usage_park.cooldown_clock
+
+    def fail_once(*args, **kwargs):
+        if kwargs.get("cooldown") and len(starts) == 1:
+            raise OSError("first wait save failed")
+        return save(*args, **kwargs)
+
+    def adjusted(value):
+        corrected.append(value)
+        return T0 + 899 if value == T0 + 900 else cooldown_clock(value)
+
+    def drive(_record):
+        starts.append(clock.now() - T0)
+        if len(starts) == 2:
+            return True
+        return loop.DriveOutcome(
+            ok=False,
+            failure_class=loop.CLASS_INFRA,
+            limit_fact="outage",
+            limit_detail="connection",
+            limit_provider="claude",
+        )
+
+    monkeypatch.setattr(store, "record_attempt_result", fail_once)
+    monkeypatch.setattr(loop.usage_park, "cooldown_clock", adjusted)
+    loop.run_loop(
+        store,
+        SEAT,
+        drive,
+        clock=clock.now,
+        sleep=clock.sleep,
+        now_iso=clock.iso,
+        max_polls=8,
+        wrapper_generation="gen",
+        usage_limit_park=True,
+    )
+    assert starts == [0, 1800]
+    assert T0 + 900 in corrected
+    assert store.cursor(SEAT) >= msg.id
+
+
+@pytest.mark.parametrize("kind", ["task", "review-request"])
+@pytest.mark.parametrize("ending", ["answered", "withdrawn"])
+@pytest.mark.parametrize("gate", [False, True])
+def test_third_connection_failure_does_not_dispose_answered_or_withdrawn(tmp_path, kind, ending, gate):
+    store = _store(tmp_path)
+    msg = store.send(sender="alpha", recipient=SEAT, kind=kind, body="work", meta={"request_id": "rq-last"})
+    clock = Steps(T0, step=60)
+    starts, failed, escalated = [], [], []
+
+    def drive(record):
+        starts.append(clock.now() - T0)
+        if len(starts) == 3:
+            if ending == "withdrawn":
+                store.send(sender="alpha", recipient=SEAT, kind="rescind", body="stop", meta={"request_id": "rq-last"})
+            else:
+                store.send(
+                    sender=SEAT,
+                    recipient="alpha",
+                    kind="task-response" if kind == "task" else "review-result",
+                    body="answer",
+                    meta={
+                        "request_id": "rq-last",
+                        "in_reply_to": msg.id,
+                        "status": "done" if kind == "task" else "rejected",
+                    },
+                )
+        return loop.DriveOutcome(
+            ok=False,
+            failure_class=loop.CLASS_INFRA,
+            limit_fact="outage",
+            limit_detail="connection",
+            limit_provider="claude",
+        )
+
+    for elapsed in (0, 900, 4500):
+        clock.t = T0 + elapsed
+        loop.run_loop(
+            store,
+            SEAT,
+            drive,
+            commit_gate=_gate(store, "gen") if gate else None,
+            clock=clock.now,
+            sleep=clock.sleep,
+            now_iso=clock.iso,
+            max_polls=1,
+            wrapper_generation="gen",
+            usage_limit_park=True,
+            on_dead_letter=failed.append,
+            on_escalate=lambda info: escalated.append(info) or True,
+        )
+    assert starts == [0, 900, 4500]
+    assert store.cursor(SEAT) >= msg.id
+    assert store.dead_lettered_count(SEAT) == 0
+    assert failed == [] and escalated == []
+
+
+@pytest.mark.parametrize("kind", ["task", "review-request"])
+@pytest.mark.parametrize("gate", [False, True])
+def test_connection_exhaustion_sends_only_the_set_aside_notice(tmp_path, kind, gate):
+    store = _store(tmp_path)
+    msg = store.send(sender="alpha", recipient=SEAT, kind=kind, body="work", meta={"request_id": "rq-one"})
+    clock = Steps(T0, step=60)
+    escalations, dead_letters = [], []
+
+    def drive(_record):
+        return loop.DriveOutcome(
+            ok=False,
+            failure_class=loop.CLASS_INFRA,
+            limit_fact="outage",
+            limit_detail="connection",
+            limit_provider="claude",
+        )
+
+    for elapsed in (0, 900, 4500):
+        clock.t = T0 + elapsed
+        loop.run_loop(
+            store,
+            SEAT,
+            drive,
+            commit_gate=_gate(store, "gen") if gate else None,
+            clock=clock.now,
+            sleep=clock.sleep,
+            now_iso=clock.iso,
+            max_polls=1,
+            wrapper_generation="gen",
+            usage_limit_park=True,
+            on_escalate=lambda info: escalations.append(info) or True,
+            on_dead_letter=dead_letters.append,
+        )
+    assert store.dead_lettered_count(SEAT) == 1
+    assert escalations == []
+    assert len(dead_letters) == 1 and dead_letters[0]["msg_id"] == msg.id
+
+
+@pytest.mark.parametrize("kind", ["task", "review-request"])
+@pytest.mark.parametrize("ending", ["answered", "withdrawn"])
+def test_unsaved_connection_wait_still_checks_landed_or_withdrawn(tmp_path, monkeypatch, kind, ending):
+    store = _store(tmp_path)
+    msg = store.send(sender="alpha", recipient=SEAT, kind=kind, body="work", meta={"request_id": "rq-combined"})
+    clock = Steps(T0, step=900)
+    starts, failed = [], []
+    save = store.record_attempt_result
+
+    def fail_wait(*args, **kwargs):
+        if kwargs.get("cooldown") and len(starts) == 1:
+            raise OSError("wait unavailable")
+        return save(*args, **kwargs)
+
+    def drive(record):
+        if record["id"] != msg.id:
+            return True
+        starts.append(record["id"])
+        if len(starts) > 1:
+            return True
+        if ending == "withdrawn":
+            store.send(sender="alpha", recipient=SEAT, kind="rescind", body="stop", meta={"request_id": "rq-combined"})
+        else:
+            store.send(
+                sender=SEAT,
+                recipient="alpha",
+                kind="task-response" if kind == "task" else "review-result",
+                body="answer",
+                meta={
+                    "request_id": "rq-combined",
+                    "in_reply_to": msg.id,
+                    "status": "done" if kind == "task" else "rejected",
+                },
+            )
+        return loop.DriveOutcome(
+            ok=False,
+            failure_class=loop.CLASS_INFRA,
+            limit_fact="outage",
+            limit_detail="connection",
+            limit_provider="claude",
+        )
+
+    monkeypatch.setattr(store, "record_attempt_result", fail_wait)
+    loop.run_loop(
+        store,
+        SEAT,
+        drive,
+        clock=clock.now,
+        sleep=clock.sleep,
+        now_iso=clock.iso,
+        max_polls=6,
+        wrapper_generation="gen",
+        usage_limit_park=True,
+        on_dead_letter=failed.append,
+    )
+    assert starts == [msg.id]
+    assert store.cursor(SEAT) >= msg.id and failed == []
