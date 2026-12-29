@@ -2517,11 +2517,12 @@ def signed_elsewhere(reasons) -> int:
 def _read_history(store: Store):
     """One read of all messages for store_hygiene and hmac: ``(valid, raw scan)``, or None when it fails."""
     try:
-        valid, _, _, rows, failures = store._validated_message_snapshot(collect_problems=True)
+        valid, problems, _, rows, failures = store._validated_message_snapshot(collect_problems=True)
     except (OSError, ValueError, RecursionError):
         return None  # each check then reads for itself and handles the failure its own way
-    if any(reason.startswith("cannot read file: ") for _, _, reason in failures):
-        valid = None  # a file was busy: keep this scan for the invalid report, read again for everything else
+    if any(reason.startswith("cannot read file: ") for _, _, reason in failures) or any(
+            p["reason"] == "message_roster_unavailable" for p in problems):  # #33: no team list read, so no message
+        valid = None  # a busy file or no team list: keep this scan for the invalid report, read again for the rest
     return valid, (rows, failures)
 
 

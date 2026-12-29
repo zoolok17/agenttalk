@@ -9,8 +9,10 @@
   tell, a record that changed while it was checked, and a missing or unreadable sign of life. A read position or a
   read mark that cannot be read, or that does not hold a message id, never counts as "opened": each request it would
   decide is "unknown" with its age, whatever else doctor sees. If the messages could not all be read, or were not read
-  at all because the team list could not be read, the whole check says "unknown". Doctor never says an agent is dead. Before, an unopened request to a stopped agent went unnoticed
-  until someone looked.
+  at all because the team list could not be read, the whole check says "unknown". When doctor's one shared read of
+  the messages could not read the team list, this check does not take it as "no messages": it reads them again.
+  Doctor never says an agent is dead. Before, an unopened request to a stopped agent went unnoticed until someone
+  looked.
   - The new line appears only when a request needs a look, so a healthy project's `doctor` output is unchanged. In
     `doctor --json` it is one more entry in `checks`, named `unopened_requests`, with `data.named` and
     `data.unknown`; everything else stays as it was. Like other warnings, it makes the overall result "warn".

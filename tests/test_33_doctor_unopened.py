@@ -315,6 +315,37 @@ def test_a_fallback_read_that_scanned_nothing_is_unknown_not_empty(team, monkeyp
     assert check is not None and check.status == "warn" and "unknown" in check.details
 
 
+def test_a_shared_read_whose_roster_read_failed_is_not_an_empty_history(team, monkeypatch):
+    """Codex read r10, P1: in a whole doctor run, the shared read's team-list read fails once and then recovers. That
+    read rejects every message for want of a team list; doctor must not take it as "no message" and stay silent."""
+    msg = _ask(team)
+    original, real_look, failed = Store._validated_message_snapshot, doctor._check_unopened_requests, []
+
+    def snapshot(self, **kwargs):
+        if kwargs.get("collect_problems") and not failed:  # only the shared read asks for problems
+            failed.append(True)
+            recovered = self.load_config
+
+            def fails_once():
+                self.load_config = recovered
+                raise OSError("injected roster read failure")
+
+            self.load_config = fails_once
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(Store, "_validated_message_snapshot", snapshot)
+    monkeypatch.setattr(
+        doctor,
+        "_check_unopened_requests",
+        lambda store, valid, now=None: real_look(store, valid, now=datetime.now(timezone.utc) + LATER),
+    )
+    checks = {c["name"]: c for c in _doctor_json(team)["checks"]}
+    assert failed, "the shared read never ran, so this does not test it"
+    check = checks.get("unopened_requests")
+    assert check is not None and check["status"] == "warn"
+    assert [i["message_id"] for i in check["data"]["named"] + check["data"]["unknown"]] == [msg.id]
+
+
 def test_a_fallback_read_of_an_empty_history_stays_silent(team):
     """The control: a history with no message file is scanned in full, so nothing is owed and nothing is said."""
     assert not any(team.messages_dir.glob("*.json"))
