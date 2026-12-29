@@ -197,63 +197,106 @@ def test_a_task_cancelled_before_the_save_recovers_is_not_reset_for_or_run(tmp_p
     assert state.claude_session_id == OLD["claude"] and not state.fresh_request_id
 
 
-@pytest.mark.parametrize("policy", [False, True])
-def test_a_one_shot_lets_a_cancelled_task_go(tmp_path, policy):
-    s = _store(tmp_path)
-    assert _task(s, "B", "--fresh", "--meta", "request_id=one-shot-1") == 0
-    message = s.messages_for("beta")[0]
-    state, calls = _state(s, "claude"), []
-
-    def listen(save):
-        return loop.run_loop(s, "beta", _drive(s, state, calls), only_request_id="one-shot-1",  # no-gate: one-shot
-                             max_turns=1, max_polls=4, clock=lambda: 0.0, sleep=lambda _: None,
-                             commit_gate=_gate(s) if policy else None,
-                             prepare_head=lambda r: run.fresh_before(s, "beta", state, save, r, set()))
-
-    listen(_broken)
-    _cancel(s, message.id)
-    listen(_save(s))
-    assert not calls and state.claude_session_id == OLD["claude"]
-
-
-@pytest.mark.parametrize("failed_first", [False, True])
-def test_a_change_of_roles_never_sends_a_fresh_task_to_the_old_conversation(tmp_path, monkeypatch, failed_first):
-    s = _store(tmp_path)
-    ids = _queue(s, "B")
-    state, calls = _state(s, "claude"), []
-    if failed_first:  # not even a saved notice to remember it by
-        with monkeypatch.context() as patch:
-            patch.setattr(Store, "send", lambda *a, **k: (_ for _ in ()).throw(OSError("busy")))
-            _listen(s, state, calls, save=_broken)
-    s.set_operator_facing("gamma")
-    assert "lead" not in s.protected_agents()
-    _listen(s, _load(s), calls, save=_broken)
-    assert not calls and s.cursor("beta") != ids["B"]
-    _listen(s, _load(s), calls)
-    assert [body for body, _ in calls] == ["B"] and OLD["claude"] not in calls[0][1]
-
-
 def _damage(s: Store) -> None:
     (s.messages_dir / "29990101-000000-000000-zzzz.json").write_text("{broken", encoding="utf-8")
 
 
-def test_a_damaged_later_file_holds_the_task_because_it_may_cancel_it(tmp_path):
-    s = _store(tmp_path)
-    ids = _queue(s, "B")
-    _damage(s)
-    state, calls = _state(s, "claude"), []
-    _listen(s, state, calls)
-    assert not calls and s.cursor("beta") != ids["B"] and not state.fresh_request_id
+def _no_backup(*args):
+    raise OSError("no backup")
 
 
-def test_a_proven_cancellation_counts_although_another_file_is_damaged(tmp_path):
+def _role_lost(s: Store) -> None:
+    s.set_operator_facing("gamma")
+
+
+# Each row: what happens before the wrapper looks, the outcome, and the reason the sender reads while it waits.
+TABLE = {
+    "cancelled": (["cancel"], "gone", ""),
+    "cancelled, another file damaged": (["cancel", "damage"], "gone", ""),
+    "cancelled after a failed try": (["failed try", "cancel"], "gone", ""),
+    "cancelled, role lost": (["role", "cancel"], "gone", ""),
+    "fresh start works": ([], "runs", ""),
+    "already saved": (["saved"], "runs", ""),
+    "already saved, role lost since": (["saved", "role"], "runs", ""),
+    "cannot tell whether cancelled": (["damage"], "waits", "a damaged message file may be its cancellation"),
+    "cannot tell, already saved": (["saved", "damage"], "waits", "a damaged message file may be its cancellation"),
+    "role lost before the first try": (["role"], "waits", "lead is no longer the lead or the liaison"),
+    "role lost after a failed try": (["failed try", "role"], "waits", "disk full"),
+    "role lost after an unreadable save": (["unknown save", "role"], "waits", "disk full"),
+    "reset fails": (["no backup"], "waits", "no backup"),
+    "save fails": (["no save"], "waits", "disk full"),
+}
+
+
+@pytest.mark.parametrize("one_shot", [False, True], ids=["continuous", "one-shot"])
+@pytest.mark.parametrize("row", TABLE)
+def test_a_marked_task_is_let_go_runs_fresh_or_waits(tmp_path, monkeypatch, row, one_shot):
+    steps, outcome, reason = TABLE[row]
     s = _store(tmp_path)
-    ids = _queue(s, "B")
-    _cancel(s, ids["B"])
-    _damage(s)
+    assert _task(s, "B", "--fresh", "--meta", "request_id=one-shot-1") == 0
+    ident = s.messages_for("beta")[0].id
     state, calls = _state(s, "claude"), []
-    _listen(s, state, calls)
-    assert "B" not in [body for body, _ in calls] and s.cursor("beta") >= ids["B"] and not state.fresh_request_id
+
+    def listen(state, save=None, before=None):
+        def prepare(record):
+            ready = run.fresh_before(s, "beta", state, save or _save(s), record, set())
+            if before is not None:
+                before()
+            return ready
+
+        scope = {"only_request_id": "one-shot-1", "max_turns": 1} if one_shot else {}  # no-gate: one-shot
+        loop.run_loop(s, "beta", _drive(s, state, calls), prepare_head=prepare, max_polls=4,
+                      clock=lambda: 0.0, sleep=lambda _: None, **scope)
+
+    def die():
+        raise KeyboardInterrupt
+
+    def unreadable(st):
+        monkeypatch.setattr(session, "_saved_record", lambda *a: None)
+        raise OSError("disk full")
+
+    save = None
+    for step in steps:
+        if step == "cancel":
+            _cancel(s, ident)
+        elif step == "damage":
+            _damage(s)
+        elif step == "role":
+            _role_lost(s)
+        elif step == "saved":
+            with pytest.raises(KeyboardInterrupt):
+                listen(state, before=die)
+        elif step == "failed try":
+            listen(state, save=_broken)
+        elif step == "unknown save":
+            with monkeypatch.context():
+                listen(state, save=unreadable)
+        elif step == "no backup":
+            monkeypatch.setattr(session, "_backup_session_record", _no_backup)
+        elif step == "no save":
+            save = _broken
+
+    for restarted in (False, True):
+        if restarted:
+            state = _load(s)
+        listen(state, save=save)
+        ran = [argv for body, argv in calls if body == "B"]  # the cancellation itself is a message and may get a turn
+        if outcome == "gone":
+            assert not ran and (one_shot or s.cursor("beta") >= ident) and state.claude_session_id == OLD["claude"]
+        elif outcome == "runs":
+            assert len(ran) == 1 and OLD["claude"] not in ran[0]
+            assert len(_backups(s)) == 1 and not _notes(s)
+        else:
+            assert not ran and s.cursor("beta") != ident
+            (note,) = _notes(s)
+            assert f"could not start ({reason}). The task is waiting" in note.body
+
+    if outcome == "waits":  # and the sender can always give it up, with the command from the notice
+        command = _notes(s)[0].body.split("cancel it: ")[1].split()
+        assert cli.main(["--root", str(s.root), "rescind", "--from", "lead", "--to-request", command[3],
+                         "-m", "given up"]) == 0
+        listen(_load(s), save=save)
+        assert "B" not in [body for body, _ in calls] and (one_shot or s.cursor("beta") >= ident)
 
 
 def test_fresh_with_a_hand_written_broadcast_id_is_refused(tmp_path, capsys):
@@ -270,9 +313,12 @@ def test_a_broadcast_cannot_carry_the_mark(tmp_path, capsys):
         assert cli.main([*root, *command, "-m", "B", "--meta", "fresh_start=1"]) == 2
         assert "agenttalk task --fresh" in capsys.readouterr().err
     assert not s.messages_for("beta")
-    state = _state(s, "claude")  # a copy written by an older version
-    record = {"id": "x", "kind": "task", "from": "lead", "meta": {"fresh_start": "1", "broadcast_id": "b-1"}}
-    assert run.fresh_before(s, "beta", state, _broken, record, set()) is True
+    s.send(sender="beta", recipient="lead", body="x", kind="note")
+    anchor = s.messages_for("lead")[0].id
+    for command in (["composing", "--from", "lead", "--to", "beta"], ["progress", "--from", "lead", "--to-id", anchor]):
+        assert cli.main([*root, *command, "-m", "B", "--meta", "fresh_start=1"]) == 2
+        assert "agenttalk task --fresh" in capsys.readouterr().err
+    assert not s.messages_for("beta")
 
 
 def test_a_fresh_task_is_decided_on_one_reading_of_the_receiver(tmp_path, capsys, monkeypatch):
@@ -303,16 +349,6 @@ def test_through_the_normal_wrap_gate_only_the_marked_task_is_reset(tmp_path):
     run_wrapped_loop(s, "beta", drive)
     rid = f"msg-{ids['B']}"
     assert seen == [(ids["A"], ""), (ids["B"], rid), (ids["C"], rid)]
-
-
-def test_a_one_shot_holds_the_task_too(tmp_path):
-    s = _store(tmp_path)
-    assert _task(s, "B", "--fresh", "--meta", "request_id=one-shot-1") == 0
-    state, calls = _state(s, "claude"), []
-    loop.run_loop(s, "beta", _drive(s, state, calls), only_request_id="one-shot-1", max_turns=1,  # no-gate: one-shot
-                  max_polls=4, clock=lambda: 0.0, sleep=lambda _: None,
-                  prepare_head=lambda r: run.fresh_before(s, "beta", state, _broken, r, set()))
-    assert not calls and len(_notes(s)) == 1
 
 
 @pytest.mark.parametrize("version,words", [

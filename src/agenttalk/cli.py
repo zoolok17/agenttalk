@@ -285,6 +285,8 @@ def _parse_meta(items: list[str] | None) -> dict:
             # collides with `agenttalk wait`'s timeout signal.
             raise ValueError(f"--meta expects key=value, got {item!r}")
         k, v = item.split("=", 1)
+        if k.strip() == "fresh_start":  # #475: only `task --fresh` sets it, on every command that takes --meta
+            raise ValueError("refusing --meta fresh_start - use `agenttalk task --fresh`")
         from agenttalk import work_tags
         if k.strip() in work_tags.FIELDS and k.strip() in out:
             if work_tags.value(k.strip(), out[k.strip()]) != work_tags.value(k.strip(), v.strip()):
@@ -320,9 +322,6 @@ def _refuse_bad_work_tags(command: str, kind: str, meta: dict) -> int | None:
     later, from `Store.send`). Returns an exit code to return immediately on
     refusal, or ``None`` to keep going; never writes anything on refusal."""
     from agenttalk import work_tags
-    if "fresh_start" in meta:
-        sys.stderr.write(f"agenttalk {command}: refusing - use `agenttalk task --fresh`, not --meta fresh_start\n")
-        return 2
     try:
         work_tags.validate_field_formats(meta, kind=kind)
     except ValueError as exc:
@@ -12438,7 +12437,7 @@ def cmd_task(args: argparse.Namespace) -> int:
                 "sent. --fresh needs a wrapped agent that runs agenttalk 0.115 or later. Send without --fresh, or "
                 "start that agent on such a version first.\n")
             return 2
-        if "broadcast_id" in meta:  # the receiver ignores the mark on a group copy
+        if "broadcast_id" in meta:  # one agent only
             sys.stderr.write("agenttalk task: refusing --fresh with --meta broadcast_id - it is for one agent only\n")
             return 2
         meta["fresh_start"] = "1"
@@ -22834,9 +22833,7 @@ def build_parser() -> argparse.ArgumentParser:
     ptask.add_argument("-m", "--message", help="Body text (else --file or stdin)")
     ptask.add_argument("--file", help="Read body from this file path ('-' = stdin)."
                      " Piped input must be UTF-8; invalid UTF-8 is refused.")
-    ptask.add_argument("--fresh", action="store_true",
-                       help="The receiving wrapper starts a new conversation right before this task "
-                            "(receiver needs agenttalk 0.115 or later).")
+    ptask.add_argument("--fresh", action="store_true", help="New conversation before this task (receiver: 0.115+).")
     ptask.add_argument("--force", action="store_true",
                        help="Send despite old or unknown recipient support; "
                             "after sending, report what the version check found.")
