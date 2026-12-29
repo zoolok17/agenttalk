@@ -3083,7 +3083,10 @@ def _check_unopened_requests(store: Store, valid, now: datetime | None = None) -
 
     found: dict[bool, list[dict]] = {True: [], False: []}  # True: named, False: unknown
     try:
-        valid = store.valid_messages() if valid is None else valid  # no shared read: read for itself, as hygiene does
+        if valid is None:  # no shared read: read for itself, as hygiene does; a file it could not read leaves unknown
+            valid = store.valid_messages()
+            if any(reason.startswith("cannot read file: ") for _, _, reason in valid.raw_scan[1]):
+                raise ValueError("a message file could not be read")
         now, sup_path = now or datetime.now(timezone.utc), store.dir / "supervisor.json"
         limit, config = deadman.resolve_options(store)["threshold_seconds"], (
             sup.load_supervisor_config(sup_path) if sup_path.exists() else {})
@@ -3116,7 +3119,7 @@ def _check_unopened_requests(store: Store, valid, now: datetime | None = None) -
                     text = f"{row.request_id} to {agent} ({when}): {answer[1]}"
                     found[answer[0]].append({"request_id": row.request_id, "message_id": opener.id, "receiver": agent,
                                              "age_seconds": age, "text": text})
-    except (OSError, ValueError, TypeError, AttributeError) as exc:
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError) as exc:
         return Check(name="unopened_requests", status="warn", fix="Run doctor again.",
                      details=f"unknown: requests nobody opened could not be looked for ({type(exc).__name__})")
     parts = [f"{label}: " + "; ".join(i["text"] for i in found[key]) for key, label in (

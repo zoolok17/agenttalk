@@ -274,6 +274,29 @@ def test_an_unread_scan_is_unknown_not_empty(team):
     assert check is not None and check.status == "warn" and "unknown" in check.details
 
 
+def test_a_fallback_read_that_misses_a_file_is_unknown_not_empty(team, monkeypatch):
+    """Codex read r4, P1: valid_messages leaves out a file it cannot read, so that read is not the whole history."""
+    msg = _ask(team)
+    real = type(team.messages_dir).read_text
+
+    def read_text(path, *args, **kwargs):
+        if path.name == f"{msg.id}.json":
+            raise PermissionError(13, "denied", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(team.messages_dir), "read_text", read_text)
+    check = doctor._check_unopened_requests(team, None, now=datetime.now(timezone.utc) + LATER)
+    assert check is not None and check.status == "warn" and "unknown" in check.details
+
+
+def test_a_fallback_read_that_recurses_too_deep_is_unknown(team):
+    """Codex read r4, P2: the same failures as the shared read (OSError, ValueError, RecursionError) give unknown."""
+    _ask(team)
+    with patch.object(Store, "valid_messages", side_effect=RecursionError("too deep")):
+        check = doctor._check_unopened_requests(team, None, now=datetime.now(timezone.utc) + LATER)
+    assert check is not None and check.status == "warn" and "(RecursionError)" in check.details
+
+
 def test_without_a_shared_read_the_check_reads_for_itself(team):
     msg = _ask(team)
     later = datetime.now(timezone.utc) + LATER
