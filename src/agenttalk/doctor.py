@@ -1563,7 +1563,7 @@ def _check_lead_unarmed(store) -> Check | None:
             closed = {rid: e.get("closed_through") for rid, e in store.read_threadstate(a).items()
                       if isinstance(e, dict) and e.get("closed") is True}
             ths = _th.derive_threads(store.valid_messages(), agent=a,
-                                     cursor=store.cursor(a) or "",
+                                     cursor=store.cursor_unknown(a)[0] or "",
                                      closed_rids=closed,
                                      retired=set(store.retired_agents()))
         except Exception:  # noqa: BLE001 - best-effort; never crash doctor
@@ -1682,7 +1682,7 @@ def _check_declined_lead_tasks(store: Store) -> Check | None:
             closed = {rid: e.get("closed_through") for rid, e in store.read_threadstate(a).items()
                      if isinstance(e, dict) and e.get("closed") is True}
             ths = _th.derive_threads(
-                messages, agent=a, cursor=store.cursor(a) or "",
+                messages, agent=a, cursor=store.cursor_unknown(a)[0] or "",
                 closed_rids=closed, retired=set(store.retired_agents()))
         except Exception:  # noqa: BLE001, S112  # nosec - best-effort; never crash doctor
             continue

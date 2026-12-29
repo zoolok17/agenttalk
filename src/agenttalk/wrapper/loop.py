@@ -1281,6 +1281,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             and gate_resolution is not None
             and gate_resolution.ledger_revision is not None
         ):
+            with contextlib.suppress(CursorUnreadable):
+                _read_position_patiently(lambda: store.cursor(agent), stamp, sleep, clock)
             _gate_step(commit_gate.finalize)(
                 rec,
                 gate_resolution,
@@ -3366,7 +3368,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
             continue
         if commit_gate is None and (store.attempt_record(agent, record.get("id")) or {}).get("turn_finished_at"):
             recv_api.commit(store, agent, record)
-            missing_answer.notify(store, agent, record, told=record.get("warned"), sleep=sleep)
+            missing_answer.notify(store, agent, record, gate=None, told=record.get("warned"), sleep=sleep)
             _runtime_idle()
             return turns + 1
         legacy_gate_resolution = None

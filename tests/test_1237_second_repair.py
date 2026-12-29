@@ -30,7 +30,7 @@ def test_team_status_keeps_other_agents_visible_with_unreadable_position(tmp_pat
 
 
 @pytest.mark.parametrize("scoped", [False, True])
-def test_finished_turn_restart_reports_missing_answer(tmp_path, monkeypatch, scoped):
+def test_finished_turn_restart_reports_missing_answer(tmp_path, scoped):
     store = Store(tmp_path)
     store.init(["alpha", "beta"])
     message = store.send(sender="alpha", recipient="beta", kind="question", body="work", meta={"request_id": "rq"})
@@ -38,8 +38,6 @@ def test_finished_turn_restart_reports_missing_answer(tmp_path, monkeypatch, sco
     attempts = store.dead_letter_attempts("beta")
     attempts["messages"][message.id].update(turn_finished_at="2026-01-01T00:01:00Z", in_progress=False)
     store._write_attempts("beta", attempts)
-    notified = []
-    monkeypatch.setattr(loop.missing_answer, "notify", lambda _s, _a, record, **kw: notified.append(record["id"]))
     options = {"only_request_id": "rq"} if scoped else {}
     loop.run_loop(  # no-gate: test the plain path
         store,
@@ -50,7 +48,8 @@ def test_finished_turn_restart_reports_missing_answer(tmp_path, monkeypatch, sco
         sleep=lambda _: None,
         **options,
     )
-    assert notified == [message.id]
+    notices = [m for m in store.messages_for("alpha") if (m.meta or {}).get("missing_answer_message_id") == message.id]
+    assert len(notices) == 1 and notices[0].sender == "beta"
 
 
 def test_brief_lock_after_checked_turn_resumes_without_stopping(tmp_path, monkeypatch, run_on_path):  # noqa: F811
@@ -114,3 +113,37 @@ def test_short_lock_during_gate_projection_does_not_strand_the_agent(tmp_path, m
     options = {"only_request_id": "rq"} if scoped else {}
     assert run_on_path(store, "beta", drive, max_turns=1, max_polls=2, sleep=sleep, **options) == 1
     assert waits
+
+
+def test_short_lock_waits_before_taking_the_gate_ledger_lock(tmp_path, monkeypatch, run_on_path):  # noqa: F811
+    if not run_on_path.checked:
+        pytest.skip("commit-check behavior")
+    from agenttalk.wrapper.obligations import DetectionCommitGate
+
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.send(sender="alpha", recipient="beta", body="work", kind="task")
+    real_read, real_finalize = Path.read_text, DetectionCommitGate.finalize
+    finished, locked, waits = [False], [False], []
+
+    def read(path, *args, **kwargs):
+        if locked[0] and path == store.state_dir / "beta.cursor":
+            raise PermissionError("locked")
+        return real_read(path, *args, **kwargs)
+
+    def finalize(gate, *args, **kwargs):
+        if finished[0]:
+            assert waits and not locked[0], "read position should be checked before entering finalize"
+        return real_finalize(gate, *args, **kwargs)
+
+    def drive(_record):
+        finished[0], locked[0] = True, True
+        return True
+
+    def sleep(delay):
+        waits.append(delay)
+        locked[0] = False
+
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(DetectionCommitGate, "finalize", finalize)
+    assert run_on_path(store, "beta", drive, max_turns=1, max_polls=2, sleep=sleep) == 1

@@ -8335,7 +8335,7 @@ class Store:
             # the earliest still-unread entry carrying a park state IS that order's head;
             # re-scanning the whole mailbox to confirm it would make this O(1)-per-agent
             # marker read an O(inbox size) one on every status/attention/doctor poll.
-            cursor = self.cursor(agent)
+            cursor = self.cursor_unknown(agent)[0] or ""
             attempts = self.dead_letter_attempts(agent)["messages"]
             parked_ids = sorted(
                 mid for mid, rec in attempts.items()

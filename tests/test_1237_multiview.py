@@ -1,6 +1,7 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import json
 
-from agenttalk import cli, coordination_stall, deadman, lead_loop_cadence, threads, web
+from agenttalk import cli, coordination_stall, deadman, doctor, lead_loop_cadence, threads, web
 from agenttalk.store import CursorUnreadable, Store
 
 
@@ -53,3 +54,50 @@ def test_operator_question_is_not_hidden_when_lead_position_is_unreadable(tmp_pa
 
     monkeypatch.setattr(store, "cursor", cursor)
     assert "rq-operator" in repr(threads.pending_operator_questions(store, store.valid_messages()))
+
+
+def _unreadable_cursor(monkeypatch, store, target):
+    original = store.cursor
+
+    def cursor(agent):
+        if agent == target:
+            raise CursorUnreadable(store.state_dir / f"{agent}.cursor", "locked", busy=True)
+        return original(agent)
+
+    monkeypatch.setattr(store, "cursor", cursor)
+
+
+def test_unreadable_cursor_does_not_hide_usage_park(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    message = store.send(sender="alpha", recipient="beta", body="work")
+    attempts = store.dead_letter_attempts("beta")
+    attempts["messages"][message.id] = {"park_state": "parked", "limit_window": "five_hour"}
+    store._write_attempts("beta", attempts)
+    assert store.usage_limit_park_view("beta") is not None
+    _unreadable_cursor(monkeypatch, store, "beta")
+    assert store.usage_limit_park_view("beta") is not None
+
+
+def test_unreadable_lead_cursor_does_not_hide_open_work_from_doctor(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "lead"])
+    store.set_role("lead", "lead")
+    store.send(sender="alpha", recipient="lead", kind="question", body="work", meta={"request_id": "rq"})
+    _unreadable_cursor(monkeypatch, store, "lead")
+    result = doctor._check_lead_unarmed(store)
+    assert result is not None and result.data["legacy"][0]["open_work"] >= 1
+
+
+def test_unreadable_cursor_does_not_hide_stale_lead_task_from_doctor(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.set_role("alpha", "lead")
+    message = store.send(sender="alpha", recipient="beta", kind="task", body="work", meta={"request_id": "rq"})
+    path = store.messages_dir / f"{message.id}.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["ts"] = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat().replace("+00:00", "Z")
+    path.write_text(json.dumps(data), encoding="utf-8")
+    _unreadable_cursor(monkeypatch, store, "alpha")
+    result = doctor._check_declined_lead_tasks(store)
+    assert result is not None and result.data["stale"][0]["request_id"] == "rq"
