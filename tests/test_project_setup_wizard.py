@@ -68,6 +68,17 @@ def test_the_page_opens_plainly_and_pins_the_promises_the_design_makes() -> None
     assert "Java and Python are the languages the map covers" in flat and "one starter in this release" in flat
 
 
+def test_old_claim_recovery_wording_matches_refusal():
+    text = _text()
+    page = _flat(text.split("## 9.", 1)[1].split("<!-- project-setup:handover -->", 1)[0])
+    refusal = next(line for line in text.splitlines() if 'Refuse "Cannot verify claim marker ' in line)
+    expected = ("only when all seats are stopped and no hand-over is running, move the marker aside. "
+                "Move its target, or AGENTS.override.md.compose, only if it is there and really from that run. "
+                "If you are not sure, leave it and ask for help. Then run the page again.")
+    assert expected.lower() in page.replace("`", "").lower()
+    assert expected.lower() in refusal.lower()
+
+
 DAY_ONE_READER = ("A first-day draft therefore shows level 1: the heirs are not named yet, and the least experienced "
                   "plausible reader stays until they are.")
 
@@ -825,7 +836,7 @@ def test_an_unverifiable_claim_marker_is_refused_naming_the_marker_and_its_targe
     done = world.run()
     _refused(world, done, before, str(marker))
     assert str(target) in done.stderr, done.stderr
-    assert "only when all seats are stopped and no hand-over is running, move it aside" in done.stderr
+    assert "only when all seats are stopped and no hand-over is running, move the marker aside" in done.stderr
 
 
 RESUMING = "Resuming hand-over from run record "

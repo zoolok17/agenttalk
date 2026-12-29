@@ -375,10 +375,9 @@ modes `auto` and `bypassPermissions` go on.
    (new files only) in the scratch folder before it first uses a name, and a file at such a name **without** its marker
    is somebody else's and is refused, whatever it holds. A marker must name this run and its file; any other marker is
    refused and kept. A `handover-SEAT.TAG.claim` marker whose only line is `claimed TARGET` (the target's file name)
-   comes from an older version of this page. Only when all seats are stopped and no hand-over is running, move it and
-   its target aside only if it is present and belongs to the interrupted run. If `AGENTS.override.md.compose` is present, first check
-   whether it really belongs to that run; only then move it aside too. If you are not sure, leave it and ask for help.
-   Otherwise run the page again.
+   comes from an older version of this page. Only when all seats are stopped and no hand-over is running, move the marker
+   aside. Move its target, or `AGENTS.override.md.compose`, only if it is there and really from that run. If you are not
+   sure, leave it and ask for help. Then run the page again.
    A `handover-<seat>.run` belongs to a run that can still go on; do not move it.
    Every observation of the seat (status, file lists, `HEAD`) must
    succeed before its output is used; an unreadable seat is refused before any change.
@@ -511,7 +510,7 @@ function VerifyClaim([string]$Tag, [string]$Target) {
     $Marker = MarkerPath $Tag
     $Parts = @([IO.File]::ReadAllLines($Marker))
     if (-not $RunId -or $Parts.Count -ne 2 -or -not (Exact $Parts[0] $RunId) -or -not (SamePath $Parts[1] $Target)) {
-        Refuse "Cannot verify claim marker $Marker for $Target; files were left untouched. Ask for help. $Leftover A handover-SEAT.TAG.claim marker whose only line starts with 'claimed ' comes from an older version of this page; only when all seats are stopped and no hand-over is running, move it aside and move its target aside only if it is present and belongs to the interrupted run. If AGENTS.override.md.compose is present, first check whether it really belongs to that run; only then move it aside too; if you are not sure, leave it and ask for help. A handover-<seat>.run belongs to a run that can still go on; do not move it. Otherwise run the page again."
+        Refuse "Cannot verify claim marker $Marker for $Target; files were left untouched. Ask for help. $Leftover A handover-SEAT.TAG.claim marker whose only line starts with 'claimed ' comes from an older version of this page; only when all seats are stopped and no hand-over is running, move the marker aside. Move its target, or AGENTS.override.md.compose, only if it is there and really from that run. If you are not sure, leave it and ask for help. Then run the page again. A handover-<seat>.run belongs to a run that can still go on; do not move it."
     }
 }
 function SamePath([string]$A, [string]$B) {   # the same file, however the folder was spelled; never a guess
