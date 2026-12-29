@@ -3125,35 +3125,32 @@ def _apply_fresh_request(store, agent: str, session_state, persist, owner_check=
 def fresh_before(store, agent: str, session_state, persist, record: dict, told: set) -> bool | None:
     """A task sent with `task --fresh` starts on a new conversation (#475). False: hold the task, do not run it.
     None: it was cancelled, so let it go without a reset and without a turn."""
-    from agenttalk import printed_commands as pc
+    from agenttalk import printed_commands as pc, threads
 
     from . import missing_answer, session as _session
 
     meta, sender, rid = record.get("meta") or {}, record.get("from"), f"msg-{record.get('id')}"
     if record.get("kind") != "task" or meta.get("fresh_start") != "1" or "broadcast_id" in meta:
         return True
-    if missing_answer.withdrawn(store, agent, record) is True:
-        return None
-
-    def was_told() -> bool:  # read once per task, also after a restart
-        return rid in told or any(m.sender == agent and m.meta.get("fresh_held_for") == record["id"]
-                                  for m in store.valid_messages())
-
-    if sender not in store.protected_agents() and not was_told():  # a held task stays held when roles change
-        return True
+    # Who may ask was checked when the task was sent; a later change of roles must not run it in the old conversation.
     try:  # a reset already saved for this message is recognised by its id, also after a restart
+        if threads.cancelled_request(store.valid_messages(), "task", sender, agent, meta.get("request_id")):
+            return None  # proven, whatever else in the store is damaged
+        if missing_answer.withdrawn(store, agent, record) is None:
+            raise ValueError("a damaged message file may be its cancellation")
         _session.apply_fresh_request(store, agent, session_state, persist,
                                      {"request_id": rid, "requested_by": sender, "reason": "task --fresh"})
         return True
     except Exception as exc:  # noqa: BLE001 - whatever failed, the old conversation must not get this task
         try:
-            if was_told():
+            if rid in told or any(m.sender == agent and m.meta.get("fresh_held_for") == record["id"]
+                                  for m in store.valid_messages()):  # read once per task, also after a restart
                 told.add(rid)
                 return False
             store.send(sender=agent, recipient=sender, kind="note", subject="task waiting: fresh start failed",
                        meta={"fresh_held_for": record["id"]}, body=(
                            f"{agent} has not run your task {record['id']}: the new conversation you asked for with "
-                           f"--fresh could not be saved ({pc.line(str(exc))}). The task is waiting and is tried again "
+                           f"--fresh could not start ({pc.line(str(exc))}). The task is waiting and is tried again "
                            "by itself, so do not send it again. If it keeps waiting, fix that cause on the agent's "
                            "computer. To give the task up instead, cancel it: "
                            + pc.cmd("agenttalk rescind --to-request {r} -m TEXT", r=meta.get("request_id"))))

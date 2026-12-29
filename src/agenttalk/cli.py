@@ -12432,12 +12432,14 @@ def cmd_task(args: argparse.Namespace) -> int:
     behind = _recipients_behind_kind(store, [recipient], kind="fresh" if args.fresh else "task", exclude=sender)
     force_notice = None
     if args.fresh:  # no --force past this; an older receiver would run the task in the old conversation
-        if behind:
-            name, version, problem = behind[0]
+        for name, version, problem in behind:  # at most the one recipient
             sys.stderr.write(
                 f"agenttalk task: refusing --fresh - {name}: {problem or 'runs agenttalk ' + version}. Nothing was "
                 "sent. --fresh needs a wrapped agent that runs agenttalk 0.115 or later. Send without --fresh, or "
                 "start that agent on such a version first.\n")
+            return 2
+        if "broadcast_id" in meta:  # the receiver ignores the mark on a group copy
+            sys.stderr.write("agenttalk task: refusing --fresh with --meta broadcast_id - it is for one agent only\n")
             return 2
         meta["fresh_start"] = "1"
     if behind:

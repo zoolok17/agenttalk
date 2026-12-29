@@ -216,15 +216,50 @@ def test_a_one_shot_lets_a_cancelled_task_go(tmp_path, policy):
     assert not calls and state.claude_session_id == OLD["claude"]
 
 
-def test_a_held_task_stays_held_when_its_sender_loses_the_role(tmp_path):
+@pytest.mark.parametrize("failed_first", [False, True])
+def test_a_change_of_roles_never_sends_a_fresh_task_to_the_old_conversation(tmp_path, monkeypatch, failed_first):
     s = _store(tmp_path)
     ids = _queue(s, "B")
     state, calls = _state(s, "claude"), []
-    _listen(s, state, calls, save=_broken)
+    if failed_first:  # not even a saved notice to remember it by
+        with monkeypatch.context() as patch:
+            patch.setattr(Store, "send", lambda *a, **k: (_ for _ in ()).throw(OSError("busy")))
+            _listen(s, state, calls, save=_broken)
     s.set_operator_facing("gamma")
     assert "lead" not in s.protected_agents()
-    _listen(s, _load(s), calls, save=_broken)  # also after a restart
+    _listen(s, _load(s), calls, save=_broken)
     assert not calls and s.cursor("beta") != ids["B"]
+    _listen(s, _load(s), calls)
+    assert [body for body, _ in calls] == ["B"] and OLD["claude"] not in calls[0][1]
+
+
+def _damage(s: Store) -> None:
+    (s.messages_dir / "29990101-000000-000000-zzzz.json").write_text("{broken", encoding="utf-8")
+
+
+def test_a_damaged_later_file_holds_the_task_because_it_may_cancel_it(tmp_path):
+    s = _store(tmp_path)
+    ids = _queue(s, "B")
+    _damage(s)
+    state, calls = _state(s, "claude"), []
+    _listen(s, state, calls)
+    assert not calls and s.cursor("beta") != ids["B"] and not state.fresh_request_id
+
+
+def test_a_proven_cancellation_counts_although_another_file_is_damaged(tmp_path):
+    s = _store(tmp_path)
+    ids = _queue(s, "B")
+    _cancel(s, ids["B"])
+    _damage(s)
+    state, calls = _state(s, "claude"), []
+    _listen(s, state, calls)
+    assert "B" not in [body for body, _ in calls] and s.cursor("beta") >= ids["B"] and not state.fresh_request_id
+
+
+def test_fresh_with_a_hand_written_broadcast_id_is_refused(tmp_path, capsys):
+    s = _store(tmp_path)
+    assert _task(s, "B", "--fresh", "--meta", "broadcast_id=b-1") == 2
+    assert "one agent only" in capsys.readouterr().err and not s.messages_for("beta")
 
 
 def test_a_broadcast_cannot_carry_the_mark(tmp_path, capsys):
@@ -291,7 +326,7 @@ def test_an_old_or_unknown_receiver_is_refused_and_nothing_is_sent(tmp_path, cap
     assert not s.messages_for("beta")
 
 
-def test_the_option_is_only_for_a_task_and_only_a_task_from_a_lead_counts(tmp_path, capsys):
+def test_the_option_is_only_for_a_task_and_only_a_task_counts(tmp_path, capsys):
     s = _store(tmp_path)
     root = ["--root", str(s.root)]
     for command in (["send", "--from", "lead", "--to", "beta", "-m", "x"],
@@ -302,7 +337,7 @@ def test_the_option_is_only_for_a_task_and_only_a_task_from_a_lead_counts(tmp_pa
     assert _task(s, "B", "--meta", "fresh_start=1") == 2
     assert cli.main([*root, "task", "--from", "gamma", "--to", "beta", "-m", "B", "--fresh"]) == 2
     assert not s.messages_for("beta")
-    for sender, kind in (("lead", "note"), ("lead", "question"), ("gamma", "task")):
+    for sender, kind in (("lead", "note"), ("lead", "question")):
         s.send(sender=sender, recipient="beta", body="x", kind=kind, meta={"fresh_start": "1"})
     state = _state(s, "claude")
     for message in s.messages_for("beta"):
