@@ -412,7 +412,7 @@ def _in_time(draft: Path, start: CopilotStart) -> bool:
 
 
 def _usable(draft: Path, start: CopilotStart, sleep) -> bool:
-    """Whether the file holds an answer that may be sent. A locked one is read again for up to five minutes."""
+    """Whether the file holds an answer that may be sent. A locked one is read again for about five minutes."""
     tries = waited = 0
     while True:
         try:
@@ -422,7 +422,7 @@ def _usable(draft: Path, start: CopilotStart, sleep) -> bool:
             if waited >= 300:
                 raise
             if not tries:
-                _say(f"{exc}. Trying again for up to five minutes.")
+                _say(f"{exc}. Trying again for about five minutes.")
         waited += (pause := loop._contention_backoff(tries := tries + 1))
         sleep(pause)
 

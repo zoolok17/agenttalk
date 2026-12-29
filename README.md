@@ -1800,10 +1800,12 @@ Capital letters count; the apostrophe may be straight or curly.
     belong to another CLI, so agenttalk does not replace it: move it away and start again.
   - An answer counts only when Copilot and every program that it started ended by themselves. If one still runs about
     two seconds after Copilot, agenttalk ends it, sends nothing, and the attempt has failed.
-  - The answer file must not have changed since Copilot ended. agenttalk compares the times that Windows keeps: the
-    last write and the last change of the file must both be earlier than the end of Copilot. Otherwise, or if a time
+  - To check for late changes by Copilot or a program that it started, agenttalk compares the times that Windows keeps:
+    the last write and the last change of the file must both be earlier than the end of Copilot. Otherwise, or if a time
     cannot be read, nothing is sent, the attempt has failed, and the file is named so that you can still read it. This
     also happens when another program changed only the attributes or the rights of the file. Known limits:
+    - agenttalk checks the file once, just before it sends the answer. A program that Copilot did not start can still
+      change it after that check, as it can for Claude and Codex agents.
     - A change through mapped memory is not noticed.
     - If the clock of the computer is set back during the turn, a late change can go unnoticed.
     - On a network drive whose clock runs ahead, good answers can be refused.
