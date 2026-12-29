@@ -17749,7 +17749,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             return store.release_lead_loop_lease(agent, lease_id=lease_id)
         return True
 
-    state = wsession.load_session(store, agent, cli)
+    state = wsession.load_session(store, agent, cli, warn=True)
     # v0.75.0 runtime fingerprint: reconcile the EFFECTIVE launch (model, effort)
     # against the persisted baseline AFTER load, then PERSIST immediately — BEFORE
     # make_drive — so the early-return path (a make_drive ValueError) cannot lose
