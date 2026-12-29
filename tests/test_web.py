@@ -11297,7 +11297,8 @@ hooks.state.sessionRid = null;
 
 
 @pytest.mark.parametrize(
-    "scenario", ["lost", "views", "recovery", "ages", "kept", "css", "never", "overnight", "overnight-kept"]
+    "scenario", ["lost", "views", "recovery", "ages", "kept", "css", "never", "overnight", "overnight-kept",
+                 "leadchat", "queue-to-leadchat"]
 )
 def test_console_1385_stale_page(tmp_path: Path, scenario: str) -> None:
     """Exercise the classic console with its existing fake DOM and no server."""
@@ -11382,6 +11383,20 @@ def test_console_1385_stale_page(tmp_path: Path, scenario: str) -> None:
       hooks.state.view = view; hooks.renderChrome();
       assert(banner().includes('Connection lost.'), `missing banner in ${view}`);
     }
+  } else if (scenario === 'leadchat' || scenario === 'queue-to-leadchat') {
+    const form = makeNode('div');
+    form.className = scenario === 'leadchat' ? 'tc-lead-composer' : 'tc-attn-answer-form';
+    const draft = makeNode('textarea'); draft.closest = () => form;
+    hooks.actionSession.enabled = true; document.activeElement = draft;
+    if (scenario === 'queue-to-leadchat') {
+      hooks.state.view = 'attention';
+      mono += 1000; await poll([goodRoot], 66);
+      assert(body.getAttribute('data-tc-stale') === '1', 'queue editor holds old view');
+    }
+    hooks.state.view = 'lead-chat'; form.className = 'tc-lead-composer';
+    mono += 1000; await poll([goodRoot], 67);
+    assert(body.getAttribute('data-tc-stale') === '0', `lead chat must recover: ${banner()}`);
+    assert(!/Connection back|Stale/.test(banner() + collectText(topbar)), 'lead chat must be current');
   } else if (scenario === 'recovery') {
     stateBody = false; await hooks.fetchState(); await flush();
     assert(body.getAttribute('data-tc-stale') === '1', 'failed response must keep stale mark');
