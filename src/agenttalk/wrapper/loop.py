@@ -1645,6 +1645,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             routed = False
         store.mark_usage_notice(agent, record.get("id"), routed=routed,
                                 next_at_epoch=None if routed else now_e + usage_park.NOTICE_RETRY_SECONDS)
+        rec.update(notice_routed=routed, notice_next_at=None if routed else now_e + usage_park.NOTICE_RETRY_SECONDS)
+        rec["notice_tries"] = _safe_int(rec.get("notice_tries")) + 1
         if outage:
             _outage_state("routed" if routed else "unrouted")
 

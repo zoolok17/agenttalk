@@ -1,4 +1,5 @@
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -690,3 +691,99 @@ def test_unsaved_connection_wait_still_checks_landed_or_withdrawn(tmp_path, monk
     )
     assert starts == [msg.id]
     assert store.cursor(SEAT) >= msg.id and failed == []
+
+
+@pytest.mark.parametrize("fact", ["usage_limit", "overloaded"])
+@pytest.mark.parametrize("routed", [True, False])
+def test_unsaved_wait_notice_is_deduplicated_and_retries_are_bounded(tmp_path, monkeypatch, fact, routed):
+    store = _store(tmp_path)
+    store.send(sender="alpha", recipient=SEAT, kind="task", body="work", meta={"request_id": "rq-notice"})
+    clock = Steps(T0, step=300)
+    notices = []
+    save = store.record_attempt_result
+
+    def fail_wait(*args, **kwargs):
+        if kwargs.get("usage_limit") or kwargs.get("cooldown"):
+            raise OSError("wait unavailable")
+        return save(*args, **kwargs)
+
+    def drive(_record):
+        return loop.DriveOutcome(
+            ok=False,
+            failure_class=loop.CLASS_INFRA,
+            limit_fact=fact,
+            limit_window="five_hour",
+            limit_reset_epoch=T0 + 10000,
+            limit_provider="claude",
+        )
+
+    monkeypatch.setattr(store, "record_attempt_result", fail_wait)
+    monkeypatch.setattr(loop.usage_park, "wake_due", lambda *_: False)
+    loop.run_loop(
+        store,
+        SEAT,
+        drive,
+        clock=clock.now,
+        sleep=clock.sleep,
+        now_iso=clock.iso,
+        max_polls=18,
+        wrapper_generation="gen",
+        usage_limit_park=True,
+        on_escalate=lambda info: notices.append(clock.now() - T0) or routed,
+    )
+    first = 600 if fact == "overloaded" else 0
+    assert notices == ([first] if routed else [first + 900 * i for i in range(4)])
+
+
+def test_answered_unsaved_connection_wait_is_removed_from_memory(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    msg = store.send(sender="alpha", recipient=SEAT, kind="task", body="work", meta={"request_id": "rq-cleanup"})
+    clock = Steps(T0, step=60)
+    save = store.record_attempt_result
+    waits_after_loop = []
+
+    def fail_wait(*args, **kwargs):
+        if kwargs.get("cooldown"):
+            raise OSError("wait unavailable")
+        return save(*args, **kwargs)
+
+    def drive(_record):
+        store.send(
+            sender=SEAT,
+            recipient="alpha",
+            kind="task-response",
+            body="answer",
+            meta={"request_id": "rq-cleanup", "in_reply_to": msg.id, "status": "done"},
+        )
+        return loop.DriveOutcome(
+            ok=False,
+            failure_class=loop.CLASS_INFRA,
+            limit_fact="outage",
+            limit_detail="connection",
+            limit_provider="claude",
+        )
+
+    def trace(frame, event, arg):
+        if frame.f_code is loop._run_continuous.__code__ and event == "return":
+            waits_after_loop.append(dict(frame.f_locals["unsaved_waits"]))
+        return trace
+
+    monkeypatch.setattr(store, "record_attempt_result", fail_wait)
+    prior_trace = sys.gettrace()
+    try:
+        sys.settrace(trace)
+        loop.run_loop(
+            store,
+            SEAT,
+            drive,
+            clock=clock.now,
+            sleep=clock.sleep,
+            now_iso=clock.iso,
+            max_polls=4,
+            wrapper_generation="gen",
+            usage_limit_park=True,
+        )
+    finally:
+        sys.settrace(prior_trace)
+    assert store.cursor(SEAT) >= msg.id
+    assert waits_after_loop == [{}]
