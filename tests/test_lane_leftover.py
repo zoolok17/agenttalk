@@ -188,6 +188,29 @@ def test_gc_delete_does_not_call_a_leftover_removed(tmp_path, monkeypatch, capsy
         assert f"worktree kept: {PREFIX}" in out.err
 
 
+def test_gc_saves_the_leftover_reason_and_status_and_abandon_then_show_it(tmp_path, monkeypatch, capsys):
+    """The leftover reason gc found is saved in the lane row, in place of the earlier cleanup error, so a later
+    `lane status` and `lane abandon` give that reason, and the retry runs no Git."""
+    root, wt = abandoned_with_failed_removal(tmp_path, monkeypatch)
+    assert view(Store(root), "g1")["worktree_cleanup_error"] == "injected teardown failure"
+    with monkeypatch.context() as patch:
+        git_leaves(patch)
+        assert _run_raw(["lane", "gc", "--delete"], root) == 0
+    row = view(Store(root), "g1")
+    saved = row["worktree_cleanup_error"]
+    assert saved.startswith(f"{PREFIX}its folder is still there: ") and Path(saved.split("there: ", 1)[1]) == wt, row
+    assert row["worktree_state"] == lanes.STATUS_CLEANUP_FAILED and wt.exists()
+    capsys.readouterr()
+    assert _run_raw(["lane", "status"], root) == 0
+    status = capsys.readouterr().out
+    assert PREFIX in status and "injected teardown failure" not in status, status
+    calls = spies(monkeypatch)
+    _run_raw(["lane", "abandon", "--id", "g1"], root)
+    err = capsys.readouterr().err
+    assert PREFIX in err and "injected teardown failure" not in err, err
+    assert ("git", ["worktree", "remove"]) not in calls
+
+
 # ---------------------------------------------------------------- 4. a second gc on the leftover
 
 
@@ -456,8 +479,8 @@ def test_a_real_gc_removal_still_completes_and_suggests_the_branch_command(tmp_p
 
 
 def test_the_release_check_reads_a_delivered_lane_that_holds_a_saved_leftover(tmp_path, monkeypatch):
-    """#853/#843: the release check reads such a row as it reads any delivered lane: it names the leftover folder, and
-    an unrelated checkout is not held by it."""
+    """#853/#843/#849: the release check keeps the leftover folder and names the lane that saved it, and an unrelated
+    checkout is not held by it."""
     from agenttalk import janitor, lane_occupancy, worktree_release
 
     root, wt = delivered_lane(tmp_path)
@@ -469,7 +492,8 @@ def test_the_release_check_reads_a_delivered_lane_that_holds_a_saved_leftover(tm
     assert wt.exists()
     cfg = janitor.JanitorConfig.load(root)
 
-    assert worktree_release._free_lanes(cfg, wt, lane_occupancy.peek) == ["d1"]
+    with pytest.raises(worktree_release.Refused, match=r"keeps this folder for inspection .*lanes\.json lane d1"):
+        worktree_release._free_lanes(cfg, wt, lane_occupancy.peek)
     assert worktree_release._free_lanes(cfg, other, lane_occupancy.peek) == []  # raises Refused if the row held it
 
 

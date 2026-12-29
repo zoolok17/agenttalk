@@ -6746,21 +6746,18 @@ def _lane_entry_present(path: Path) -> bool:
         raise OSError(str(exc)) from None
 
 
-_LANE_LEFTOVER = "Git reported the checkout removed, but "  # #849: it marks the saved reason, so a retry knows it
-
-
 def _lane_removal_leftover(folder: str) -> str | None:
     """#849: after Git said it removed `folder`, None only when an `lstat` look finds nothing there (a link is looked
     at, never followed); a look that fails is unknown, never gone. Otherwise the reason the cleanup is not done."""
     try:
-        return f"{_LANE_LEFTOVER}its folder is still there: {folder}" if _lane_entry_present(Path(folder)) else None
+        return f"{lane_mod.LEFTOVER}its folder is still there: {folder}" if _lane_entry_present(Path(folder)) else None
     except OSError:
-        return f"{_LANE_LEFTOVER}whether its folder is gone could not be established (it cannot be looked at): {folder}"
+        return f"{lane_mod.LEFTOVER}whether its folder is gone could not be established (the look failed): {folder}"
 
 
 def _lane_saved_leftover(lane: dict) -> str | None:
     saved = lane.get("worktree_cleanup_error")
-    return saved if isinstance(saved, str) and saved.startswith(_LANE_LEFTOVER) else None
+    return saved if isinstance(saved, str) and saved.startswith(lane_mod.LEFTOVER) else None
 
 
 def _lane_leftover_still_held(lane: dict) -> str | None:
@@ -9695,8 +9692,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                                 data["lanes"][lane_id].pop("worktree_cleanup_error", None)
                             else:
                                 data["lanes"][lane_id] = seen
-                            if rc1 == 0 and leftover:  # #849: not done while the folder is still there: as it was
-                                data["lanes"][lane_id] = seen
+                            if rc1 == 0 and leftover:  # #849: not done; the new reason is saved in place of the old one
+                                data["lanes"][lane_id].update(cleanup_pending=seen.get("cleanup_pending"),
+                                    worktree_state=lane_mod.STATUS_CLEANUP_FAILED, worktree_cleanup_error=leftover)
                             lane_mod.save_lanes(store, data)
                         if rc1 != 0:
                             item["remove_error"] = err1.strip()

@@ -14,5 +14,11 @@
     a delivered lane, and names the `lane deliver` step instead.
   - A later `lane gc` says that Git does not list the folder as a worktree, instead of calling it a registered
     worktree. A lane whose saved checkout path is not a full path keeps its branch, and gc says why; the path is
-    never looked up from the folder you run gc in.
+    never looked up from the folder you run gc in. When gc finds such a folder, it saves the new reason in the lane
+    record, in place of the earlier clean-up error, so `lane status` and `lane abandon` give that reason too.
+  - The clean-up sweep (`janitor --apply`) keeps such a folder, and what is in it, and names the lane that keeps it.
+    Before, Git no longer listed the folder, so the sweep could remove it with its ignored files before anyone looked
+    at it. `janitor --release <folder>` keeps it too and names the lane, and `janitor --release-report` lists it as
+    kept, with its lane. The sweep now reads the lane and launch records for every folder Git does not list, so any
+    record that names such a folder keeps it, and so does a record that cannot be read.
   - Nothing to do.

@@ -21,14 +21,10 @@ from test_worktree_release import (  # noqa: F401  (estate is a fixture)
     _write_record,
     estate,
     git,
+    put_saved_leftover,
     run,
     saved_leftover,
 )
-
-
-# #849 condition 5: the plain sweep removes a saved leftover folder under .worktrees like any other folder there that
-# holds no store or .env (#1366); only the release keeps it. The saved_leftover fixture checks the folder only there.
-LEFTOVER_IS_SWEPT = True
 
 
 def checkout(repo, *parts, branch=None):
@@ -899,8 +895,8 @@ def test_a_listing_cut_short_never_lets_a_late_checkout_be_deleted(estate, monke
     report = janitor.build_report(cfg)
     lane = parent / "café"
     git(repo, "worktree", "add", "-q", "-b", "lane/late-truncated", str(lane))
-    (lane / "unsaved.txt").write_text("only copy")
-    _write_record(repo, "active-lane", lane)
+    (lane / "unsaved.txt").write_text("only copy")  # no record names it: one would keep the folder before the
+    # listing is read (#849: the sweep reads the records for a folder Git does not list), and this is about the listing
     answer = truncated_listings(repo)[shape]
     real = janitor._run_git_checked
 
@@ -1356,3 +1352,16 @@ def test_a_finished_lane_whose_id_is_not_safe_is_refused_and_no_token_is_made_ou
         return
     assert lane.exists() and "is not a safe identifier" in text, text
     assert code == 1 if route == "release" else "REFUSED (kept)" in text, text
+
+
+def test_the_plain_sweep_keeps_a_folder_a_lane_saved_as_left_behind_and_names_the_lane(estate):
+    """#849: Git no longer lists the folder, so no checkout check reaches it; the lane's record keeps it, with what
+    is in it (a file that is neither a store nor `.env`), until a person has looked at it."""
+    repo, wt, cfg = estate
+    folder, _row = put_saved_leftover(repo)
+    report = janitor.build_report(cfg)
+    preview = janitor.format_report(report, cfg, apply=False)
+    applied = janitor.apply(cfg, report)
+    assert (folder / "kept.txt").read_text() == "left behind", applied
+    for text in (preview, applied):
+        assert str(folder) in text and "lanes.json lane left849" in text, text

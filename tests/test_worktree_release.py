@@ -2418,7 +2418,7 @@ def test_status_shows_an_acknowledged_row_that_still_blocks_a_release_and_its_ad
 
 # #849 condition 5: the #853 checks below also run with a delivered lane in the store whose cleanup stopped at a saved
 # leftover (Git said it removed the checkout, but its folder is still there). That row must change none of their
-# answers, and the release must keep the leftover folder and name its lane.
+# answers, and the leftover folder must still be there, untouched, after each of them.
 _LEFTOVER_LANE = "left849"
 _SAVED_LEFTOVER: dict = {}
 
@@ -2428,16 +2428,12 @@ def _write_lanes(state, rows):
     (state / "lanes.json").write_text(json.dumps({"lanes": {**rows, **_SAVED_LEFTOVER}}))
 
 
-@pytest.fixture(params=["no-leftover", "saved-leftover"])
-def saved_leftover(request, estate, monkeypatch):
-    repo, _wt, cfg = estate
-    if request.param == "no-leftover":
-        yield None
-        return
+def put_saved_leftover(repo):
+    """A delivered lane whose cleanup stopped at a saved leftover: its folder, with a file, and its row (#849)."""
     folder = repo / ".worktrees" / _LEFTOVER_LANE
     folder.mkdir(parents=True)
     (folder / "kept.txt").write_text("left behind")
-    row = _SAVED_LEFTOVER[_LEFTOVER_LANE] = {
+    row = {
         "lane_id": _LEFTOVER_LANE,
         "status": "delivered",
         "publish_pending": False,
@@ -2447,18 +2443,43 @@ def saved_leftover(request, estate, monkeypatch):
         "worktree_cleanup_error": f"Git reported the checkout removed, but its folder is still there: {folder}",
     }
     state = repo / ".agenttalk" / "state"
-    state.mkdir(exist_ok=True)
-    _write_lanes(state, {})
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "lanes.json").write_text(json.dumps({"lanes": {_LEFTOVER_LANE: row}}))
+    return folder, row
+
+
+@pytest.fixture(params=["no-leftover", "saved-leftover"])
+def saved_leftover(request, estate, monkeypatch):
+    repo, _wt, cfg = estate
+    if request.param == "no-leftover":
+        yield None
+        return
+    folder, _SAVED_LEFTOVER[_LEFTOVER_LANE] = put_saved_leftover(repo)
     try:
         yield folder
     finally:
         _SAVED_LEFTOVER.clear()
     monkeypatch.undo()  # the test's own stand-ins (a resolver that cannot follow a link) end here
-    if getattr(request.module, "LEFTOVER_IS_SWEPT", False):
-        return  # the plain sweep removes any folder under .worktrees that holds no store or .env (#1366)
     assert (folder / "kept.txt").read_text() == "left behind", "the saved leftover was touched"
-    source = f"lanes.json lane {_LEFTOVER_LANE}"  # the row names its folder, as the release check reads a lane
-    assert worktree_release._names_checkout(row, folder, cfg.repo, lane_id=_LEFTOVER_LANE, source=source, lane=True)
+
+
+def test_the_release_report_keeps_and_names_a_saved_leftover_lane(estate):
+    """#849: the report lists the folder Git no longer lists, as kept, with the lane that keeps it."""
+    repo, wt, cfg = estate
+    folder, _row = put_saved_leftover(repo)
+    code, text = run(cfg, None)
+    line = next((line for line in text.splitlines() if str(folder) in line), text)
+    assert line.startswith(f"KEPT {folder}: ") and f"lanes.json lane {_LEFTOVER_LANE}" in line, text
+    assert (folder / "kept.txt").read_text() == "left behind"
+    assert f"WOULD RELEASE {wt}" in text, text  # the other checkout is still offered
+
+
+def test_a_release_of_the_saved_leftover_keeps_it_and_names_its_lane(estate):
+    repo, wt, cfg = estate
+    folder, _row = put_saved_leftover(repo)
+    code, text = run(cfg, folder)
+    assert code == 1 and text.startswith(f"KEPT {folder}: ") and f"lanes.json lane {_LEFTOVER_LANE}" in text, text
+    assert (folder / "kept.txt").read_text() == "left behind"
 
 
 _RECORD_KINDS = [

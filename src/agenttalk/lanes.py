@@ -57,6 +57,7 @@ STATUS_CLEANUP_PENDING = "cleanup_pending"
 # A person said the lane's worktree is gone (`lane abandon --acknowledge-missing-worktree`); nothing was checked.
 # Never read this as evidence that the lane's branch is unused.
 STATUS_CLEANUP_ACKNOWLEDGED = "cleanup_acknowledged"
+LEFTOVER = "Git reported the checkout removed, but "  # #849: begins the saved reason of a folder left for inspection
 
 WORKTREE_MARKER_FILENAME = ".agenttalk-worktrees-root"
 WORKTREE_DEFAULT_DIRNAME = ".worktrees"
