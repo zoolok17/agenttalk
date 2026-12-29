@@ -1259,6 +1259,13 @@ def _step(store, capsys, *argv):
     return code, capsys.readouterr()
 
 
+def _printed_deliver(text, lane_id):
+    """#841 (C): the one printed `lane deliver` step is complete; it is run as printed, with only `<you>` filled in."""
+    steps = set(re.findall(r"`(lane deliver [^`]*)`", text))
+    assert steps == {f"lane deliver --id {lane_id} --from <you>"}, text
+    return steps.pop().replace("<you>", "dev").split()[1:]
+
+
 def test_release_advice_for_a_pending_delivery_with_a_committed_final_runs_step_by_step(tmp_path, monkeypatch, capsys):
     """Every printed step is taken in order, and each does what the advice says."""
     store, lane_id, worktree = _a_pending_delivery_with_a_blank_snapshot(tmp_path, monkeypatch, final=True)
@@ -1266,9 +1273,9 @@ def test_release_advice_for_a_pending_delivery_with_a_committed_final_runs_step_
     assert f"`lane recover --id {lane_id} --reason <why>` first" in advice
     # 1. recover: "names `lane deliver` when a committed final exists"
     code, out = _step(store, capsys, "recover", "--id", lane_id, "--reason", "follow the release advice")
-    assert code == 3 and "run `lane deliver`" in out.err
-    # 2. what it names: the delivery finishes, and its cleanup removes the checkout
-    code, out = _step(store, capsys, "deliver", "--id", lane_id, "--from", "dev")
+    assert code == 3 and "to complete its publication marker" in out.err
+    # 2. what it names, run as printed: the delivery finishes, and its cleanup removes the checkout
+    code, out = _step(store, capsys, *_printed_deliver(out.err, lane_id))
     assert code == 0 and f"delivered lane {lane_id}" in out.out
     row = lanes.load_lanes(store)["lanes"][lane_id]
     assert row["publish_pending"] is False and row["cleanup_pending"] is False and not worktree.exists()
@@ -3984,10 +3991,10 @@ def test_status_names_only_a_step_that_runs_for_a_finished_publication_with_clea
     assert cli.main(["--root", str(store.root), "lane", "status"]) == 0
     shown = capsys.readouterr().out
     line = next(item for item in shown.splitlines() if lane_id in item and "cleanup_pending" in item)
-    assert "lane recover" not in line and "run `lane deliver` to retry the cleanup" in line
+    assert "lane recover" not in line and "to retry the cleanup" in line
     assert cli.main(["--root", str(store.root), "lane", "recover", "--id", lane_id, "--reason", "probe"]) == 2
     capsys.readouterr()  # the old advice cannot run
-    assert cli.main(["--root", str(store.root), "lane", "deliver", "--id", lane_id, "--from", "dev"]) == 0
+    assert cli.main(["--root", str(store.root), "lane", *_printed_deliver(line, lane_id)]) == 0
     assert lanes.load_lanes(store)["lanes"][lane_id]["cleanup_pending"] is False
 
 
@@ -4041,8 +4048,8 @@ def test_status_gives_repair_guidance_not_lane_deliver_for_a_corrupt_cleanup_mar
     else:
         save_marker(True)
         (line,) = listed()
-        assert "run `lane deliver` to retry the cleanup" in line and "cleanup_pending - " in line
-        assert cli.main(["--root", str(store.root), "lane", "deliver", "--id", lane_id, "--from", "dev"]) == 0
+        assert "to retry the cleanup" in line and "cleanup_pending - " in line
+        assert cli.main(["--root", str(store.root), "lane", *_printed_deliver(line, lane_id)]) == 0
         capsys.readouterr()
         assert lanes.load_lanes(store)["lanes"][lane_id]["cleanup_pending"] is False
         assert listed() == []
@@ -4054,7 +4061,8 @@ def test_status_still_names_deliver_or_recover_for_an_unfinished_publication(tmp
     capsys.readouterr()
     assert cli.main(["--root", str(store.root), "lane", "status"]) == 0
     line = next(item for item in capsys.readouterr().out.splitlines() if lane_id in item and "final_pending" in item)
-    assert "(run `lane deliver` or `lane recover`)" in line
+    assert f"(run `lane deliver --id {lane_id} --from <you>` or `lane recover`)" in line
+    assert cli.main(["--root", str(store.root), "lane", *_printed_deliver(line, lane_id)]) == 0
 
 
 # ------------------------------------------ round 9: one shared damage check before every printed step (the audit)
@@ -4157,8 +4165,9 @@ def test_recover_does_not_send_anyone_to_deliver_for_a_final_that_cannot_be_loca
     store2, lane_id2, *_rest = _committed_unpublished_delivery(tmp_path / "b", monkeypatch)
     capsys.readouterr()
     assert cli.main(["--root", str(store2.root), "lane", "recover", "--id", lane_id2, "--reason", "probe"]) == 3
-    assert "run `lane deliver` to complete its publication marker" in capsys.readouterr().err
-    assert cli.main(["--root", str(store2.root), "lane", "deliver", "--id", lane_id2, "--from", "dev"]) == 0
+    err = capsys.readouterr().err
+    assert "to complete its publication marker" in err
+    assert cli.main(["--root", str(store2.root), "lane", *_printed_deliver(err, lane_id2)]) == 0
 
 
 def test_reset_points_at_the_step_status_prints_not_at_commands_that_may_not_run(tmp_path, monkeypatch, capsys):
@@ -4278,8 +4287,8 @@ def test_status_names_no_deliver_or_recover_step_for_a_final_that_cannot_be_loca
         monkeypatch.chdir(tmp_path / name)
         control, control_id, *_rest = _committed_unpublished_delivery(tmp_path / name, monkeypatch, **kwargs)
         line = _recovery_line(control, capsys, control_id)
-        assert "run `lane deliver` or `lane recover`" in line and "cannot complete" not in line
-        assert cli.main(["--root", str(control.root), "lane", "deliver", "--id", control_id, "--from", "dev"]) == 0
+        assert "` or `lane recover`" in line and "cannot complete" not in line
+        assert cli.main(["--root", str(control.root), "lane", *_printed_deliver(line, control_id)]) == 0
 
 
 @pytest.mark.parametrize("field", ["worktree_path", "worktree_toplevel_canonical"])
@@ -6370,10 +6379,10 @@ def test_a_cleanup_marker_that_deliver_reads_as_yes_is_not_called_unrepairable(t
 
     line = _status_line(store, capsys, lane_id)
     assert "cleanup_marker_corrupt" in line and "no command repairs this" not in line
-    assert "run `lane deliver` to remove the checkout" in line
+    assert "to remove the checkout" in line
     assert "first set cleanup_pending to `false`" in line and f"lanes.json lane {lane_id!r}" in line
     assert worktree.exists()
-    assert cli.main(deliver) == 0  # the named step does what it says
+    assert cli.main(["--root", str(store.root), "lane", *_printed_deliver(line, lane_id)]) == 0  # run as printed
     assert not worktree.exists()
     assert lanes.load_lanes(store)["lanes"][lane_id]["cleanup_pending"] is False
 

@@ -27,6 +27,8 @@
   - For an unfinished delivery, `lane gc` now names only the step that works (#894): `lane deliver` when the final
     record is already written, and `lane recover` with no `lane deliver` when the delivery mark is damaged. When
     the written final names a checkout that cannot be found, it says that no step finishes it and to report it.
-    The printed `lane deliver` step is complete, with the lane's `--id` and `--from <you>`.
+    Every printed `lane deliver` step is now complete, with the lane's `--id` and `--from <you>`: in gc, in
+    `lane status`, after `lane recover` finds a written final, and where `lane assign --force`, `lane abandon` or a
+    held delivery send you back to it.
   - The help of `lane assign --force` now says what it checks: a reassign that makes a new checkout is refused while
     the lane branch exists, but the previous checkout is not checked; it is kept, not removed.

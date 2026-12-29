@@ -6320,7 +6320,9 @@ def test_terminal_rollback_holds_for_legacy_overlap_injected_after_provisional_s
     first_error = capsys.readouterr().err
     assert "nonconsumable terminal HOLD" in first_error
     assert "rollback-b" in first_error
-    assert "retry lane deliver" in first_error
+    printed = re.findall(r"retry `(lane deliver [^`]*)` with the same head", first_error)
+    assert printed == ["lane deliver --id rollback-a --from <you> --head <head>"]  # #841 (C): the whole step
+    argv = printed[0].replace("<you>", "dev").replace("<head>", head).split()  # run as printed from here on
 
     data = lanes.load_lanes(store)
     held = data["lanes"]["rollback-a"]
@@ -6353,7 +6355,9 @@ def test_terminal_rollback_holds_for_legacy_overlap_injected_after_provisional_s
         "--assignee", "dev", "--domain", "core", "--base", base,
         "--target", _branch(root), "--path", "src/core",
     ], root) == 2
+    capsys.readouterr()
     assert _run_raw(["lane", "abandon", "--id", "rollback-a"], root) == 2
+    assert "retry `lane deliver --id rollback-a --from <you>` or repair the corrupt" in capsys.readouterr().err
     still_held = lanes.load_lanes(store)["lanes"]["rollback-a"]
     assert still_held["status"] == lanes.STATUS_DELIVERED
     assert isinstance(still_held["publish_pending"], dict)
