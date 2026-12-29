@@ -3765,7 +3765,8 @@ def _check_config_blocked_holds(store: Store) -> Check | None:
     if not holds:
         return None
     details = "; ".join(
-        f"{h['agent']}: {h.get('summary') or 'config_blocked launch/runtime hold'}"
+        f"{h['agent']}: " + ("hold could not be checked" if h.get("state") == "unreadable"
+                            else h.get("summary") or "config_blocked launch/runtime hold")
         for h in holds
     )
     return Check(

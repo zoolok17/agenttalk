@@ -8115,14 +8115,16 @@ class Store:
             _atomic_write_text(p, json.dumps(payload, ensure_ascii=False, indent=2))
 
     def read_config_blocked_hold(self, agent: str) -> dict | None:
-        """Return the validated config-blocked hold marker, or None if invalid."""
+        """Return the hold, an unreadable state, or None if missing or invalid."""
         expected = validate_agent_name(agent)
         p = self.config_blocked_hold_path(agent)
-        if not p.exists():
-            return None
         try:
             data = json.loads(p.read_text(encoding="utf-8").strip() or "null")
-        except (OSError, json.JSONDecodeError, ValueError, RecursionError):
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return {"agent": expected, "state": "unreadable"}
+        except (json.JSONDecodeError, ValueError, RecursionError):
             return None
         if not isinstance(data, dict):
             return None

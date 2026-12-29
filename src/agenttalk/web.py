@@ -3176,7 +3176,8 @@ def build_attention(desc: RootDescriptor,
             # console for the exact same store).
             wire_source, source_label, severity = (
                 _ATTENTION_SOURCE_MAP.get(src) or _ATTENTION_SOURCE_FALLBACK)
-            if it.get("item_id") == "source_error:messages":
+            if (it.get("item_id") == "source_error:messages"
+                    or str(it.get("item_id") or "").startswith("source_error:config_blocked:")):
                 severity = "med"
             title = it.get("title") or "attention needed"
             detail = it.get("why_it_matters") or ""

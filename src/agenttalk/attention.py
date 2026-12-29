@@ -768,6 +768,11 @@ def config_blocked_items(holds: list[dict], protected: set[str] | frozenset[str]
     out = []
     for h in holds:
         ag = h.get("agent", "")
+        if h.get("state") == "unreadable":
+            item = source_error_item(f"config_blocked:{ag}", "hold could not be read")
+            item["title"] = f"{ag}: hold could not be read"
+            out.append(item)
+            continue
         # #1342: the hold can outlive every question that showed its remedy, so it carries the command itself
         if h.get("summary") == "owed_action_compliance_breaker":
             do = (f"{ag}'s compliance breaker is tripped. When its cause is repaired, run "
