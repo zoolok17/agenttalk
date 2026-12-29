@@ -176,6 +176,14 @@ def test_a_folder_that_goes_while_the_request_waits_for_its_turn_is_an_error(tmp
     assert payload.get("errors") or payload.get("error") == "lead_chat_unavailable", payload
 
 
+def test_damaged_team_settings_do_not_turn_a_missing_folder_into_a_partial_list(tmp_path):
+    bus = _project(tmp_path)
+    bus.config_path.write_text("{ not valid json", encoding="utf-8")
+    bus.messages_dir.rmdir()
+    payload = _list(bus)
+    assert payload["errors"] and payload["items"] == []
+
+
 def test_a_reading_that_fails_is_an_error_not_an_empty_list(tmp_path, monkeypatch):
     bus = _project(tmp_path)
     _ask(bus)

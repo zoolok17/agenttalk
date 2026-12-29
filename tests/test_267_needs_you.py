@@ -36,11 +36,11 @@ def test_counts_tell_questions_from_notices_failures_and_holds() -> None:
 
 def test_unknown_age_stands_behind_every_known_age_of_its_tier() -> None:
     tier = {"state": "active", "priority": "high"}
-    ordered = A.sort_items([tier | {"item_id": "unknown", "age_unknown": True, "age_seconds": 0.0},
+    ordered = A.sort_items([tier | {"item_id": "a-unknown", "age_unknown": True, "age_seconds": 0.0},
                             tier | {"item_id": "new", "age_seconds": 1.0},
                             tier | {"item_id": "old", "age_seconds": 500000.0},
                             {"state": "active", "priority": "normal", "item_id": "lower", "age_seconds": 9e9}])
-    assert [it["item_id"] for it in ordered] == ["old", "new", "unknown", "lower"]
+    assert [it["item_id"] for it in ordered] == ["old", "new", "a-unknown", "lower"]
 
 
 def _project(tmp_path: Path) -> Store:

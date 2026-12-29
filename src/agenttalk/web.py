@@ -3146,9 +3146,15 @@ def build_attention(desc: RootDescriptor,
             for_agent = store.operator_facing() or store.sole_lead()
         except Exception:  # noqa: BLE001 — a corrupt root can't resolve a liaison
             for_agent = None  # needs_operator source skips cleanly when None
-        messages = _validated_for_state(store, cfg, listed=True)[0]  # one fresh reading for every source
+        messages, unread = [], []
+        try:
+            messages = _validated_for_state(store, cfg, listed=True)[0]  # one fresh reading for every source
+        except ValueError as e:  # no usable team list: show what does not need it, and say the list is incomplete
+            if store._known_roster(cfg):  # noqa: SLF001 — the test validation itself uses
+                raise
+            unread = [_attention.source_error_item("messages", str(e))]
         disps, _problems = _attention.read_dispositions(store)  # one reading for both decisions about a notice (#267)
-        items = _collect_web_attention_items(store, roster, for_agent, messages, disps)
+        items = unread + _collect_web_attention_items(store, roster, for_agent, messages, disps)
         queue = _attention.build_queue(items, disps,
                                        now_iso=now.isoformat().replace("+00:00", "Z"))
         wire: list[dict] = []
@@ -3328,7 +3334,7 @@ def build_attention(desc: RootDescriptor,
             # Stuck items never go through attention.py's build_queue (no
             # grouping applied to them), so they count 1:1 same as len(wire).
             "count": len(wire),
-            "summary_line": queue["summary"]["kinds"]["line"],
+            **({} if unread else {"summary_line": queue["summary"]["kinds"]["line"]}),  # no counts of the unread
             **({"operator_questions_pending": pending} if pending else {}),
             "active_count": (
                 queue.get("summary", {}).get("active_count", 0) + len(stuck_items)
