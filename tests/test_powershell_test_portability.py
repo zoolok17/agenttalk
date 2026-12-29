@@ -8,6 +8,8 @@ TESTS = Path(__file__).resolve().parent
 
 EXPECTED_WINDOWS_ONLY = {
     "test_powershell_cli.py": {
+        "test_select_pwsh_says_why_it_searches_again",
+        "test_select_pwsh_without_path_returns_the_recorded_choice",
         "test_start_host_failure_occurs_before_server_bind",
         "test_start_validates_before_bind_and_launches_absolute_selected_host",
     },
