@@ -215,8 +215,12 @@ def run(project_root: Path | None = None, *, settings_file: Path | None = None) 
         report.checks.append(_check_devkit())
         report.checks.append(_check_codex_config(root))
         report.checks.append(_check_hmac(store, root, history))
+        observed = {}
+        unopened = _check_unopened_requests(store, history[0] if history else None, observed=observed)
+        if unopened is not None:  # additive: absent unless a request needs a look
+            report.checks.append(unopened)
         history = None  # free it: later checks read the messages again
-        report.checks.extend(_check_heartbeats(store))
+        report.checks.extend(_check_heartbeats(store, observed=observed))
         waiters = _check_active_waiters(store)
         if waiters is not None:  # additive: absent unless a live waiter exists
             report.checks.append(waiters)
@@ -2514,11 +2518,11 @@ def signed_elsewhere(reasons) -> int:
 def _read_history(store: Store):
     """One read of all messages for store_hygiene and hmac: ``(valid, raw scan)``, or None when it fails."""
     try:
-        valid, _, _, rows, failures = store._validated_message_snapshot(collect_problems=True)
+        valid, problems, _, rows, failures = store._validated_message_snapshot(collect_problems=True)
     except (OSError, ValueError, RecursionError):
         return None  # each check then reads for itself and handles the failure its own way
-    if any(reason.startswith("cannot read file: ") for _, _, reason in failures):
-        valid = None  # a file was busy: keep this scan for the invalid report, read again for everything else
+    if failures or problems:
+        valid = None  # a busy file or no team list: keep this scan for the invalid report, read again for the rest
     return valid, (rows, failures)
 
 
@@ -3050,7 +3054,81 @@ def _check_hmac(store: Store, project_root: Path, history=None) -> Check:
     )
 
 
-def _check_heartbeats(store: Store) -> list[Check]:
+def _unopened_look(store: Store, agent: str, config: dict, now: datetime, observed: dict) -> tuple[bool | None, str]:
+    agent_cfg = (config.get("agents") or {}).get(agent) or {}
+    skew = sup.resolve_health_timing(config, agent_cfg)["heartbeat_skew_seconds"]
+    age = sup.authoritative_heartbeat_age_seconds(
+        store.read_heartbeat_status(agent)[0], now_epoch=now.timestamp(), heartbeat_skew_seconds=skew)
+    if age is None or age <= sup.resolve_stuck_after(config, agent_cfg):
+        return (False, "no sign of life can be measured") if age is None else (None, "")
+    view, facts = observed[agent] = wrapper_runtime.observe_turn(store.state_dir, agent)
+    turn = (facts or {}).get("state")
+    if turn in ("running", "starting", "waiting", "finished"):
+        return (turn in ("waiting", "finished") or None), f"its wrapper shows: {facts['text']}"
+    record = view.get("record") if view.get("status") == wrapper_runtime.STATUS_VALID else None
+    if turn != "ended" and record and store_mod._start_token_kind(record.get("wrapper_start")):
+        gone = store_mod._probe_owner_identity(record["wrapper_pid"], record["wrapper_start"])
+        if (gone in (store_mod.OWNER_IDENTITY_DEAD, store_mod.OWNER_IDENTITY_PID_REUSED)
+                and wrapper_runtime.read_runtime(store.state_dir, agent).get("record") == record):
+            return True, "its recorded wrapper was not observed"
+    return False, ("the started program ended; another may go on" if turn == "ended"
+                   else "whether its wrapper is working cannot be told")
+
+
+def _check_unopened_requests(store: Store, valid, now: datetime | None = None, observed=None) -> Check | None:
+    from agenttalk import deadman, threads as th
+
+    found: dict[bool, list[dict]] = {True: [], False: []}  # True: named, False: unknown
+    try:
+        if valid is None:
+            raise ValueError("the message history could not be read")
+        observed = observed if observed is not None else {}
+        now, sup_path = now or datetime.now(timezone.utc), store.dir / "supervisor.json"
+        limit, config = deadman.resolve_options(store)["threshold_seconds"], (
+            sup.load_supervisor_config(sup_path) if sup_path.exists() else {})
+        grouped, retired = th.group_messages_by_request_id(valid), set(store.retired_agents())
+        for agent in store.load_config().get("agents") or []:
+            marks, look = store._threadstate_or_none(agent), None
+            cursor, _ = store.cursor_unknown(agent)
+            cursor_ok, cursor = cursor is not None, cursor or ""
+            table = marks or {}
+            for row in th.derive_threads(valid, agent=agent, cursor=cursor if cursor_ok else "", now=now,
+                                         closed_rids=th.closed_rids(store, agent), retired=retired, grouped=grouped):
+                opener = max((m for m in grouped.get(row.request_id, []) if m.recipient == agent
+                              and (m.kind, m.sender) == (row.opener_kind, row.opener_sender)), key=lambda m: m.id,
+                             default=None)
+                try:
+                    issued = deadman._parse_ts(opener.ts) if opener else None
+                    age = round((now - issued).total_seconds()) if issued else None
+                except (TypeError, ValueError, OverflowError):
+                    age = None
+                mark = table.get(row.request_id, {})  # a read mark counts only when it is a message id
+                seen = mark.get("seen_msg_id", "") if isinstance(mark, dict) else None  # raw: 0 or [] stays damage
+                seen_ok = marks is not None and isinstance(seen, str) and (not seen or bool(_ID_RE.fullmatch(seen)))
+                if (row.state != "owed-inbound" or opener is None or (cursor_ok and opener.id <= cursor)
+                        or (seen_ok and opener.id <= seen) or (age is not None and age < limit)):
+                    continue
+                if cursor_ok and seen_ok and age is not None:
+                    answer = look = look or _unopened_look(store, agent, config, now, observed)
+                else:
+                    answer = (False, "its age cannot be measured" if age is None
+                              else "whether it was opened cannot be told")
+                if answer[0] is not None:
+                    when = "age unknown" if age is None else f"{age // 60} min"
+                    text = f"{row.request_id} to {agent} ({when}): {answer[1]}"
+                    found[answer[0]].append({"request_id": row.request_id, "message_id": opener.id, "receiver": agent,
+                                             "age_seconds": age, "text": text})
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError, OverflowError) as exc:
+        return Check(name="unopened_requests", status="warn", fix="Run doctor again.",
+                     details=f"unknown: requests nobody opened could not be looked for ({type(exc).__name__})")
+    parts = [f"{label}: " + "; ".join(i["text"] for i in found[key]) for key, label in (
+        (True, "not opened, and its receiver was not seen working"), (False, "not opened, unknown")) if found[key]]
+    return Check(name="unopened_requests", status="warn", details=". ".join(parts),
+                 fix="Look at the named receivers (agenttalk status); check an unknown one by hand.",
+                 data={"named": found[True], "unknown": found[False]}) if parts else None
+
+
+def _check_heartbeats(store: Store, observed=None) -> list[Check]:
     """One check per agent — is anyone actually listening right now?
 
     #105: a fresh heartbeat alone is the WRAPPER'S OWN self-report - it
@@ -3100,7 +3178,7 @@ def _check_heartbeats(store: Store) -> list[Check]:
                     status = "warn"
                 details = (f"supervisor does not confirm this agent healthy "
                            f"({verdict_state}); heartbeat: {details}")
-        _, facts = wrapper_runtime.observe_turn(store.state_dir, a)
+        _, facts = (observed or {}).get(a) or wrapper_runtime.observe_turn(store.state_dir, a)
         out.append(Check(name=f"heartbeat.{a}", status=status, details=details,
                          data={"turn_facts": facts} if facts else None))
     return out
