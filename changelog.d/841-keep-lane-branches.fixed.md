@@ -12,20 +12,28 @@
   - In `lane gc --json`, `branch_delete_safe` is always false, `branch_delete_checks_passed` gives the old answer of
     the checks, and `branch_delete_command` holds the printed command. The text output drops `branch-delete=` and
     says "branch kept" with the reason instead.
-  - A checkout that no lane records is now always kept, even when the branch checks pass. So is one whose lane
-    record names no checkout folder (an older record can lack it), or names a different folder than the one Git
-    shows for the lane: gc says so and gives the step to remove it by hand, after saving any files Git ignores
-    there. A folder that the record names relative to another folder is read from the folder you run gc in, as the
-    rest of lane clean-up reads it, so running gc from another folder keeps the checkout instead of removing it.
+  - A checkout that no lane records is now always kept, even when the branch checks pass: gc gives the reason, but
+    no step. So is one whose lane record names no checkout folder (an older record can lack it), or names a
+    different folder than the one Git shows for the lane: there gc says so and gives the step to remove it by hand,
+    after saving any files Git ignores there. When the record names the folder only relative to another folder,
+    with no full path saved, gc reads it from the folder you run gc in, as the rest of lane clean-up reads it, so
+    running gc from another folder keeps the checkout instead of removing it.
+  - When a lane record has lost its checkout folder's path but its saved full path still names a folder that is
+    there, `lane deliver` keeps the clean-up open and says to put the path back. Before, it wrote the clean-up down
+    as finished, and the folder then stayed behind for good.
+  - When gc removes a checkout whose earlier clean-up had failed, it now writes down at once that the clean-up is
+    finished. Before, a new checkout made later at the same folder and branch could be removed by the next gc or
+    `lane abandon`, together with any files Git ignores there, such as `.env`.
   - A checkout whose removal the lane record already shows as done is never removed again, by gc or by running
     `lane abandon` again (with or without `--delete-branch`): whatever stands in that folder now belongs to
     somebody else, so it is kept.
   - When Git refuses to remove a checkout (for example because of an untracked file or a lock), gc says that Git
     refused and why, and `--json` no longer calls the checkout safe to remove (`worktree_remove_safe` is false).
+    After that reason it still says how to remove the checkout by hand, when nothing there would be lost.
   - A delivered lane whose publication entry is missing from the lanes file (an older record, or a damaged one) is
     now kept by gc, as `lane status` and `lane abandon` already treated it, until `lane recover` is run.
   - For an unfinished delivery, `lane gc` now names only the step that works (#894): `lane deliver` when the final
-    record is already written, and `lane recover` with no `lane deliver` when the delivery mark is damaged. When
+    record is already written, and `lane recover` with no `lane deliver` when the delivery mark is damaged or missing. When
     the written final names a checkout that cannot be found, it says that no step finishes it and to report it.
     Every printed `lane deliver` step is now complete, with the lane's `--id` and `--from <you>`: in gc, in
     `lane status`, after `lane recover` finds a written final, and where `lane assign --force`, `lane abandon` or a

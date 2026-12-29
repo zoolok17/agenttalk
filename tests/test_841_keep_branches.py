@@ -754,3 +754,80 @@ def test_gc_keeps_a_delivery_whose_pending_entry_was_lost(tmp_path, monkeypatch,
     lanes.save_lanes(store, data)
     item = _gc_item(capsys, root, "pending894")
     assert wt.exists() and item["worktree_remove_safe"] is False and "delivery is unfinished" in item["worktree_reason"]
+
+
+# ------------------------------------------------------------------- the maintainers' second read (repairs 1 and 2)
+
+
+def _delivered_while_held(tmp_path, lane_id):
+    """A delivery whose cleanup failed because a launch held the checkout; then the launch ended."""
+    root, base = _repo(tmp_path)
+    checkout = Path(_assign_worktree(root, base, lane_id)["worktree_path"])
+    _commit(checkout, "src/core/a.py", "base\nwork\n")
+    store = Store(root)
+    store.write_launch_request({"request_id": f"lr-{lane_id}", "state": "queued", "lane_id": lane_id})
+    assert _run_raw(["lane", "deliver", "--id", lane_id, "--from", "dev"], root) == 0
+    assert lanes.load_lanes(store)["lanes"][lane_id]["cleanup_pending"] is True and checkout.exists()
+    assert store.archive_launch_request(f"lr-{lane_id}", {"request_id": f"lr-{lane_id}", "terminal_state": "completed"})
+    return root, checkout, store
+
+
+def _edit_row(store: Store, lane_id: str, **fields) -> dict:
+    data = lanes.load_lanes(store)
+    row = data["lanes"][lane_id]
+    for key, value in fields.items():
+        row.pop(key) if value is None else row.__setitem__(key, value)
+    lanes.save_lanes(store, data)
+    return row
+
+
+def test_a_lost_short_path_keeps_the_cleanup_open_while_the_full_path_names_a_folder(tmp_path, capsys):
+    """Repair 1: with only `worktree_path` lost, delivery never writes the cleanup down as finished; once the path is
+    put back, delivery removes the folder."""
+    root, checkout, store = _delivered_while_held(tmp_path, "lostpath")
+    path = lanes.load_lanes(store)["lanes"]["lostpath"]["worktree_path"]
+    assert lanes.load_lanes(store)["lanes"]["lostpath"].get("worktree_toplevel_canonical")
+    _edit_row(store, "lostpath", worktree_path=None)
+    capsys.readouterr()
+    assert _run_raw(["lane", "deliver", "--id", "lostpath", "--from", "dev"], root) == 0
+    row = lanes.load_lanes(store)["lanes"]["lostpath"]
+    assert checkout.exists() and row["cleanup_pending"] is True, row
+    assert row["worktree_state"] == lanes.STATUS_CLEANUP_FAILED and "worktree_path" in row["worktree_cleanup_error"]
+    assert "cleanup is pending" in capsys.readouterr().err
+
+    _edit_row(store, "lostpath", worktree_path=path)
+    assert _run_raw(["lane", "deliver", "--id", "lostpath", "--from", "dev"], root) == 0
+    row = lanes.load_lanes(store)["lanes"]["lostpath"]
+    assert not checkout.exists() and row["cleanup_pending"] is False and row["worktree_state"] == lanes.STATUS_DELIVERED
+
+
+@pytest.mark.parametrize("then", ["gc", "abandon"])
+def test_a_gc_removal_at_the_second_attempt_is_written_down_at_once(tmp_path, monkeypatch, capsys, then):
+    """Repair 2: gc removes the checkout the delivery could not; the row says so at once, so a new checkout made later
+    at the same folder and branch (with an ignored `.env`) is left alone by the next gc and by abandon."""
+    root, checkout, store = _delivered_while_held(tmp_path, "second")
+    item = _gc_item(capsys, root, "second")
+    assert item.get("worktree_removed") is True and not checkout.exists(), item
+    row = lanes.load_lanes(store)["lanes"]["second"]
+    assert row["cleanup_pending"] is False and row["worktree_state"] == lanes.STATUS_DELIVERED, row
+    assert "worktree_cleanup_error" not in row
+
+    assert _git_rc(root, "worktree", "add", "--", str(checkout), lanes.lane_branch("second")).returncode == 0
+    ignored = _ignored(root, checkout)
+    writes = _no_branch_delete(monkeypatch)
+    _run_raw(["lane", "gc", "--delete"] if then == "gc" else ["lane", "abandon", "--id", "second"], root)
+    assert checkout.exists() and ignored.exists()
+    assert not [argv for argv in writes if argv[:2] == ["worktree", "remove"]], writes
+
+
+def test_a_missing_delivery_mark_names_only_the_recovery(tmp_path, capsys):
+    """With no publication mark, `lane deliver` always stops with an error: the advice names `lane recover` alone."""
+    root, base = _repo(tmp_path)
+    wt = Path(_assign_worktree(root, base, "nomark")["worktree_path"])
+    _set_marker(root, "nomark", None)
+    _edit_row(Store(root), "nomark", publish_pending=None)
+    line = _held_line(root, capsys)
+    steps = [step for step in line.split("`")[1::2] if step.startswith("lane ")]
+    assert steps == ["lane status", "lane recover --id <lane> --reason <why>"], line
+    assert _run_printed(root, steps[1], "nomark") == 0
+    assert wt.exists()

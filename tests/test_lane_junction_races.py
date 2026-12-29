@@ -257,7 +257,7 @@ def test_lane_gc_delete_shows_the_guards_words_and_no_removal_advice(tmp_path, m
     assert _run_raw(["lane", "gc", "--delete", "--target", _git(root, "branch", "--show-current").strip()], root) == 0
     shown = capsys.readouterr()
     text = shown.out + shown.err
-    assert "branch kept: the worktree was not removed: the worktree folder" in shown.err, text
+    assert "worktree kept: the worktree was not removed: the worktree folder" in shown.err, text
     assert LINK_REFUSED in shown.err and not any(advice in text for advice in REMOVAL_ADVICE), text
     assert moved[0].is_dir()
 

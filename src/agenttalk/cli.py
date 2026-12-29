@@ -7427,7 +7427,7 @@ def _lane_publication_hold(lane: dict, store=None) -> str | None:
         return f"{hold}; its final record is written, but no step finishes it: {_LANE_CANNOT_COMPLETE_REPORT}."
     if state == "final_pending_marker":
         return hold + f", then `{deliver}`; its final record is already written, so delivering finishes it."
-    if state in ("marker_corrupt", "transaction_invalid"):
+    if state in ("marker_corrupt", "marker_missing", "transaction_invalid"):
         return hold + ", then `lane recover --id <lane> --reason <why>`, which makes the lane active again."
     return hold + (f", then `lane recover --id <lane> --reason <why>`, then `{deliver}` or `lane abandon --id <lane>`. "
                    f"If `recover` refuses, run `{deliver}`.")
@@ -8548,9 +8548,20 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
         )
         return artifact, True, delivered_head
     wt_raw = cleanup_lane.get("worktree_path")
-    if not isinstance(wt_raw, str) or not wt_raw:
-        _lane_checkpoint_cleanup(store, lane_id, pending, success=True)
-        return artifact, False, delivered_head
+    if not isinstance(wt_raw, str) or not wt_raw:  # #841: open while the full path still names a folder
+        full = _lane_absolute_canonical(store, cleanup_lane)
+        try:
+            kept = full is not None and _lane_entry_present(Path(full))
+        except OSError:
+            kept = True  # a folder that cannot be looked at counts as there
+        error = (f"the lane's record has no worktree_path, but its full path {pc.line(full)} is still there or cannot "
+                 "be looked at; put that path back as worktree_path in lanes.json, then run "
+                 f"`{_lane_deliver_step(lane_id)}` again") if kept else None
+        if error:
+            sys.stderr.write(
+                f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {error}.\n")
+        _lane_checkpoint_cleanup(store, lane_id, pending, success=not kept, error=error)
+        return artifact, kept, delivered_head
     unsure_branch = None  # #787: the lane's branch, when no full path is saved
     if not lane_mod.path_is_absolute(wt_raw):  # never read from the folder the command was typed in
         full = _lane_absolute_canonical(store, cleanup_lane)
@@ -9759,9 +9770,16 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     try:
                         rc1, _out1, err1 = _git_write(store.root, ["worktree", "remove", "--", wt_path])
                         item["worktree_removed"] = rc1 == 0
+                        if rc1 == 0 and isinstance(seen, dict) and seen.get("status") in (
+                                lane_mod.STATUS_DELIVERED, lane_mod.STATUS_ABANDONED):  # #841: written down at once
+                            data = lane_mod.load_lanes(store)  # under the lane lock taken above
+                            data["lanes"][lane_id].update(cleanup_pending=False, worktree_state=seen["status"])
+                            data["lanes"][lane_id].pop("worktree_cleanup_error", None)
+                            lane_mod.save_lanes(store, data)
                         if rc1 != 0:
                             item["remove_error"] = err1.strip()
-                            refused = f"Git refused to remove it: {pc.line(item['remove_error']) or 'no reason given'}"
+                            why = pc.line(item["remove_error"]) or "no reason given"
+                            refused = f"Git refused to remove it: {why}; {_lane_by_hand(wt_path, hand_advice)}"  # #790
                             if isinstance(err1, _GuardRefusal):  # #790: the guard's words, no advice to remove by hand
                                 kept_reason = refused = f"the worktree was not removed: {item['remove_error']}"
                     except GitWriteError as e:
