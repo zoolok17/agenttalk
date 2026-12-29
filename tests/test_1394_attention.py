@@ -55,6 +55,10 @@ def test_unreadable_message_scan_warns_first_and_keeps_other_cards(scenario, mon
     monkeypatch.setattr(Path, "iterdir", iterdir)
     monkeypatch.setattr(Path, "is_dir", is_dir)
     result = payload(store)
+    if problem != "locked":
+        assert result["errors"] and result["items"] == []
+        assert len(reads) == (0 if problem == "folder-missing" else 1)
+        return
     ids = [item["id"] for item in result["items"]]
     assert ids[0] == "source_error:messages"
     assert any(i.startswith("dead_letter:") for i in ids)

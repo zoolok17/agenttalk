@@ -1840,7 +1840,7 @@ def source_error_item(source_name: str, error: str) -> dict:
                   human_can_unblock_now=False, advisory=False,
                   fields={"why_it_matters": f"source {source_name} could not be read: {error[:200]}"},
                   warnings=["source_read_failed"])
-    if source_name == "messages":
+    if source_name == "messages" and error == "message files could not be read":
         it["title"] = "Messages could not be read; this list may be incomplete."
     it["dedupe_key"] = dedupe_key(SOURCE_ERROR, identity=source_name)
     return it

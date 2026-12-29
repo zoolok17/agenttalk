@@ -74,3 +74,15 @@ test('classic empty attention becomes stale on clock tick without a response', (
   assert.equal(classic.getPolls(), 1);
   assert.match(classic.getTitle(), /out of date/i);
 });
+
+
+test('whole-read and team errors never present an all-clear view', () => {
+  for (const team of [root({ label: 'team', project_id: 'p', agents: [] }),
+    { label: 'team', project_id: 'p', errors: ['unreadable settings'] }]) {
+    const failed = M.buildTeamView({ root: team, attention: attention([], { ok: false }), chat: null, nowMs: NOW,
+      generatedMs: NOW, conn: CONN_OK, ui: {}, tz: 'utc', canAct: false });
+    assert.equal(failed.needs.available, false);
+    assert.ok(['error', 'needs-unavailable', 'offline'].includes(failed.mode));
+    assert.doesNotMatch(JSON.stringify(failed.greeting), /all clear/i);
+  }
+});

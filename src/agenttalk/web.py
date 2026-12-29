@@ -3154,9 +3154,9 @@ def build_attention(desc: RootDescriptor,
         try:
             messages = _validated_for_state(store, cfg, listed=True, read_errors=read_errors)[0]
             if read_errors:
+                if not store.messages_dir.is_dir():
+                    raise FileNotFoundError("message folder could not be read")
                 unread = [_attention.source_error_item("messages", "message files could not be read")]
-        except OSError:
-            unread = [_attention.source_error_item("messages", "message folder could not be read")]
         except ValueError as e:  # no usable team list: show what does not need it, and say the list is incomplete
             if store._known_roster(cfg):  # noqa: SLF001 — the test validation itself uses
                 raise

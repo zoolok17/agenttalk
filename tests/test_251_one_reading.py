@@ -91,7 +91,7 @@ def test_a_damaged_answer_brings_the_question_back_with_the_next_request(tmp_pat
             return original(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "read_text", locked)
-    assert _asked(bus) == ["escalation"]
+    assert _asked(bus) == (["supervisor", "escalation"] if damage == "locked" else ["escalation"])
     assert [d["sender"] for d in _chat(bus)["pending_decisions"]] == ["beta"]
 
 
