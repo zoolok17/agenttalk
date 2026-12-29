@@ -22,7 +22,13 @@ from test_worktree_release import (  # noqa: F401  (estate is a fixture)
     estate,
     git,
     run,
+    saved_leftover,
 )
+
+
+# #849 condition 5: the plain sweep removes a saved leftover folder under .worktrees like any other folder there that
+# holds no store or .env (#1366); only the release keeps it. The saved_leftover fixture checks the folder only there.
+LEFTOVER_IS_SWEPT = True
 
 
 def checkout(repo, *parts, branch=None):
@@ -164,6 +170,7 @@ def test_a_damaged_record_keeps_every_checkout_and_says_it_could_not_be_read(est
     assert lane.exists() and f"REFUSED (kept) {lane}" in applied and "could not read" in applied, applied
 
 
+@pytest.mark.usefixtures("saved_leftover")  # #849 condition 5: also with a saved leftover in the store
 @pytest.mark.parametrize("error", [PermissionError(13, "Access is denied"), OSError(32, "sharing violation")])
 def test_a_recorded_path_that_cannot_be_followed_keeps_the_checkout(estate, monkeypatch, error):
     """#853's strict placement, reached through the sweep: an uncertain path is never read as an unrelated one."""

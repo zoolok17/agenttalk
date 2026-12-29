@@ -6076,11 +6076,35 @@ def _prepared_copy_with_a_swap_ready(tmp_path, monkeypatch, seam):
     return store, lane_id, pending, own, victim, moved, state, artifact
 
 
+def _add_saved_leftover(store):
+    """#849 condition 5: beside the lane under test, a delivered lane whose cleanup stopped at a saved leftover (Git
+    said it removed the checkout, but its folder is still there). Returns the check that it was left as it is."""
+    folder = store.root / ".worktrees" / "left849"
+    folder.mkdir(parents=True)
+    (folder / "kept.txt").write_text("left behind", encoding="utf-8")
+    data = lanes.load_lanes(store)
+    data["lanes"]["left849"] = row = {
+        "lane_id": "left849",
+        "status": lanes.STATUS_DELIVERED,
+        "publish_pending": False,
+        "cleanup_pending": True,
+        "worktree_state": lanes.STATUS_CLEANUP_FAILED,
+        "worktree_path": str(folder),
+        "worktree_cleanup_error": f"Git reported the checkout removed, but its folder is still there: {folder}",
+    }
+    lanes.save_lanes(store, data)
+    return lambda: (folder / "kept.txt").exists() and lanes.load_lanes(store)["lanes"]["left849"] == row
+
+
+@pytest.mark.parametrize("leftover", [False, True], ids=["no-leftover", "saved-leftover"])
 @pytest.mark.parametrize("seam", ["inside-the-delete-call", "after-the-last-folder-check"])
-def test_a_swapped_prepared_folder_cannot_redirect_the_delete_of_a_committed_retry(tmp_path, monkeypatch, capsys, seam):
+def test_a_swapped_prepared_folder_cannot_redirect_the_delete_of_a_committed_retry(
+    tmp_path, monkeypatch, capsys, seam, leftover
+):
     store, lane_id, _pending, own, victim, moved, state, artifact = _prepared_copy_with_a_swap_ready(
         tmp_path, monkeypatch, seam
     )
+    kept = _add_saved_leftover(store) if leftover else (lambda: True)
     signed = artifact.read_bytes()
     capsys.readouterr()
 
@@ -6088,7 +6112,7 @@ def test_a_swapped_prepared_folder_cannot_redirect_the_delete_of_a_committed_ret
 
     assert state["calls"] >= 1, "the swap seam never ran"
     assert victim.read_text(encoding="utf-8") == "not part of any delivery\n"
-    assert artifact.read_bytes() == signed
+    assert artifact.read_bytes() == signed and kept()
     if seam == "after-the-last-folder-check":
         # the link is found when the folders are opened: nothing is deleted and the existing message says so
         assert state["swapped"] and (moved / own.name).exists()
@@ -6101,17 +6125,19 @@ def test_a_swapped_prepared_folder_cannot_redirect_the_delete_of_a_committed_ret
         assert state["swapped"] and not (moved / own.name).exists()
 
 
+@pytest.mark.parametrize("leftover", [False, True], ids=["no-leftover", "saved-leftover"])
 @pytest.mark.parametrize("seam", ["inside-the-delete-call", "after-the-last-folder-check"])
-def test_a_swapped_prepared_folder_cannot_redirect_the_direct_removal(tmp_path, monkeypatch, capsys, seam):
+def test_a_swapped_prepared_folder_cannot_redirect_the_direct_removal(tmp_path, monkeypatch, capsys, seam, leftover):
     """The other callers (rollback, a failed save, a competing delivery, a refused final check) ask the same remover."""
     store, _lane_id, pending, own, victim, moved, state, _artifact = _prepared_copy_with_a_swap_ready(
         tmp_path, monkeypatch, seam
     )
+    kept = _add_saved_leftover(store) if leftover else (lambda: True)
     capsys.readouterr()
 
     cli._lane_remove_prepared(store, pending)
 
-    assert state["calls"] >= 1
+    assert state["calls"] >= 1 and kept()
     assert victim.read_text(encoding="utf-8") == "not part of any delivery\n"
     if seam == "after-the-last-folder-check":
         assert "left in place" in capsys.readouterr().err
