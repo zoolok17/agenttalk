@@ -1,1 +1,1 @@
-- **An agent hold that cannot be opened no longer looks like no hold (#1398).** The needs-you list and doctor say that the hold could not be checked, and the watchdog waits briefly before trying recovery.
+- **An agent hold that cannot be opened no longer looks like no hold (#1398).** The needs-you list and doctor say that the hold could not be checked, and the watchdog waits as long as it does for a sign of life that cannot be read, before it tries a recovery.

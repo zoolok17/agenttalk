@@ -46,6 +46,14 @@ for (const state of ['locked', 'readable']) test(`both pages keep the ${state} h
   assert.ok(view.needs.open.some(c => c.title === 'config-blocked hold: gamma'));
   assert.doesNotMatch(JSON.stringify(view.greeting), /nothing needs you|all clear/i);
   if (state === 'locked') {
+    const path = cards.find(c => c.title === title).detail;
+    assert.ok(path.includes('config-blocked-hold') && path.includes('beta.json'), path);
+    assert.ok(view.needs.open.find(c => c.title === title).evidence.includes(path));
+    const longPath = 'C:/' + 'long-directory/'.repeat(50) + 'beta.json';
+    const extended = { ...cards.find(c => c.title === title), detail: longPath };
+    const longView = model.buildTeamView({ root: root({ agents: [] }), attention: attention([extended]), chat: null,
+      nowMs: NOW, generatedMs: NOW, conn: CONN_OK, ui: {}, tz: 'utc', canAct: false });
+    assert.ok(longView.needs.open[0].evidence.includes(longPath));
     const single = model.buildTeamView({ root: root({ agents: [] }), attention: attention(cards.filter(c => c.title === title)), chat: null,
       nowMs: NOW, generatedMs: NOW, conn: CONN_OK, ui: {}, tz: 'utc', canAct: false });
     assert.ok(single.needs.open.some(c => c.title === title));
@@ -55,11 +63,12 @@ for (const state of ['locked', 'readable']) test(`both pages keep the ${state} h
     const isArray = Array.isArray;
     function el(tag, cls, text) { return { text: text || '', children: [], appendChild(x) { this.children.push(x); return x; } }; }
     function viewHead() { return el('div'); } function attentionFresh() { return true; }
-    function attentionCard(item) { return el('div', '', item.title); } function answerOrphans() {}
+    function attentionCard(item) { return el('div', '', item.title + ' ' + item.detail); } function answerOrphans() {}
     function attentionError() {} function attentionEmpty() {} function attentionStale() {} function attentionStaleBanner() {}
     function on() {} ${render}
     const main = el('div'); renderAttention(main, {}); return JSON.stringify(main);
   `)({ items: cards, count: cards.length });
   assert.ok(classic.includes(title) && classic.includes('config-blocked hold: gamma'));
+  if (state === 'locked') assert.ok(classic.includes('config-blocked-hold') && classic.includes('beta.json'));
   assert.doesNotMatch(classic, /all clear|nothing needs you/i);
 });

@@ -771,6 +771,7 @@ def config_blocked_items(holds: list[dict], protected: set[str] | frozenset[str]
         if h.get("state") == "unreadable":
             item = source_error_item(f"config_blocked:{ag}", "hold could not be read")
             item["title"] = f"{ag}: hold could not be read"
+            item["why_it_matters"] = item["recommendation"] = f"Hold file: {pc.line(str(h.get('path', '')))}"
             out.append(item)
             continue
         # #1342: the hold can outlive every question that showed its remedy, so it carries the command itself

@@ -3769,13 +3769,19 @@ def _check_config_blocked_holds(store: Store) -> Check | None:
                             else h.get("summary") or "config_blocked launch/runtime hold")
         for h in holds
     )
+    fix = " ".join(f"The hold of {pc.line(h['agent'])} could not be read. Close the program that has "
+                   f"{pc.line(str(store.config_blocked_hold_path(h['agent'])))} open, or remove a folder or a "
+                   "permission that is in the way. Then run `agenttalk doctor` again. "
+                   "Do not ask for a restart before that." for h in holds if h.get("state") == "unreadable")
+    if any(h.get("state") != "unreadable" for h in holds):
+        fix += (" For readable holds, " if fix else "") + ("repair supervisor launch config, fill the native codex.exe "
+             "path or set AGENTTALK_CODEX where supported, explicitly opt in to the pinned Python directory with Codex "
+             "--add-dir <python-dir> / writable_roots if workspace-write denies it, then run "
+             "`agenttalk request-restart --for <agent>`.")
     return Check(
         name="config_blocked_holds",
         status="warn",
         details=details,
-        fix=("repair supervisor launch config, fill the native codex.exe path or set AGENTTALK_CODEX "
-             "where supported, explicitly opt in to the pinned Python directory with Codex --add-dir "
-             "<python-dir> / writable_roots if workspace-write denies it, then run "
-             "`agenttalk request-restart --for <agent>`."),
+        fix=fix,
         data={"holds": holds},
     )

@@ -54,6 +54,9 @@ def test_attention_shows_unopenable_hold_without_hiding_other_cards(team, state,
         "beta" in title and ("could not be read" if state == "locked" else "config-blocked hold") in title
         for title in titles
     )
+    if state == "locked":
+        warning = next(item for item in items if item.get("title") == "beta: hold could not be read")
+        assert str(team.config_blocked_hold_path("beta")) in warning["recommendation"]
 
 
 @pytest.mark.parametrize("state", ["locked", "readable"], indirect=True)
@@ -69,6 +72,7 @@ def test_page_payload_keeps_other_cards_and_names_hold(team, state):
     if state == "locked":
         warning = next(item for item in payload["items"] if "beta: hold could not be read" in item["title"])
         assert warning["severity"] == "med"
+        assert str(team.config_blocked_hold_path("beta")) in warning["detail"]
     assert not payload.get("summary_line", "").lower().startswith("nothing")
 
 
@@ -90,6 +94,7 @@ def test_unopenable_hold_alone_cannot_look_like_nothing_needs_attention(tmp_path
     cli._print_attention(queue["items"], queue["summary"], None)
     text = capsys.readouterr().out
     assert "beta: hold could not be read" in text and "nothing needs the operator" not in text.lower()
+    assert str(team.config_blocked_hold_path("beta")) in text
     payload = web.build_attention(web.RootDescriptor(team, "team"), agents=[])
     [warning] = [item for item in payload["items"] if "beta: hold could not be read" in item["title"]]
     assert warning["severity"] == "med"
@@ -102,6 +107,43 @@ def test_doctor_reports_unopenable_hold(team, state):
     assert "beta" in check.details
     assert ("could not" in check.details) == (state == "locked")
     assert "gamma" in check.details
+    if state == "locked":
+        path = team.config_blocked_hold_path("beta")
+        assert (
+            f"The hold of beta could not be read. Close the program that has {path} open, or remove a folder "
+            "or a permission that is in the way. Then run `agenttalk doctor` again. "
+            "Do not ask for a restart before that."
+        ) in check.fix
+        assert "For readable holds" in check.fix
+
+
+def test_doctor_only_unreadable_never_recommends_restart(tmp_path, monkeypatch):
+    team = Store(tmp_path)
+    team.init(["beta"])
+    target, original = team.config_blocked_hold_path("beta"), Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path == target:
+            raise PermissionError("locked")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    check = doctor._check_config_blocked_holds(team)
+    assert check is not None and "Do not ask for a restart before that." in check.fix
+    assert "request-restart" not in check.fix
+
+
+def test_page_payload_keeps_a_long_hold_path(team, monkeypatch):
+    original = team.read_config_blocked_hold
+    path = "C:/" + "long-directory/" * 28 + "beta.json"
+    monkeypatch.setattr(
+        team,
+        "read_config_blocked_hold",
+        lambda agent: {"agent": agent, "state": "unreadable", "path": path} if agent == "beta" else original(agent),
+    )
+    payload = web.build_attention(web.RootDescriptor(team, "team"), agents=[])
+    warning = next(item for item in payload["items"] if item["title"] == "beta: hold could not be read")
+    assert path in warning["detail"]
 
 
 @pytest.mark.parametrize("state", ["locked", "readable"], indirect=True)

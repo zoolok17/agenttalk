@@ -8123,7 +8123,7 @@ class Store:
         except FileNotFoundError:
             return None
         except OSError:
-            return {"agent": expected, "state": "unreadable"}
+            return {"agent": expected, "state": "unreadable", "path": str(p)}
         except (json.JSONDecodeError, ValueError, RecursionError):
             return None
         if not isinstance(data, dict):
