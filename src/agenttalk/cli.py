@@ -13622,7 +13622,7 @@ def _do_recv(
             sys.stderr.write(
                 f"hint: recv only peeks — cursor[{agent}] did NOT move. "
                 f"After handling messages in order, use "
-                f"`{_cmd_here(args, 'agenttalk ack --for {n}', n=agent)} --id <last handled message id>` to advance.\n"
+                f"`{_cmd_here(args, 'agenttalk ack --for {n} --id <last handled message id>', n=agent)}` to advance.\n"
             )
         except (AttributeError, OSError, ValueError):
             pass  # The hint must not break a completed read.
@@ -22837,7 +22837,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Mark messages read when written, even if the reader did not take them.")
     pr.add_argument("-n", "--limit", type=_positive_int_arg,
                     help="Show at most N surfaced messages; with --ack, consume only that page. With --ack and a "
-                         "--since ahead of the read position, earlier unread messages are marked read too.")
+                         "--since ahead of the read position, earlier unread messages are marked read together with "
+                         "a later one; when no message comes after --since, nothing is marked.")
     pr.add_argument("--quiet", action="store_true")
     pr.add_argument("--include-control", action="store_true",
                     help="Also surface control-plane kinds ('composing') that the "

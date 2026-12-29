@@ -88,6 +88,19 @@ def test_a_path_that_cannot_be_written_safely_keeps_the_placeholder(two_projects
     assert other.cursor("beta") == ""
 
 
+def test_the_ack_command_ends_before_the_note_when_the_path_cannot_be_written_safely(two_projects, capsys):
+    """The maintainers' read: a person who copies the command up to the note must still copy --id with it."""
+    chosen_of, other = two_projects
+    store = chosen_of("odd&name")
+    store.send(sender="alpha", recipient="beta", body="chosen")
+    assert cli.main(["--root", str(store.root), "recv", "--for", "beta", "--limit", "1"]) == 0
+    printed = _printed(capsys.readouterr().err, "use `").split("`")[0]
+    command, note = printed.split("  (not a ready command: ")
+    assert command == "agenttalk --root <root> ack --for beta --id <last handled message id>"
+    assert note.endswith(")") and "--id" not in note and "odd\\u0026name" in note  # nothing of the command after it
+    assert store.cursor("beta") == "" and other.cursor("beta") == ""
+
+
 def test_without_root_the_printed_commands_are_unchanged(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
     store = Store(tmp_path)
@@ -104,8 +117,9 @@ def test_recv_limit_help_says_a_floor_ahead_also_marks_earlier_messages(capsys):
     with pytest.raises(SystemExit):
         cli.main(["recv", "--help"])
     help_text = " ".join(capsys.readouterr().out.split())
-    assert "With --ack and a --since ahead of the read position, earlier unread messages are marked read too" in (
-        help_text
+    assert (
+        "With --ack and a --since ahead of the read position, earlier unread messages are marked read together with "
+        "a later one; when no message comes after --since, nothing is marked." in help_text
     )
 
 
