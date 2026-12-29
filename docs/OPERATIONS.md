@@ -1248,9 +1248,11 @@ Since 0.115.0, an interrupted write on Windows can leave a `.recover` copy. Use 
 1. Stop all programs that write to the project's `.agenttalk` folder. Save the damaged file separately.
 2. Open the named copy in a text editor. Check the team and settings in `.agenttalk/config.json.recover` or
    the assignments and their status in `.agenttalk/state/lanes.json.recover` against your latest changes.
-   The copy can be readable but old. If anything is missing or uncertain, leave both files alone.
+   The copy can be readable but old. If anything is missing or uncertain, do not copy. Keep everything stopped
+   and ask for help.
 3. In the same folder, copy `config.json.recover` over `config.json` or `lanes.json.recover` over `lanes.json`.
    Before restarting, run `agenttalk status` for settings or `agenttalk lane status` for lanes in the project folder.
+   The command must end without an error. This shows that the file can be read, not that it is up to date.
 
 ## Back up and restore
 
