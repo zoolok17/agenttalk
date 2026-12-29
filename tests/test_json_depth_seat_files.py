@@ -509,6 +509,7 @@ NOT_COVERED = {
     "folder self.dead_letter_dir": "dead letters, their notes and requeue records: message records, not seat state",
     "folder store.dead_letter_dir": "dead letters, their notes and requeue records: message records, not seat state",
     "folder root": "the dead-letter listing, and the reply-refusal listing (covered as reply-refusal)",
+    "wrap-crashes/*.txt": "the error text of a wrapper that stopped (#181): plain text, not JSON",
     "folder loop": "a code comment, not a path",
 }
 
