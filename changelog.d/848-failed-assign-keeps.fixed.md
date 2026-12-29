@@ -9,9 +9,10 @@
   delete the branch, so the steps also work when no checkout was made. When every folder name can be written safely,
   the steps are ready to copy and run as printed in PowerShell or a POSIX shell, also with a space in the folder name;
   otherwise they show a stand-in such as `<folder>` and say so. An assignment that ran out of time gets the same
-  message, after a reminder to wait until nothing still runs in the folder, plus two repairs for a half-made checkout
-  that never overwrite a file: rebuild Git's list of the checkout's files, and write back only files that are missing.
-  If it ran out of time before Git made anything, nothing is said. No lane records the kept checkout, but
+  message, after a reminder to wait until nothing still runs in the folder. No printed step changes Git's record of the
+  checkout's files or any file, because agenttalk cannot know that what is there is disposable. If Git refuses to
+  remove a checkout that the stopped setup left half made, the message says to leave it as it is, use a new lane id,
+  which works at once, and ask for help. If it ran out of time before Git made anything, nothing is said. No lane records the kept checkout, but
   `git worktree list` and `agenttalk lane gc` still list it. If Git's add failed and left neither a folder nor a branch,
   nothing is said about leftovers. **This is a change you will notice:** a checkout whose post-checkout hook fails is now
   kept too, so a project with a hook that always fails gets one kept checkout and branch for each try until you clear

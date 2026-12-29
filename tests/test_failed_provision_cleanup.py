@@ -471,9 +471,9 @@ def _timeout_note(monkeypatch, root, target, *, timed_out=True, lane_id="ours", 
 
 # #848 (review round 1): a timed-out add goes through the same presence check and the same keep-and-print message as
 # every other failure, after a wait for a hook or checkout that may still run. The old timeout-only advice (a status
-# without ignored files, "an empty status allows removal", a forced removal, deleting index.lock) is gone; only the
-# index rebuild and the write-back of missing files stay, both for a stopped setup only. These replace the six that
-# checked the old advice.
+# without ignored files, "an empty status allows removal", a forced removal, deleting index.lock) is gone, and (review
+# round 2) so is every repair: no printed step rewrites the index or a file. These replace the six that checked the
+# old advice.
 @pytest.mark.parametrize("present", [False, True])
 @pytest.mark.parametrize("record", ["locked", "unlocked", "unreadable"])
 def test_timeout_always_prints_conditional_unlock_and_never_mutates(tmp_path, monkeypatch, present, record):
@@ -506,8 +506,6 @@ def test_timeout_always_prints_conditional_unlock_and_never_mutates(tmp_path, mo
         "git -C {repo} worktree list --porcelain",
         "git -C {repo} worktree unlock -- {folder}",
         "git -C {folder} status --short --ignored --untracked-files=all",
-        "git -C {folder} reset --mixed HEAD",
-        "git -C {folder} checkout-index -a",
         "git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}",
         "git -C {repo} rev-parse --verify refs/heads/{branch}",
         "git -C {repo} branch -D -- {branch}",
@@ -522,25 +520,22 @@ def test_timeout_always_prints_conditional_unlock_and_never_mutates(tmp_path, mo
     assert len(note.splitlines()) == 1
 
 
-def test_timeout_index_repair_is_conditional_and_content_safe(tmp_path, monkeypatch):
-    target = tmp_path / "checkout"
+@pytest.mark.parametrize("timed_out", [True, False])
+def test_848_the_note_prints_no_command_that_rewrites_the_index_or_a_file(tmp_path, monkeypatch, timed_out):
+    """Codex read r2: nothing proves a kept checkout's index or files are disposable, so no printed step rewrites them;
+    a half-made checkout that the plain removal refuses is left, with a new lane id and a request for help."""
+    target = tmp_path / "kept"
     target.mkdir()
-    timed_out = _timeout_note(monkeypatch, tmp_path, target)
-    other = _timeout_note(monkeypatch, tmp_path, target, timed_out=False)
-    printed = timed_out.split("`")[1::2]
-    reset = next(command for command in printed if command.endswith("reset --mixed HEAD"))
-    condition = "if that shows staged deletions (D in the first column) of files that are there"
-    assert condition in timed_out and timed_out.index(condition) < timed_out.index(f"`{reset}`")
-    assert "rebuilds only the index" in timed_out
-    restore = next(command for command in printed if command.endswith("checkout-index -a"))
-    missing = "if status then shows files as missing ( D), "
-    assert timed_out.index(f"`{reset}`") < timed_out.index(missing) < timed_out.index(f"`{restore}`")
-    assert "writes back only those and leaves each file that is there" in timed_out
-    assert all(
-        word not in command for command in printed for word in ("--hard", "--force", " clean", " -f", "--all")
+    note = _timeout_note(monkeypatch, tmp_path, target, timed_out=timed_out)
+    printed = [command.split("' ", 1)[-1] for command in note.split("`")[1::2]]  # each Git verb, after the quoted path
+    writers = ("reset", "checkout", "restore", "read-tree", "update-index", "clean", "stash", "rm ", "--force", " -f")
+    assert not [command for command in printed if any(word in command for word in writers)], printed
+    half_made = (
+        "if it refuses although your work is saved, the stopped setup may have left the checkout half made: leave it "
+        "as it is, use a new lane id, which works at once, and ask for help"
     )
-    for repair in ("reset --mixed", "checkout-index", condition, missing):  # the repair is only for a stopped setup
-        assert repair not in other
+    assert (half_made in note) == timed_out
+    assert "staged deletions" not in note and "rebuilds only the index" not in note
 
 
 def test_timeout_note_explains_how_to_check_recovery_conditions(tmp_path, monkeypatch):
@@ -572,14 +567,12 @@ def test_recovery_deletes_unmerged_base_only_after_the_printed_tip_check(tmp_pat
     assert "otherwise use" in note and "stays available by its id until Git's clean-up" in note
 
 
-def test_timeout_offers_no_forced_removal_no_overwrite_and_no_lock_file_deletion(tmp_path, monkeypatch):
+def test_timeout_offers_no_forced_removal_no_repair_and_no_lock_file_deletion(tmp_path, monkeypatch):
     target = tmp_path / "checkout"
     target.mkdir()
     note = _timeout_note(monkeypatch, tmp_path, target, lane_id="retained")
-    assert "--force" not in note and "index.lock" not in note
-    assert [c for c in note.split("`")[1::2] if "checkout-index" in c] == [
-        f"git -C {shlex.quote(str(target))} checkout-index -a"  # without -f it never replaces a file that is there
-    ]
+    for word in ("--force", "index.lock", "checkout-index", "reset --mixed"):
+        assert word not in note
 
 
 @pytest.mark.parametrize("relative", [True, False], ids=["relative-root", "absolute-control"])
@@ -601,7 +594,7 @@ def test_timeout_recovery_uses_one_store_root_folder_from_a_subfolder(tmp_path, 
     note = _timeout_note(monkeypatch, root, raw if relative else actual, lane_id="relative-timeout")
     assert "wait until no hook or checkout runs in " + cli.pc.line(str(actual)) in note
     folder_steps = [command for command in note.split("`")[1::2] if f"-C {shlex.quote(str(actual))} " in command]
-    assert len(folder_steps) == 3  # the status and the two repairs run in the checkout itself
+    assert len(folder_steps) == 1  # the status runs in the checkout itself
     assert note.count(f"-- {shlex.quote(str(actual))}") == 2  # unlock and remove name it too
     assert str(decoy) not in note and cli.pc.line(str(decoy)) not in note
     assert (actual / "precious.txt").read_bytes() == b"actual unfinished work"
