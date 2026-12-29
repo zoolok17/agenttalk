@@ -5977,12 +5977,14 @@ def _cleanup_failed_provision(
         "git -C {repo} branch -d -- {branch}",
     ]
 
+    def ready(steps, **kw):  # #848: ready for PowerShell and POSIX shells when every value can be quoted for both
+        words = {key: _shell_word(value) for key, value in kw.items()}
+        if all(words.values()):
+            return [step.format(**words) for step in steps], "ready commands use PowerShell or POSIX quoting"
+        return pc.cmds(steps, shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS, source="comes from this failed setup", **kw)
     def branch_advice(commands, *, timeout=False):
         tip, force_delete, delete = commands[-3:]
-        (contains,), _ = pc.cmds(
-            ["git -C {repo} branch --contains {base}"], repo=str(store.root), base=base_sha,
-            shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS, source="comes from this failed lane setup",
-        )
+        (contains,), _ = ready(["git -C {repo} branch --contains {base}"], repo=str(store.root), base=base_sha)
         base_note = (
             f"; <base> is {pc.shown(base_sha, pc.PATH_SHOWN_MAX_CHARACTERS)}"
             if "<base>" in contains else ""
@@ -5995,8 +5997,8 @@ def _cleanup_failed_provision(
             + f"after deleting the lane branch, run `{contains}`; only a successful check can confirm holders; "
             + "a listed branch name holds the commit, but a detached HEAD line does not; "
             + "tags and remote-tracking branches can also hold it; if the check succeeds and no branch name is listed, "
-            + "create a branch or tag at the commit to keep it; "
-            + "for <branch>, put in the whole short name, with the prefix only once"
+            + "create a branch or tag at the commit to keep it"
+            + ("; for <branch>, put in the whole short name, with the prefix only once" if "<branch>" in tip else "")
             + base_note
         )
 
@@ -6006,91 +6008,35 @@ def _cleanup_failed_provision(
         name += ", and this cleanup did not delete it"
         return name + (save if "it is, or holds, a folder that could not be looked into:" in kept else "")
 
-    if add_timed_out and (kept := _lane_by_hand(str(created_path), "")):
-        return "branch kept: setup timed out; automatic folder cleanup was skipped; " + kept + which_branch(kept)
-    if add_timed_out:
-        # Killing Git does not establish that a hook stopped or that checkout finished its index.
-        commands, command_note = pc.cmds(
-            [
-                "git -C {repo} worktree list --porcelain",
-                "git -C {repo} worktree unlock -- {folder}",
-                "git -C {folder} status --short --untracked-files=all",
-                "git -C {folder} reset --mixed HEAD",
-                "git -C {folder} checkout-index -a",
-                "git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}",
-                "git -C {repo} -c status.showUntrackedFiles=all worktree remove --force -- {folder}",
-                *branch_steps,
-            ],
-            repo=str(store.root), folder=str(created_path), branch=lane_mod.lane_branch(lane_id),
-            shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS, source="comes from this failed lane setup",
-        )
-        listing, unlock, status, reset, restore, remove, force_remove = commands[:-3]
-        return (
-            "branch kept: setup timed out; a hook or checkout may still be running; automatic folder cleanup "
-            "was skipped; wait until nothing is running in " + pc.line(str(created_path))
-            + f", save or move any work, and check Git's records with `{listing}`; "
-            + "a line beginning with locked in that checkout's record means it is locked; "
-            + f"if Git still lists the checkout as locked once nothing is running, first run `{unlock}`; "
-            + 'if unlock answers "is not locked", go on with the next step; '
-            + "in short status, D in the first column means a staged deletion, "
-            + "D in the second column means a missing tracked file, and ?? means an untracked file; "
-            + f"inspect with `{status}`; if it shows staged deletions of files that are present "
-            + "and you have confirmed this setup left an incomplete index, "
-            + f"run `{reset}` to rebuild only the index (working files are unchanged), then inspect with `{status}` "
-            + "again; a mixed reset does not recreate missing files or save your work; "
-            + 'if reset reports "Unable to create ... index.lock" while status works, '
-            + "a lock file may be left from the stopped setup; only once nothing is running in the folder, "
-            + "remove only that index.lock file named in the error, then repeat the reset; "
-            + f"inspect with `{status}`; if status shows only ' D' lines (missing tracked files), "
-            + f"run `{restore}` and inspect with `{status}` again; it creates only missing tracked files, "
-            + "refuses existing files and leaves untracked files alone; existing-file refusals do not mean "
-            + "missing files were not restored, so check status again; "
-            + "only a successful status command with no output counts as clean; "
-            + "inspect the planned folder directly to confirm whether it is gone; "
-            + f"if the folder is gone or status shows no changes or untracked files, run `{remove}`; "
-            + "if changes or untracked files remain, save anything of yours outside the folder, "
-            + "verify the saved copies contain everything you want to keep, "
-            + f"inspect with `{status}` again, and only after you explicitly confirm all work is saved "
-            + f"and this folder may be deleted, run `{force_remove}`; after removal succeeds, "
-            + f"check `{listing}` again: each worktree line names a folder and each branch line names its branch; "
-            + f"no record may contain {pc.line('branch ' + lane_mod.lane_ref(lane_id))}; "
-            + "only a successful listing can confirm this; "
-            + f"if `{listing}` no longer lists this checkout and no checkout uses the lane branch, "
-            + branch_advice(commands, timeout=True)
-            + (f"; {command_note}" if command_note else "")
-        )
     if created_path is None or not cleanup_branch:
         return None
-    # #848: once Git's add has run, no look can tell this setup's checkout and branch from ones another store made at
-    # the same folder, so nothing is removed and no branch is deleted; the person decides with the printed steps.
-    branch = lane_mod.lane_branch(lane_id)
-    try:
-        folder_there = _lane_entry_present(created_path)
-    except OSError:
-        folder_there = True
-    if not folder_there and not _branch_exists(store.root, branch):
-        return None  # the add left nothing behind
+    # #848: after Git's add no look can tell our checkout and branch from another store's, so nothing is removed.
+    branch, folder = lane_mod.lane_branch(lane_id), pc.line(str(created_path))
+    with contextlib.suppress(OSError):  # a folder that cannot be looked at counts as there
+        if not _lane_entry_present(created_path) and not _branch_exists(store.root, branch):
+            return None  # the add left nothing behind, also after a time-out
+    waited = f"setup timed out; wait until no hook or checkout runs in {folder}; " if add_timed_out else ""
     if kept := _lane_by_hand(str(created_path), ""):
-        return "branch kept: nothing was removed; " + kept + which_branch(kept)  # no step beyond the reason (#790)
-    commands, command_note = pc.cmds(
+        return "branch kept: " + waited + "nothing was removed; " + kept + which_branch(kept)  # no step beyond (#790)
+    commands, command_note = ready(
         ["git -C {repo} worktree list --porcelain", "git -C {repo} worktree unlock -- {folder}",
-         "git -C {folder} status --short --ignored --untracked-files=all",
+         "git -C {folder} status --short --ignored --untracked-files=all", "git -C {folder} reset --mixed HEAD",
+         "git -C {folder} checkout-index -a",
          "git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}", *branch_steps],
-        repo=str(store.root), folder=str(created_path), branch=branch,
-        shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS, source="comes from this failed lane setup",
-    )
-    listing, unlock, status, remove = commands[:4]
-    return (
-        "branch kept: the setup failed after Git's add ran, so nothing was removed and no branch was deleted; "
-        f"the failed setup is not recorded, and no lane records the checkout {pc.line(str(created_path))} or the "
-        f"branch {pc.line(branch)}, which may exist; if Git registered the checkout, `{listing}` still shows it. "
-        "agenttalk cannot tell whether they are this setup's: they may belong to another lane or store, so look "
-        "first; a new lane id works at once. To clear them by hand: check in that listing that the checkout is on "
-        f"the lane branch; if its record says locked and nothing runs in it, run `{unlock}`; run `{status}`, which "
-        "also lists ignored files, and save any work outside the folder, because removing it deletes ignored files; "
-        f"then run `{remove}`; only after removal succeeds, " + branch_advice(commands)
-        + (f"; {command_note}" if command_note else "")
-    )
+        repo=str(store.root), folder=str(created_path), branch=branch)
+    listing, unlock, status, reset, restore, remove = commands[:6]
+    return ("branch kept: " + waited + "the setup failed after Git's add ran, so nothing was removed and no branch was "
+        f"deleted; the failed setup is not recorded, and no lane records the checkout {folder} or the branch "
+        f"{pc.line(branch)}, which may exist. agenttalk cannot tell whether they are this setup's: they may belong to "
+        "another lane or store, so look first; a new lane id works at once. To clear them by hand, run "
+        f"`{listing}`, which lists each checkout with its branch. If it lists a checkout at {folder}: if its record "
+        f"says locked and nothing runs in it, run `{unlock}`; run `{status}`, which also lists ignored files, and "
+        "save any work outside the folder, because removing it deletes ignored files; "
+        + (f"if that shows staged deletions (D in the first column) of files that are there, the stopped setup left "
+           f"its index unfinished, and `{reset}` rebuilds only the index; if status then shows files as missing ( D), "
+           f"`{restore}` writes back only those and leaves each file that is there; " if add_timed_out else "")
+        + f"then run `{remove}`. Once `{listing}` succeeds and lists no checkout on the branch {pc.line(branch)}, "
+        + branch_advice(commands, timeout=add_timed_out) + f"; {command_note}")
 
 
 def _lane_checkout_folder(saved: str) -> str:
@@ -8726,9 +8672,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     try:
                         saved = lane_mod.load_lanes(store)["lanes"].get(lane_id)
                         cleanup_branch = saved != json.loads(json.dumps(lane))
-                        found = f"lane {lane_id} is " + ("not recorded" if cleanup_branch else (
-                            "recorded, but the save may not have lasted; nothing was removed; check `agenttalk lane "
-                            "status`"))
+                        found = f"lane {lane_id} is " + ("not recorded" if cleanup_branch else "recorded, but its save "
+                                "may not have lasted; nothing was removed; check `agenttalk lane status`")
                     except lane_mod.LaneError as read:
                         cleanup_branch = False
                         found = (f"whether lane {lane_id} is recorded is unknown, because the lane list cannot be read "

@@ -8084,14 +8084,8 @@ def test_786_timed_out_add_keeps_hook_work_and_branch_with_recovery_steps(tmp_pa
     )
     hook.chmod(0o755)
     _git(root, "config", "core.hooksPath", str(hook.parent))
-    real_write, real_cmds = cli._git_write, cli.pc.cmds
-    planned, captured, mutations = [], [], []
-
-    def capture(templates, **values):
-        result = real_cmds(templates, **values)
-        if list(templates) != CONTAINS_TEMPLATES:
-            captured.append((templates, values, result[0]))
-        return result
+    real_write = cli._git_write
+    planned, mutations = [], []
 
     def short_add(git_root, argv, **kwargs):
         if argv[:2] == ["worktree", "add"]:
@@ -8127,7 +8121,6 @@ def test_786_timed_out_add_keeps_hook_work_and_branch_with_recovery_steps(tmp_pa
 
     monkeypatch.setattr(subprocess.Popen, "communicate", limit_starts_after_hook_wrote)
     monkeypatch.setattr(cli, "_git_write", short_add)
-    monkeypatch.setattr(cli.pc, "cmds", capture)
     args = _786_assign_args(root, base, lane_id)
     if relative_root:
         args[args.index("--worktrees-root") + 1] = "managed"
@@ -8140,25 +8133,17 @@ def test_786_timed_out_add_keeps_hook_work_and_branch_with_recovery_steps(tmp_pa
     assert _lane_branch_present(root, lane_id)
     assert _git(wt, "symbolic-ref", "--short", "HEAD").strip() == lanes.lane_branch(lane_id)
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
-    assert "setup timed out" in error and "hook or checkout may still be running" in error
-    assert "wait until nothing is running in " + cli.pc.line(str(wt)) in error
-    assert cli.pc.line(str(wt)) in error and "lane/slow-hook" in error
-    assert "save or move any work" in error
-    assert "git -C <repo> -c status.showUntrackedFiles=all worktree remove -- <folder>" in error
-    assert "git -C <repo> branch -d -- <branch>" in error
-
-    assert mutations == [] and len(captured) == 1
-    templates, values, commands = captured[0]
-    assert Path(values["folder"]).is_absolute() and values["folder"] == str(wt)
-    for template, command in zip(templates, commands, strict=True):
-        if "{folder}" in template:
-            argv = _786_printed_argv(command, values)
-            assert str(wt) in argv
+    assert "setup timed out; wait until no hook or checkout runs in " + cli.pc.line(str(wt)) in error
+    assert "lane/slow-hook" in error and "removing it deletes ignored files" in error
+    folder = shlex.quote(str(wt))
+    assert _848_step(error, "worktree remove --").endswith("worktree remove -- " + folder)
+    for step in ("worktree unlock --", "status --short", "reset --mixed", "checkout-index"):
+        assert folder in _848_step(error, step)  # the one absolute folder, ready to run
+    assert mutations == []
     if relative_root:
         decoy = cwd / "managed" / planned[0].name
         assert (decoy / "precious.txt").read_bytes() == b"decoy work stays here"
-        assert cli.pc.line(str(decoy)) not in error
-        assert str(decoy) not in values.values()
+        assert cli.pc.line(str(decoy)) not in error and str(decoy) not in error
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX hook uses inherited file descriptors and /dev/null")
@@ -8202,8 +8187,7 @@ def test_786_timed_out_add_preserves_hook_write_after_timeout(tmp_path, capsys, 
         assert any(
             cli._same_folder(field[9:], str(wt)) for field in listing.split("\0") if field.startswith("worktree ")
         )
-        assert "setup timed out" in error and "hook or checkout may still be running" in error
-        assert "wait until nothing is running in " + cli.pc.line(str(wt)) in error
+        assert "setup timed out; wait until no hook or checkout runs in " + cli.pc.line(str(wt)) in error
         assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
     finally:
         release.touch()  # release this test's hook even when an assertion fails
@@ -8225,15 +8209,6 @@ def test_786_printed_recovery_steps_preserve_hidden_files_and_unmerged_commits(t
     precious = wt / "precious.txt"
     precious.write_text("work to save\n", encoding="utf-8")
     original_bytes = precious.read_bytes()
-    real_cmds, captured = cli.pc.cmds, []
-
-    def capture(templates, **values):
-        commands, message = real_cmds(templates, **values)
-        if list(templates) != CONTAINS_TEMPLATES:
-            captured.append((commands, values))
-        return commands, message
-
-    monkeypatch.setattr(cli.pc, "cmds", capture)
     note = cli._cleanup_failed_provision(
         Store(root),
         lane_id=lane_id,
@@ -8242,17 +8217,8 @@ def test_786_printed_recovery_steps_preserve_hidden_files_and_unmerged_commits(t
         cleanup_branch=True,
     )
     assert note and "branch kept:" in note
-    assert len(captured) == 1
-    commands, values = captured[0]
-
-    def printed_argv(command):
-        # The print helper emits plain tokens or whole-token placeholders, never shell-quoted values.
-        return [
-            values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in command.split()
-        ]
-
-    remove = printed_argv(next(command for command in commands if "worktree remove" in command))  # #848: in its list
-    refused = subprocess.run(remove, capture_output=True, text=True, check=False)
+    remove = _848_step(note, "worktree remove --")  # #848: ready to run, as printed
+    refused = _848_shell(remove)
     assert refused.returncode != 0, refused.stderr
     assert wt.is_dir() and precious.read_bytes() == original_bytes
     assert _lane_branch_present(root, lane_id)
@@ -8262,10 +8228,10 @@ def test_786_printed_recovery_steps_preserve_hidden_files_and_unmerged_commits(t
     else:
         (root / "saved-work.txt").write_bytes(original_bytes)
         precious.unlink()
-    removed = subprocess.run(remove, capture_output=True, text=True, check=False)
+    removed = _848_shell(remove)
     assert removed.returncode == 0, removed.stderr
     assert not wt.exists()
-    deleted = _786_delete_recovery_branch(captured[0], base)
+    deleted = _786_delete_recovery_branch(note, base)
     if save == "commit":
         assert deleted.returncode != 0, "branch deletion must refuse an unmerged saved commit"
         assert _git(root, "rev-parse", lanes.lane_ref(lane_id)).strip() == saved_head
@@ -8528,14 +8494,25 @@ def test_782_failed_assignment_never_attempts_rollback(tmp_path, capsys, monkeyp
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
 
 
-def _848_printed(error: str, fragment: str, **values: str) -> subprocess.CompletedProcess[str]:
-    """Run the one printed cleanup step holding `fragment`, as printed, each `<name>` put back from `values` (#848)."""
-    note = next(line for line in error.splitlines() if "cleanup note:" in line)
-    command = next(c for c in note.split("`")[1::2] if fragment in c)
-    argv = command.split()
-    for name, value in values.items():
-        argv = [token.replace(f"<{name}>", value) for token in argv]
-    return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8")
+def _848_shell(command: str) -> subprocess.CompletedProcess[str]:
+    """`command` exactly as printed, in the shell the message names: PowerShell on Windows, a POSIX shell elsewhere."""
+    if os.name == "nt":
+        argv = [shutil.which("pwsh") or "powershell", "-NoProfile", "-NonInteractive", "-Command", command]
+    else:
+        argv = ["sh", "-c", command]
+    return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", check=False)
+
+
+def _848_step(text: str, fragment: str) -> str:
+    """The first ready command holding `fragment` in the cleanup note within `text` (#848)."""
+    note = next(line for line in text.splitlines() if "branch kept:" in line)
+    assert "ready commands use PowerShell or POSIX quoting" in note and "not a ready command" not in note, note
+    return next(command for command in note.split("`")[1::2] if fragment in command)
+
+
+def _848_printed(text: str, fragment: str) -> subprocess.CompletedProcess[str]:
+    """Run the one printed cleanup step holding `fragment`, exactly as the note prints it (#848)."""
+    return _848_shell(_848_step(text, fragment))
 
 
 def test_786_failed_setup_keeps_registration_when_checkout_folder_disappears(tmp_path, capsys, monkeypatch):
@@ -8571,137 +8548,82 @@ def test_786_failed_setup_keeps_registration_when_checkout_folder_disappears(tmp
     assert vanished[0] in [Path(line[9:]) for line in listing.splitlines() if line.startswith("worktree ")]
     assert _lane_branch_present(root, lane_id)
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
-    values = {"repo": str(root), "folder": str(vanished[0]), "branch": lanes.lane_branch(lane_id)}
-    assert _848_printed(error, "worktree remove --", **values).returncode == 0
-    assert _848_printed(error, "branch -D --", **values).returncode == 0
+    assert _848_printed(error, "worktree remove --").returncode == 0
+    assert _848_printed(error, "branch -D --").returncode == 0
     recovered = _assign_worktree(root, base, lane_id)
     assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
 
 
 
-def _786_printed_argv(command, values):
-    return [
-        ("refs/heads/" + values["branch"] if token == "refs/heads/<branch>" else
-         values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token)
-        for token in command.split()
-    ]
+def _786_delete_recovery_branch(note, base_sha):
+    """The printed tip check, then the printed branch delete it allows: -D only at the base itself, else -d (#848)."""
+    tip = _848_printed(note, "rev-parse --verify refs/heads/")
+    chosen = "branch -D --" if tip.returncode == 0 and tip.stdout.strip() == base_sha else "branch -d --"
+    return _848_printed(note, chosen)
 
 
-def _786_delete_recovery_branch(captured, base_sha):
-    commands, values = captured
-    tip, force_delete, delete = [_786_printed_argv(command, values) for command in commands[-3:]]
-    assert tip[3:] == ["rev-parse", "--verify", "refs/heads/" + values["branch"]]
-    assert force_delete[3:] == ["branch", "-D", "--", values["branch"]]
-    assert delete[3:] == ["branch", "-d", "--", values["branch"]]
-    checked = subprocess.run(tip, capture_output=True, text=True, check=False)
-    chosen = force_delete if checked.returncode == 0 and checked.stdout.strip() == base_sha else delete
-    return subprocess.run(chosen, capture_output=True, text=True, check=False)
+def _786_run_timeout_recovery(root, wt, lane_id, note, *, base_sha, missing=()):
+    """The printed steps, each run exactly as printed in the order the note gives them (#848). Returns whether the
+    index was rebuilt, whether missing files were written back, and whether the plain removal and the branch delete
+    finished. The removal refuses a checkout that still holds work: it stays, unchanged, for the person to save."""
 
-
-def _786_run_timeout_recovery(root, wt, lane_id, captured, saved, *, base_sha, confirmed_delete, missing=()):
-    commands, values = captured
-    assert len(commands) == 10, "timeout recovery must include missing-file repair and a guarded tip check"
-    listing, unlock, status, reset, restore, remove, force_remove, _tip, _force_delete, _delete = [
-        [values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in cmd.split()]
-        for cmd in commands
-    ]
-    # A repair may rebuild the index, but must never replace existing working files.
-    assert reset[3:] == ["reset", "--mixed", "HEAD"]
-    assert restore[3:] == ["checkout-index", "-a"]
-
-    def run(argv):
-        return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", check=False)
+    def run(fragment):
+        result = _848_printed(note, fragment)
+        assert result.returncode == 0, (fragment, result.stdout, result.stderr)
+        return result.stdout.replace("\r\n", "\n")
 
     def records():
-        result = run(listing)
-        assert result.returncode == 0, result.stderr
-        return [record.splitlines() for record in result.stdout.strip().split("\n\n")]
+        return [r.split("\n") for r in run("worktree list --porcelain").strip().split("\n\n") if r.strip()]
 
     matches = [record for record in records() if cli._same_folder(record[0][9:], str(wt))]
     assert len(matches) == 1
-    if any(field == "locked" or field.startswith("locked ") for field in matches[0][1:]):
-        result = run(unlock)
-        assert result.returncode == 0, result.stderr
-    original = (
-        {
-            path.relative_to(wt).as_posix(): path.read_bytes()
-            for path in wt.rglob("*")
-            if path.is_file() and path.relative_to(wt).as_posix() != ".git"
-        }
-        if wt.exists()
-        else {}
-    )
-    reset_used, restore_used, force_used, after_reset = False, False, False, ""
+    if any(field.startswith("locked") for field in matches[0][1:]):
+        run("worktree unlock --")
+    original = {
+        path.relative_to(wt).as_posix(): path.read_bytes()
+        for path in (wt.rglob("*") if wt.exists() else [])
+        if path.is_file() and path.relative_to(wt).as_posix() != ".git"
+    }
+
+    def unchanged():
+        for rel, data in original.items():
+            assert (wt / rel).read_bytes() == data, "a printed step changed work in the checkout"
+
+    repaired = restored = False
     if wt.exists():
-        result = run(status)
-        assert result.returncode == 0, result.stderr
-        if any(line.startswith("D ") and (wt / line[3:]).exists() for line in result.stdout.splitlines()):
-            repaired = run(reset)
-            if repaired.returncode != 0:
-                match = re.search(r"(?m)^fatal: Unable to create '([^'\r\n]+)': File exists\.\r?$", repaired.stderr)
-                assert match is not None, repaired.stderr
-                git_dir = run(["git", "-C", str(wt), "rev-parse", "--absolute-git-dir"])
-                assert git_dir.returncode == 0, git_dir.stderr
-                lock = Path(match.group(1))
-                assert lock.is_absolute() and lock.name == "index.lock"
-                own_git_dir = git_dir.stdout.strip()
-                assert cli._same_folder(str(lock.parent), own_git_dir), "refusing a different checkout's lock"
-                assert lock.is_file() and not lock.is_symlink()
-                lock.unlink()
-                repaired = run(reset)
-            assert repaired.returncode == 0, repaired.stderr
-            reset_used = True
-            for rel, data in original.items():
-                assert (wt / rel).read_bytes() == data, "index repair overwrote working-tree content"
-            assert all(not (wt / rel).exists() for rel in missing), "mixed reset must not recreate missing files"
-            result = run(status)
-            assert result.returncode == 0, result.stderr
-            after_reset = result.stdout
-        lines = result.stdout.splitlines()
-        if lines and all(line.startswith(" D ") for line in lines):
-            run(restore)  # Existing files can be refused while missing files are restored.
-            restore_used = True
-            for rel, data in original.items():
-                assert (wt / rel).read_bytes() == data, "missing-file repair overwrote existing content"
+        status = run("status --short --ignored")
+        if any(line.startswith("D ") and (wt / line[3:]).exists() for line in status.splitlines()):
+            run("reset --mixed HEAD")
+            repaired = True
+            unchanged()
+            assert all(not (wt / rel).exists() for rel in missing), "the index rebuild must not write files"
+            status = run("status --short --ignored")
+        if any(line.startswith(" D ") for line in status.splitlines()):
+            _848_printed(note, "checkout-index -a")  # it names each file that is there, and leaves it
+            restored = True
+            unchanged()
             assert all((wt / rel).is_file() for rel in missing)
-            result = run(status)
-            assert result.returncode == 0, result.stderr
-        if result.stdout:
-            # Prove the plain removal still refuses the incomplete or dirty checkout.
-            refused = run(remove)
-            assert refused.returncode != 0 and wt.is_dir()
-            for rel, data in original.items():
-                assert (wt / rel).read_bytes() == data
-            for rel, data in original.items():
-                destination = saved / rel
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_bytes(data)
-                assert destination.read_bytes() == data
-            assert confirmed_delete, "force removal requires explicit confirmation after saving all work"
-            removed = run(force_remove)
-            force_used = True
-        else:
-            removed = run(remove)
-    else:
-        removed = run(remove)
-    assert removed.returncode == 0, removed.stderr
+            status = run("status --short --ignored")
+        if status:
+            refused = _848_printed(note, "worktree remove --")
+            assert refused.returncode != 0 and wt.is_dir(), refused.stdout
+            unchanged()
+            assert _lane_branch_present(root, lane_id)
+            return repaired, restored, False
+    run("worktree remove --")
     assert not wt.exists()
     remaining = records()
     assert not any(cli._same_folder(record[0][9:], str(wt)) for record in remaining)
-    assert not any(
-        lanes.lane_ref(lane_id) == field[7:] for record in remaining for field in record if field.startswith("branch ")
-    )
-    deleted = _786_delete_recovery_branch(captured, base_sha)
+    assert not any("branch " + lanes.lane_ref(lane_id) in record for record in remaining)
+    deleted = _786_delete_recovery_branch(note, base_sha)
     assert deleted.returncode == 0, deleted.stderr
     assert not _lane_branch_present(root, lane_id)
-    if force_used:
-        assert all((saved / rel).read_bytes() == data for rel, data in original.items())
-    return reset_used, restore_used, force_used, after_reset
+    return repaired, restored, True
 
 
 @pytest.mark.parametrize("index_state", ["missing", "empty"])
 @pytest.mark.parametrize("content", ["missing-only", "edited-and-untracked"])
-@pytest.mark.parametrize("stale_lock", [False, True, "foreign"], ids=["no-lock", "stale-lock", "foreign-lock"])
+@pytest.mark.parametrize("stale_lock", [False, True], ids=["no-lock", "stale-lock"])
 def test_786_planted_half_initialized_checkout_recovery_preserves_content_and_retries(
     tmp_path, monkeypatch, index_state, content, stale_lock
 ):
@@ -8729,72 +8651,40 @@ def test_786_planted_half_initialized_checkout_recovery_preserves_content_and_re
     assert "?? src/core/a.py" in before
     assert ("?? precious.txt" in before) == (content == "edited-and-untracked")
     _git(root, "worktree", "lock", "--reason", "initializing", "--", str(wt))
-    captured = []
-    real_cmds, real_write = cli.pc.cmds, cli._git_write
-
-    def capture(templates, **values):
-        result = real_cmds(templates, **values)
-        if list(templates) != CONTAINS_TEMPLATES:
-            captured.append((result[0], values))
-        return result
-
-    monkeypatch.setattr(cli.pc, "cmds", capture)
-    monkeypatch.setattr(cli, "_git_write", lambda *args: pytest.fail("timeout must not mutate Git"))
-    note = cli._cleanup_failed_provision(
-        store, lane_id=lane_id, base_sha=base, created_path=wt, cleanup_branch=True, add_timed_out=True
-    )
-    assert len(captured) == 1, captured
-    assert "if it shows staged deletions of files that are present" in note
-    assert "mixed reset does not recreate missing files" in note
-    assert "remove only that index.lock file named in the error" in note
-    assert "only after you explicitly confirm all work is saved and this folder may be deleted" in note
-    original_a = (wt / "src/core/a.py").read_bytes()
-    if content == "edited-and-untracked":
-        assert original_a == b"user work must survive the repair\n"
-    saved = root / "saved-half-initialized-work"
-    lock = Path(_git(wt, "rev-parse", "--absolute-git-dir").strip()) / "index.lock"
-    if stale_lock is True:
-        lock.write_bytes(b"test stale lock")
-    other = root / "unrelated.lock"
-    other.write_bytes(b"must remain")
-    foreign = root / "other-git" / "index.lock"
-    if stale_lock == "foreign":
-        foreign.parent.mkdir()
-        foreign.write_bytes(b"must remain")
-    with monkeypatch.context() as recovery:
-        # Assignment after recovery uses real writes again; the timeout itself used none.
-        recovery.setattr(cli, "_git_write", real_write)
-        if stale_lock == "foreign":
-            real_run = subprocess.run
-
-            def foreign_lock_error(argv, **kwargs):
-                if argv[3:] == ["reset", "--mixed", "HEAD"]:
-                    return subprocess.CompletedProcess(
-                        argv, 128, "", f"fatal: Unable to create '{foreign.as_posix()}': File exists.\n"
-                    )
-                return real_run(argv, **kwargs)
-
-            recovery.setattr(subprocess, "run", foreign_lock_error)
-            with pytest.raises(AssertionError, match="refusing a different checkout's lock"):
-                _786_run_timeout_recovery(
-                    root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True
-                )
-            assert foreign.read_bytes() == b"must remain" and other.read_bytes() == b"must remain"
-            return
-        reset_used, restore_used, force_used, status = _786_run_timeout_recovery(
-            root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True, missing=("src/core/b.py",)
+    real_write = cli._git_write
+    with monkeypatch.context() as undo:
+        undo.setattr(cli, "_git_write", lambda *args: pytest.fail("timeout must not mutate Git"))
+        note = cli._cleanup_failed_provision(
+            store, lane_id=lane_id, base_sha=base, created_path=wt, cleanup_branch=True, add_timed_out=True
         )
-        assert reset_used and " D src/core/b.py" in status
-        assert not lock.exists() and other.read_bytes() == b"must remain"
-        assert restore_used == (content == "missing-only")
-        assert force_used == (content == "edited-and-untracked")
+    assert cli._git_write is real_write
+    assert "if that shows staged deletions (D in the first column) of files that are there" in note
+    assert "rebuilds only the index" in note and "writes back only those and leaves each file that is there" in note
+    assert "--force" not in note and "index.lock" not in note
+    original_a = (wt / "src/core/a.py").read_bytes()
+    if stale_lock:
+        # Git's own refusal names the lock; no printed step deletes it, and nothing in the checkout changes.
+        lock = Path(_git(wt, "rev-parse", "--absolute-git-dir").strip()) / "index.lock"
+        lock.write_bytes(b"test stale lock")
+        refused = _848_printed(note, "reset --mixed HEAD")
+        assert refused.returncode != 0 and "index.lock" in refused.stderr
+        assert lock.read_bytes() == b"test stale lock" and (wt / "src/core/a.py").read_bytes() == original_a
+        assert not (wt / "src/core/b.py").exists() and _lane_branch_present(root, lane_id)
+        recovered = _assign_worktree(root, base, lane_id + "-new")  # "a new lane id works at once"
+        assert Path(recovered["worktree_path"]).is_dir()
+        return
+    repaired, restored, removed = _786_run_timeout_recovery(
+        root, wt, lane_id, note, base_sha=base, missing=("src/core/b.py",)
+    )
+    assert repaired and restored
+    assert removed == (content == "missing-only")  # work in the checkout makes the plain removal refuse
+    if removed:
         recovered = _assign_worktree(root, base, lane_id)
-    assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
-    if content == "edited-and-untracked":
-        assert (saved / "src/core/a.py").read_bytes() == original_a
-        assert (saved / "precious.txt").read_bytes() == b"untracked work must also survive\n"
     else:
-        assert not saved.exists(), "missing-only recovery must use unforced removal without saving/force"
+        assert (wt / "src/core/a.py").read_bytes() == b"user work must survive the repair\n"
+        assert (wt / "precious.txt").read_bytes() == b"untracked work must also survive\n"
+        recovered = _assign_worktree(root, base, lane_id + "-new")  # "a new lane id works at once"
+    assert Path(recovered["worktree_path"]).is_dir()
 
 
 @pytest.mark.parametrize("timed_out", [False, True], ids=["non-timeout", "timeout"])
@@ -8803,8 +8693,8 @@ def test_786_locked_missing_checkout_keeps_branch_and_printed_steps_allow_retry(
 ):
     root, base = _repo(tmp_path)
     lane_id = "locked-gone-setup"
-    real_write, real_cmds = cli._git_write, cli.pc.cmds
-    vanished, captured = [], []
+    real_write = cli._git_write
+    vanished = []
     with monkeypatch.context() as fault:
 
         def write(git_root, argv, **kwargs):
@@ -8824,53 +8714,23 @@ def test_786_locked_missing_checkout_keeps_branch_and_printed_steps_allow_retry(
                 raise cli.GitWriteError("injected non-timeout add failure")
             return real_write(git_root, argv, **kwargs)
 
-        def capture(templates, **values):
-            commands, message = real_cmds(templates, **values)
-            if list(templates) != CONTAINS_TEMPLATES:
-                captured.append((commands, values))
-            return commands, message
-
         fault.setattr(cli, "_git_write", write)
-        fault.setattr(cli.pc, "cmds", capture)
         assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
     error = capsys.readouterr().err
-    assert "branch kept:" in error
+    assert "branch kept:" in error and "if its record says locked and nothing runs in it, run" in error
+    assert "worktree cleanup failed:" not in error and "index.lock" not in error
     if timed_out:
         assert "injected add timeout" in error and "setup timed out" in error
-        assert "if Git still lists the checkout as locked once nothing is running, first run" in error
-        assert "remove only that index.lock file named in the error" in error
-        assert "worktree cleanup failed:" not in error
     else:
-        assert "injected non-timeout add failure" in error
-        assert "if its record says locked and nothing runs in it, run" in error and "setup timed out" not in error
+        assert "injected non-timeout add failure" in error and "setup timed out" not in error
     assert len(vanished) == 1 and not vanished[0].exists()
     wt = vanished[0]
     listing = _git(root, "worktree", "list", "--porcelain", "-z")
     assert any(cli._same_folder(field[9:], str(wt)) for field in listing.split("\0") if field.startswith("worktree "))
     assert "locked initializing" in listing and _lane_branch_present(root, lane_id)
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
-    assert len(captured) == 1
-    if timed_out:
-        _786_run_timeout_recovery(
-            root, wt, lane_id, captured[0], root / "saved-missing-timeout", base_sha=base, confirmed_delete=True
-        )
-        recovered = _assign_worktree(root, base, lane_id)
-        assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
-        return
-    commands, values = captured[0]
-    assert len(commands) == 7  # #848: listing, unlock, status, remove, then the three branch steps
-    for command in (commands[1], commands[3]):
-        argv = [
-            values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in command.split()
-        ]
-        result = subprocess.run(argv, capture_output=True, text=True, check=False)
-        assert result.returncode == 0, result.stderr
-    assert _786_delete_recovery_branch(captured[0], base).returncode == 0
-    listing = _git(root, "worktree", "list", "--porcelain", "-z")
-    assert not any(
-        cli._same_folder(field[9:], str(wt)) for field in listing.split("\0") if field.startswith("worktree ")
-    )
-    assert not _lane_branch_present(root, lane_id)
+    # #848: listing, unlock (the record says locked), remove (Git drops the record of the missing folder), branch steps
+    assert _786_run_timeout_recovery(root, wt, lane_id, error, base_sha=base) == (False, False, True)
     recovered = _assign_worktree(root, base, lane_id)
     assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
 
@@ -8880,8 +8740,8 @@ def test_786_present_locked_checkout_recovery_preserves_work_and_allows_retry(tm
     root, base = _repo(tmp_path)
     lane_id = "locked-present-setup"
     _git(root, "config", "status.showUntrackedFiles", "no")
-    real_write, real_cmds = cli._git_write, cli.pc.cmds
-    created, captured = [], []
+    real_write = cli._git_write
+    created = []
     with monkeypatch.context() as fault:
 
         def write(git_root, argv, **kwargs):
@@ -8902,24 +8762,15 @@ def test_786_present_locked_checkout_recovery_preserves_work_and_allows_retry(tm
                 raise cli.GitWriteError("injected non-timeout add failure")
             return real_write(git_root, argv, **kwargs)
 
-        def capture(templates, **values):
-            commands, message = real_cmds(templates, **values)
-            if list(templates) != CONTAINS_TEMPLATES:
-                captured.append((commands, values))
-            return commands, message
-
         fault.setattr(cli, "_git_write", write)
-        fault.setattr(cli.pc, "cmds", capture)
         assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
     error = capsys.readouterr().err
-    assert "branch kept:" in error
+    assert "branch kept:" in error and "if its record says locked and nothing runs in it, run" in error
+    assert "worktree cleanup failed:" not in error
     if timed_out:
         assert "injected add timeout" in error and "setup timed out" in error
-        assert "if Git still lists the checkout as locked once nothing is running, first run" in error
-        assert "worktree cleanup failed:" not in error
     else:
-        assert "injected non-timeout add failure" in error
-        assert "if its record says locked and nothing runs in it, run" in error and "setup timed out" not in error
+        assert "injected non-timeout add failure" in error and "setup timed out" not in error
     assert len(created) == 1
     wt, original_bytes = created[0]
     precious = wt / "precious.txt"
@@ -8928,42 +8779,14 @@ def test_786_present_locked_checkout_recovery_preserves_work_and_allows_retry(tm
     assert any(cli._same_folder(field[9:], str(wt)) for field in listing.split("\0") if field.startswith("worktree "))
     assert "locked initializing" in listing and _lane_branch_present(root, lane_id)
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
-    assert len(captured) == 1
-    if timed_out:
-        saved = root / "saved-present-timeout"
-        _786_run_timeout_recovery(root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True)
-        recovered = _assign_worktree(root, base, lane_id)
-        assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
-        assert (saved / "precious.txt").read_bytes() == original_bytes
-        return
-    commands, values = captured[0]
-    assert len(commands) == 7  # #848: listing, unlock, status, remove, then the three branch steps
-
-    def printed_argv(command):
-        return [
-            values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in command.split()
-        ]
-
-    unlock, remove = [printed_argv(command) for command in (commands[1], commands[3])]
-    unlocked = subprocess.run(unlock, capture_output=True, text=True, check=False)
-    assert unlocked.returncode == 0, unlocked.stderr
-    # Saving the work remains necessary even after unlocking under the hidden-files setting.
-    refused = subprocess.run(remove, capture_output=True, text=True, check=False)
-    assert refused.returncode != 0, refused.stderr
+    # The printed status shows the untracked work even under the hidden-files setting, and the removal refuses it.
+    assert _786_run_timeout_recovery(root, wt, lane_id, error, base_sha=base) == (False, False, False)
     assert precious.read_bytes() == original_bytes and _lane_branch_present(root, lane_id)
     saved = root / "saved-setup-work.txt"
     saved.write_bytes(original_bytes)
     precious.unlink()
-    for command in [remove]:
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
-        assert result.returncode == 0, result.stderr
-    assert _786_delete_recovery_branch(captured[0], base).returncode == 0
+    assert _786_run_timeout_recovery(root, wt, lane_id, error, base_sha=base) == (False, False, True)
     assert saved.read_bytes() == original_bytes and not wt.exists()
-    assert not _lane_branch_present(root, lane_id)
-    listing = _git(root, "worktree", "list", "--porcelain", "-z")
-    assert not any(
-        cli._same_folder(field[9:], str(wt)) for field in listing.split("\0") if field.startswith("worktree ")
-    )
     recovered = _assign_worktree(root, base, lane_id)
     assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
 
@@ -9011,8 +8834,8 @@ def test_786_content_filter_timeout_printed_steps_unlock_remove_and_retry(tmp_pa
     assert probe.stdout == "base\n"
     for marker in (ready, release, done):
         marker.unlink()
-    real_write, real_cmds = cli._git_write, cli.pc.cmds
-    planned, captured, mutations, processes = [], [], [], []
+    real_write = cli._git_write
+    planned, mutations, processes = [], [], []
     real_popen = cli.subprocess.Popen
 
     def popen(cmd, *args, **kwargs):
@@ -9029,23 +8852,16 @@ def test_786_content_filter_timeout_printed_steps_unlock_remove_and_retry(tmp_pa
             mutations.append(argv)
         return real_write(git_root, argv, **kwargs)
 
-    def capture(templates, **values):
-        result = real_cmds(templates, **values)
-        if list(templates) != CONTAINS_TEMPLATES:
-            captured.append((result[0], values))
-        return result
-
     try:
         with monkeypatch.context() as fault:
             fault.setattr(cli.subprocess, "Popen", popen)
             fault.setattr(cli, "_git_write", write)
-            fault.setattr(cli.pc, "cmds", capture)
             assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
         error = capsys.readouterr().err
         assert ready.exists(), "content filter must start before the add limit"
         assert len(planned) == 1 and mutations == []
-        assert "if Git still lists the checkout as locked once nothing is running, first run" in error
-        assert "remove only that index.lock file named in the error" in error
+        assert "if its record says locked and nothing runs in it, run" in error
+        assert "--force" not in error and "index.lock" not in error
         assert "setup timed out" in error and _lane_branch_present(root, lane_id)
         listing = _git(root, "worktree", "list", "--porcelain", "-z")
         assert "locked initializing" in listing
@@ -9057,18 +8873,12 @@ def test_786_content_filter_timeout_printed_steps_unlock_remove_and_retry(tmp_pa
     completed = done.read_bytes().count(b"done\n") if done.exists() else 0
     assert completed in {1, 2}, "at least the started filter must finish"
     wt = planned[0]
-    assert len(captured) == 1
     missing = tuple(rel for rel in ("src/core/a.py", "src/core/b.py") if not (wt / rel).exists())
-    saved = root / "saved-filter-work"
-    reset_used, restore_used, force_used, _status = _786_run_timeout_recovery(
-        root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True, missing=missing
-    )
+    steps = _786_run_timeout_recovery(root, wt, lane_id, error, base_sha=base, missing=missing)
     if completed == 1:
-        assert reset_used and restore_used and not force_used, (
-            "half-finished checkout needs index and missing-file repair"
-        )
+        assert steps == (True, True, True), "a half-finished checkout needs the index rebuild and the write-back"
     else:
-        assert not reset_used and not restore_used and not force_used, "finished checkout uses ordinary removal"
+        assert steps == (False, False, True), "a finished checkout needs only the plain removal"
     recovered = _assign_worktree(root, base, lane_id)
     assert Path(recovered["worktree_path"]).is_dir() and _lane_branch_present(root, lane_id)
 
@@ -9565,7 +9375,7 @@ def test_786_rollback_keeps_other_checkout_and_its_branch(tmp_path, capsys, monk
     # #848: nothing is removed in either case; the person looks first, with the printed steps
     assert removals == [] and planned.is_dir() and "may belong to another lane or store" in error
     if replacement:
-        assert cli.pc.shown(str(survivor), cli.pc.PATH_SHOWN_MAX_CHARACTERS) in error
+        assert cli.pc.line(str(survivor)) in error
     assert lane_id not in lanes.load_lanes(Store(root))["lanes"]
 
 
@@ -9609,14 +9419,8 @@ def test_786_unmerged_base_printed_recovery_allows_same_id_retry(tmp_path, capsy
     _git(root, "switch", primary)
     assert _git_rc(root, "merge-base", "--is-ancestor", base, "HEAD").returncode == 1
     lane_id = "unmerged-base-retry"
-    real_write, real_cmds = cli._git_write, cli.pc.cmds
-    planned, captured = [], []
-
-    def capture(steps, **values):
-        result = real_cmds(steps, **values)
-        if list(steps) != CONTAINS_TEMPLATES:
-            captured.append((result[0], values))
-        return result
+    real_write = cli._git_write
+    planned = []
 
     def write(git_root, argv, **kwargs):
         if argv[:2] == ["worktree", "add"]:
@@ -9635,27 +9439,18 @@ def test_786_unmerged_base_printed_recovery_allows_same_id_retry(tmp_path, capsy
 
     with monkeypatch.context() as fault:
         fault.setattr(cli, "_git_write", write)
-        fault.setattr(cli.pc, "cmds", capture)
         assert _run_raw(_786_assign_args(root, base, lane_id), root) == 2
     error = capsys.readouterr().err
     assert "only if it succeeds and prints exactly " + base in error
     assert "the base commit " + base + " stays available by its id until Git's clean-up" in error
-    assert len(planned) == 1 and len(captured) == 1
+    assert len(planned) == 1 and ("setup timed out" in error) == timed_out
     wt = planned[0]
     saved = root / "saved-unmerged-work"
-    if timed_out:
-        _786_run_timeout_recovery(root, wt, lane_id, captured[0], saved, base_sha=base, confirmed_delete=True)
-        assert (saved / "precious.txt").read_bytes() == b"save this work\n"
-    else:
-        saved.write_bytes((wt / "precious.txt").read_bytes())
-        (wt / "precious.txt").unlink()
-        commands, values = captured[0]
-        remove = next(command for command in commands if "worktree remove" in command)  # #848: in its list
-        removed = subprocess.run(_786_printed_argv(remove, values), capture_output=True, text=True, check=False)
-        assert removed.returncode == 0, removed.stderr
-        deleted = _786_delete_recovery_branch(captured[0], base)
-        assert deleted.returncode == 0, deleted.stderr
-        assert saved.read_bytes() == b"save this work\n"
+    assert _786_run_timeout_recovery(root, wt, lane_id, error, base_sha=base) == (False, False, False)  # work stays
+    saved.write_bytes((wt / "precious.txt").read_bytes())
+    (wt / "precious.txt").unlink()
+    assert _786_run_timeout_recovery(root, wt, lane_id, error, base_sha=base) == (False, False, True)  # -D at base
+    assert saved.read_bytes() == b"save this work\n"
     assert _git(root, "cat-file", "-t", base).strip() == "commit"
     assert not wt.exists() and not _lane_branch_present(root, lane_id)
     recovered = _assign_worktree(root, base, lane_id)
@@ -9672,24 +9467,12 @@ def test_786_printed_checkout_index_refuses_existing_content(tmp_path, monkeypat
     original_b = (wt / "src/core/b.py").read_bytes()
     (wt / "src/core/b.py").unlink()
     (wt / "precious.txt").write_bytes(b"untracked content must survive\n")
-    captured, real_cmds = [], cli.pc.cmds
-
-    def capture(steps, **values):
-        result = real_cmds(steps, **values)
-        if list(steps) != CONTAINS_TEMPLATES:
-            captured.append((result[0], values))
-        return result
-
-    monkeypatch.setattr(cli.pc, "cmds", capture)
     note = cli._cleanup_failed_provision(
         Store(root), lane_id=lane_id, base_sha=base, created_path=wt, cleanup_branch=True, add_timed_out=True
     )
-    assert "if status shows only ' D' lines" in note
-    commands, values = captured[0]
-    restore = next(_786_printed_argv(cmd, values) for cmd in commands if "checkout-index" in cmd)
-    # Prove the command itself cannot overwrite an existing file, even if a reader
-    # mistakenly runs it with real edits. The printed condition would skip this state.
-    subprocess.run(restore, capture_output=True, text=True, check=False)
+    assert "if status then shows files as missing ( D), " in note
+    # #848: the printed write-back, run as printed, never replaces a file that is there, even with real edits.
+    _848_printed(note, "checkout-index -a")
     assert (wt / "src/core/a.py").read_bytes() == b"edited tracked content must survive\n"
     assert (wt / "src/core/b.py").read_bytes() == original_b
     assert (wt / "precious.txt").read_bytes() == b"untracked content must survive\n"

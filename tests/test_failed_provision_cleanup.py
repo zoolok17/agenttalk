@@ -1,5 +1,6 @@
 """Failed worktree removal must retain the branch that checkout still uses."""
 
+import shlex
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -206,10 +207,12 @@ def test_848_the_undo_after_the_add_never_writes_and_reads_the_same_whatever_git
         assert "worktree remove" not in note and "lane/ours" in note
     else:
         assert note.startswith("branch kept: the setup failed after Git's add ran, so nothing was removed")
-        assert "git -C <repo> -c status.showUntrackedFiles=all worktree remove -- <folder>" in note
-        assert cli.pc.shown(str(target), cli.pc.PATH_SHOWN_MAX_CHARACTERS) in note  # the folder the steps name
+        folder, repo = shlex.quote(str(target)), shlex.quote(str(root))  # ready commands: the paths, quoted
+        assert f"git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}" in note
         assert "cannot tell" in note and "a new lane id" in note and "\n" not in note
-        assert "only after removal succeeds" in note and "git -C <repo> branch -d -- <branch>" in note
+        assert "lists no checkout on the branch lane/ours, run" in note
+        assert f"git -C {repo} branch -d -- lane/ours" in note
+        assert note.endswith("ready commands use PowerShell or POSIX quoting")
 
 
 def test_unowned_branch_is_not_changed_or_reported_as_ours(tmp_path, monkeypatch):
@@ -296,10 +299,12 @@ def test_kept_branch_recovery_commands_do_not_embed_shell_metacharacters(tmp_pat
         "git -C <repo> worktree unlock -- <folder>",
         "git -C <folder> status --short --ignored --untracked-files=all",
         "git -C <repo> -c status.showUntrackedFiles=all worktree remove -- <folder>",
+        "git -C <repo> worktree list --porcelain",  # #848: the branch steps wait for a listing without the checkout
         "git -C <repo> rev-parse --verify refs/heads/<branch>",
         "git -C <repo> branch -D -- <branch>",
         "git -C <repo> branch -d -- <branch>",
-        "git -C <repo> branch --contains " + "a" * 40,
+        # the store's own folder can be written safely, so that check is ready to run as printed
+        f"git -C {shlex.quote(str(tmp_path))} branch --contains " + "a" * 40,
     ]
     assert "not a ready command" in note
 
@@ -438,20 +443,37 @@ def test_assignment_add_timeout_keeps_checkout_and_branch(tmp_path, monkeypatch,
         assert len(writes) == 1
         assert state == {"branch": True, "registered": True}
         assert (target / "tracked.txt").read_bytes() == b"base\n"
-        assert "setup timed out" in error and "hook or checkout may still be running" in error
-        assert "wait until nothing is running in " + cli.pc.line(str(target)) in error
-        assert "save or move any work" in error
+        # #848: the same keep-and-print message as any failure, after a wait for a hook that may still run
+        assert "setup timed out; wait until no hook or checkout runs in " + cli.pc.line(str(target)) in error
+        assert "cannot tell" in error and "removing it deletes ignored files" in error and "--force" not in error
+        assert "git -C <folder> status --short --ignored --untracked-files=all" in error
         assert "git -C <repo> -c status.showUntrackedFiles=all worktree remove -- <folder>" in error
         assert "git -C <repo> branch -d -- <branch>" in error
         assert "not a ready command" in error
-        assert "if Git still lists the checkout as locked once nothing is running, first run" in error
-        assert "git -C <repo> worktree unlock -- <folder>" in error
+        unlock = "`git -C <repo> worktree unlock -- <folder>`"
+        assert "if its record says locked and nothing runs in it, run " + unlock in error
     else:  # #848: a failure that is no time-out keeps both too, with the printed steps
         assert len(writes) == 1 and state["branch"] is True and (failure == "fast") != target.is_dir()
         assert "hook or checkout may still be running" not in error
         assert "branch kept: the setup failed after Git's add ran, so nothing was removed" in error
 
 
+def _timeout_note(monkeypatch, root, target, *, timed_out=True, lane_id="ours", read=None):
+    """The undo's note for `target`, with every Git write refused as a test failure (the undo never writes)."""
+    monkeypatch.setattr(cli, "_git_write", lambda *args, **kwargs: pytest.fail("the undo must not write to Git"))
+    if read is not None:
+        monkeypatch.setattr(cli, "_git", read)
+    return cli._cleanup_failed_provision(
+        SimpleNamespace(root=root), lane_id=lane_id, base_sha="a" * 40, created_path=target, cleanup_branch=True,
+        add_timed_out=timed_out,
+    )
+
+
+# #848 (review round 1): a timed-out add goes through the same presence check and the same keep-and-print message as
+# every other failure, after a wait for a hook or checkout that may still run. The old timeout-only advice (a status
+# without ignored files, "an empty status allows removal", a forced removal, deleting index.lock) is gone; only the
+# index rebuild and the write-back of missing files stay, both for a stopped setup only. These replace the six that
+# checked the old advice.
 @pytest.mark.parametrize("present", [False, True])
 @pytest.mark.parametrize("record", ["locked", "unlocked", "unreadable"])
 def test_timeout_always_prints_conditional_unlock_and_never_mutates(tmp_path, monkeypatch, present, record):
@@ -461,10 +483,7 @@ def test_timeout_always_prints_conditional_unlock_and_never_mutates(tmp_path, mo
         (target / "precious.txt").write_bytes(b"keep these bytes")
     listing = f"worktree {target.as_posix()}\0branch refs/heads/lane/ours\0"
     listing += "locked initializing\0\0" if record == "locked" else "\0"
-    writes, captured = [], []
-    monkeypatch.setattr(cli, "_git", lambda *args: (-1, "") if record == "unreadable" else (0, listing))
-    monkeypatch.setattr(cli, "_git_write", lambda root, argv: writes.append(argv) or (0, "", ""))
-    real_cmds = cli.pc.cmds
+    captured, real_cmds = [], cli.pc.cmds
 
     def capture(templates, **values):
         result = real_cmds(templates, **values)
@@ -473,99 +492,67 @@ def test_timeout_always_prints_conditional_unlock_and_never_mutates(tmp_path, mo
         return result
 
     monkeypatch.setattr(cli.pc, "cmds", capture)
-    note = cli._cleanup_failed_provision(
-        SimpleNamespace(root=tmp_path),
-        lane_id="ours",
-        base_sha="a" * 40,
-        created_path=target,
-        cleanup_branch=True,
-        add_timed_out=True,
-    )
-    assert writes == []
+    read = (lambda *args: (-1, "")) if record == "unreadable" else (lambda *args: (0, listing))
+    note = _timeout_note(monkeypatch, tmp_path, target, read=read)
     assert target.exists() == present
     if present:
         assert (target / "precious.txt").read_bytes() == b"keep these bytes"
+    if not present and record == "unreadable":  # no folder and no branch Git can show: nothing left to talk about
+        assert note is None and captured == []
+        return
     assert len(captured) == 1
     templates, values, (commands, _) = captured[0]
     assert templates == [
         "git -C {repo} worktree list --porcelain",
         "git -C {repo} worktree unlock -- {folder}",
-        "git -C {folder} status --short --untracked-files=all",
+        "git -C {folder} status --short --ignored --untracked-files=all",
         "git -C {folder} reset --mixed HEAD",
         "git -C {folder} checkout-index -a",
         "git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}",
-        "git -C {repo} -c status.showUntrackedFiles=all worktree remove --force -- {folder}",
         "git -C {repo} rev-parse --verify refs/heads/{branch}",
         "git -C {repo} branch -D -- {branch}",
         "git -C {repo} branch -d -- {branch}",
     ]
     assert values["folder"] == str(target) and values["branch"] == "lane/ours"
-    assert "wait until nothing is running in " + cli.pc.line(str(target)) in note
-    assert "if Git still lists the checkout as locked once nothing is running, first run" in note
+    wait = "branch kept: setup timed out; wait until no hook or checkout runs in "
+    assert note.startswith(wait + cli.pc.line(str(target)))
+    assert "if its record says locked and nothing runs in it, run" in note
     assert all(f"`{command}`" in note for command in commands)
     assert note.index(f"`{commands[0]}`") < note.index(f"`{commands[1]}`") < note.index(f"`{commands[2]}`")
     assert len(note.splitlines()) == 1
 
 
 def test_timeout_index_repair_is_conditional_and_content_safe(tmp_path, monkeypatch):
-    captured = []
-    real_cmds = cli.pc.cmds
-
-    def capture(templates, **values):
-        result = real_cmds(templates, **values)
-        captured.append((templates, result[0]))
-        return result
-
-    monkeypatch.setattr(cli.pc, "cmds", capture)
-    monkeypatch.setattr(cli, "_git_write", lambda *args: pytest.fail("timeout must not run any repair"))
-    note = cli._cleanup_failed_provision(
-        SimpleNamespace(root=tmp_path),
-        lane_id="ours",
-        base_sha="a" * 40,
-        created_path=tmp_path / "checkout ; & $",
-        cleanup_branch=True,
-        add_timed_out=True,
-    )
-    templates, commands = captured[0]
-    assert "git -C {folder} reset --mixed HEAD" in templates
+    target = tmp_path / "checkout"
+    target.mkdir()
+    timed_out = _timeout_note(monkeypatch, tmp_path, target)
+    other = _timeout_note(monkeypatch, tmp_path, target, timed_out=False)
+    printed = timed_out.split("`")[1::2]
+    reset = next(command for command in printed if command.endswith("reset --mixed HEAD"))
+    condition = "if that shows staged deletions (D in the first column) of files that are there"
+    assert condition in timed_out and timed_out.index(condition) < timed_out.index(f"`{reset}`")
+    assert "rebuilds only the index" in timed_out
+    restore = next(command for command in printed if command.endswith("checkout-index -a"))
+    missing = "if status then shows files as missing ( D), "
+    assert timed_out.index(f"`{reset}`") < timed_out.index(missing) < timed_out.index(f"`{restore}`")
+    assert "writes back only those and leaves each file that is there" in timed_out
     assert all(
-        "--hard" not in step and " checkout " not in step and "checkout-index -f" not in step and " clean" not in step
-        for step in templates
+        word not in command for command in printed for word in ("--hard", "--force", " clean", " -f", "--all")
     )
-    reset = commands[templates.index("git -C {folder} reset --mixed HEAD")]
-    condition = "if it shows staged deletions of files that are present"
-    assert condition in note and note.index(condition) < note.index(f"`{reset}`")
-    assert "confirmed this setup left an incomplete index" in note
-    assert "working files are unchanged" in note and "mixed reset does not recreate missing files" in note
-    force = commands[
-        templates.index("git -C {repo} -c status.showUntrackedFiles=all worktree remove --force -- {folder}")
-    ]
-    confirmation = "only after you explicitly confirm all work is saved and this folder may be deleted"
-    assert confirmation in note and note.index(confirmation) < note.index(f"`{force}`")
-    assert "if changes or untracked files remain" in note
-    assert "if the folder is gone or status shows no changes or untracked files" in note
-    assert "after removal succeeds" in note and "no checkout uses the lane branch" in note
+    for repair in ("reset --mixed", "checkout-index", condition, missing):  # the repair is only for a stopped setup
+        assert repair not in other
 
 
 def test_timeout_note_explains_how_to_check_recovery_conditions(tmp_path, monkeypatch):
-    monkeypatch.setattr(cli, "_git_write", lambda *args: pytest.fail("timeout advice must not mutate anything"))
-    note = cli._cleanup_failed_provision(
-        SimpleNamespace(root=tmp_path),
-        lane_id="ours",
-        base_sha="a" * 40,
-        created_path=tmp_path / "checkout ; & $",
-        cleanup_branch=True,
-        add_timed_out=True,
-    )
-    assert "a line beginning with locked in that checkout's record means it is locked" in note
-    assert 'if unlock answers "is not locked", go on with the next step' in note
-    assert "D in the first column means a staged deletion" in note
-    assert "D in the second column means a missing tracked file" in note
-    assert "?? means an untracked file" in note
-    assert "only a successful status command with no output counts as clean" in note
-    assert "inspect the planned folder directly to confirm whether it is gone" in note
-    assert "verify the saved copies contain everything you want to keep" in note
-    assert "no record may contain " + cli.pc.line("branch refs/heads/lane/ours") in note
+    target = tmp_path / "checkout ; & $"
+    target.mkdir()
+    note = _timeout_note(monkeypatch, tmp_path, target)
+    assert "which lists each checkout with its branch" in note
+    assert "If it lists a checkout at " + cli.pc.line(str(target)) in note
+    assert "if its record says locked and nothing runs in it" in note
+    assert "which also lists ignored files" in note and "removing it deletes ignored files" in note
+    assert "cannot tell whether they are this setup's" in note and "a new lane id works at once" in note
+    assert "succeeds and lists no checkout on the branch lane/ours, run" in note
     assert len(note.splitlines()) == 1
 
 
@@ -573,58 +560,26 @@ def test_timeout_note_explains_how_to_check_recovery_conditions(tmp_path, monkey
 def test_recovery_deletes_unmerged_base_only_after_the_printed_tip_check(tmp_path, monkeypatch, timed_out):
     target = tmp_path / "checkout"
     target.mkdir()
-    monkeypatch.setattr(cli, "_git", _after_owned_checkout(tmp_path, target, "retained", lambda *a: (-1, "")))
-    monkeypatch.setattr(cli, "_git_write", lambda *a: (1, "", "kept"))
-    captured = []
-    real = cli.pc.cmds
-
-    def capture(steps, **values):
-        if list(steps) != CONTAINS_TEMPLATES:
-            captured.extend(steps)
-        return real(steps, **values)
-
-    monkeypatch.setattr(cli.pc, "cmds", capture)
-    note = cli._cleanup_failed_provision(
-        SimpleNamespace(root=tmp_path),
-        lane_id="retained",
-        base_sha="a" * 40,
-        created_path=target,
-        cleanup_branch=True,
-        add_timed_out=timed_out,
-    )
-    assert captured[-3:] == [
-        "git -C {repo} rev-parse --verify refs/heads/{branch}",
-        "git -C {repo} branch -D -- {branch}",
-        "git -C {repo} branch -d -- {branch}",
+    note = _timeout_note(monkeypatch, tmp_path, target, timed_out=timed_out, lane_id="retained")
+    printed = note.split("`")[1::2]
+    repo = shlex.quote(str(tmp_path))
+    assert printed[-4:-1] == [
+        f"git -C {repo} rev-parse --verify refs/heads/lane/retained",
+        f"git -C {repo} branch -D -- lane/retained",
+        f"git -C {repo} branch -d -- lane/retained",
     ]
     assert "only if it succeeds and prints exactly " + "a" * 40 in note
     assert "otherwise use" in note and "stays available by its id until Git's clean-up" in note
 
 
-def test_timeout_offers_only_missing_file_checkout_and_conditional_index_lock_advice(tmp_path, monkeypatch):
-    captured = []
-    real = cli.pc.cmds
-
-    def capture(steps, **values):
-        captured.extend(steps)
-        return real(steps, **values)
-
-    monkeypatch.setattr(cli.pc, "cmds", capture)
-    monkeypatch.setattr(cli, "_git_write", lambda *a: pytest.fail("timeout advice must never mutate Git"))
-    note = cli._cleanup_failed_provision(
-        SimpleNamespace(root=tmp_path),
-        lane_id="retained",
-        base_sha="a" * 40,
-        created_path=tmp_path / "checkout",
-        cleanup_branch=True,
-        add_timed_out=True,
-    )
-    restore = [step for step in captured if "checkout-index" in step]
-    assert restore == ["git -C {folder} checkout-index -a"]
-    assert "if status shows only ' D' lines" in note
-    assert "refuses existing files and leaves untracked files alone" in note
-    assert 'if reset reports "Unable to create' in note and "index.lock" in note
-    assert "while status works" in note and "remove only that index.lock file" in note
+def test_timeout_offers_no_forced_removal_no_overwrite_and_no_lock_file_deletion(tmp_path, monkeypatch):
+    target = tmp_path / "checkout"
+    target.mkdir()
+    note = _timeout_note(monkeypatch, tmp_path, target, lane_id="retained")
+    assert "--force" not in note and "index.lock" not in note
+    assert [c for c in note.split("`")[1::2] if "checkout-index" in c] == [
+        f"git -C {shlex.quote(str(target))} checkout-index -a"  # without -f it never replaces a file that is there
+    ]
 
 
 @pytest.mark.parametrize("relative", [True, False], ids=["relative-root", "absolute-control"])
@@ -633,7 +588,6 @@ def test_timeout_recovery_uses_one_store_root_folder_from_a_subfolder(tmp_path, 
     cwd = root / "subfolder"
     cwd.mkdir(parents=True)
     monkeypatch.chdir(cwd)
-    store = SimpleNamespace(root=root)
     # Older or hand-made records may still contain a relative checkout path.
     # Assignment now makes it absolute before minting, so build that input directly.
     raw = Path("managed") / "relative-timeout-aaaaaaaaaaaa-legacy"
@@ -643,45 +597,12 @@ def test_timeout_recovery_uses_one_store_root_folder_from_a_subfolder(tmp_path, 
     for folder, content in [(actual, b"actual unfinished work"), (decoy, b"decoy unfinished work")]:
         folder.mkdir(parents=True)
         (folder / "precious.txt").write_bytes(content)
-    captured = []
-    real = cli.pc.cmds
-
-    def capture(templates, **values):
-        result = real(templates, **values)
-        if list(templates) != CONTAINS_TEMPLATES:
-            captured.append((templates, values, result[0]))
-        return result
-
-    def no_git(*args, **kwargs):
-        pytest.fail("timeout advice must not read or mutate Git")
-
-    monkeypatch.setattr(cli.pc, "cmds", capture)
-    monkeypatch.setattr(cli, "_git", no_git)
-    monkeypatch.setattr(cli, "_git_write", no_git)
-    note = cli._cleanup_failed_provision(
-        store,
-        lane_id="relative-timeout",
-        base_sha="a" * 40,
-        created_path=raw if relative else actual,
-        cleanup_branch=True,
-        add_timed_out=True,
-    )
-    assert len(captured) == 1
-    templates, values, commands = captured[0]
-    assert Path(values["folder"]).is_absolute() and values["folder"] == str(actual)
-    assert "wait until nothing is running in " + cli.pc.line(str(actual)) in note
-    assert "save or move any work" in note and "index.lock" in note
-    assert cli.pc.line(str(decoy)) not in note and str(decoy) not in values.values()
-    folder_steps = [template for template in templates if "{folder}" in template]
-    assert len(folder_steps) == 6
-    assert any("remove --force" in template for template in folder_steps)
-    for template, command in zip(templates, commands, strict=True):
-        argv = [
-            values[token[1:-1]] if token.startswith("<") and token.endswith(">") else token for token in command.split()
-        ]
-        if "{folder}" in template:
-            assert str(actual) in argv
-            assert str(decoy) not in argv and str(raw) not in argv
-        assert f"`{command}`" in note
+    monkeypatch.setattr(cli, "_git", lambda *args, **kwargs: pytest.fail("a present folder needs no Git read"))
+    note = _timeout_note(monkeypatch, root, raw if relative else actual, lane_id="relative-timeout")
+    assert "wait until no hook or checkout runs in " + cli.pc.line(str(actual)) in note
+    folder_steps = [command for command in note.split("`")[1::2] if f"-C {shlex.quote(str(actual))} " in command]
+    assert len(folder_steps) == 3  # the status and the two repairs run in the checkout itself
+    assert note.count(f"-- {shlex.quote(str(actual))}") == 2  # unlock and remove name it too
+    assert str(decoy) not in note and cli.pc.line(str(decoy)) not in note
     assert (actual / "precious.txt").read_bytes() == b"actual unfinished work"
     assert (decoy / "precious.txt").read_bytes() == b"decoy unfinished work"
