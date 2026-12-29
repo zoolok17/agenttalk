@@ -471,6 +471,7 @@ _ID_ALPHABET = string.ascii_letters + string.digits
 # a documented constraint, not fixed here.
 _ID_RE = re.compile(r"\A\d{8}-\d{6}-\d{6}-[" + re.escape(_ID_ALPHABET) + r"]{4}\Z")
 _ID_TEMPLATE = "00000000-000000-000000-" + _ID_ALPHABET[0] * 4  # #1237: completes the start of an id
+_pause = time.sleep  # #1237: the read position's own short looks, apart from the time.sleep a caller counts (wait)
 
 
 def _id_start(text: str) -> bool:
@@ -7529,7 +7530,7 @@ class Store:
             if text is not None:
                 last, why = text, "it holds the start of a message id; a write may still be under way"
             if pause is not None:
-                time.sleep(pause)
+                _pause(pause)
         raise CursorUnreadable(p, why, busy=True)
 
     def cursor_unknown(self, agent: str) -> tuple[str | None, str]:

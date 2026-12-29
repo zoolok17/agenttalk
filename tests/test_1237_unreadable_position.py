@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -60,7 +61,7 @@ def _pauses(monkeypatch, then=None) -> list[float]:
         if then is not None:
             then(len(pauses))
 
-    monkeypatch.setattr(store_mod.time, "sleep", sleep)
+    monkeypatch.setattr(store_mod, "_pause", sleep)
     return pauses
 
 
@@ -89,6 +90,14 @@ def test_an_empty_position_gets_one_short_second_look_and_stays_nothing_read(tea
     _position(team).write_bytes(b"")
     pauses = _pauses(monkeypatch)
     assert team.cursor("beta") == "" and len(pauses) == 1
+
+
+def test_the_second_look_is_not_one_of_the_callers_own_sleeps(team, monkeypatch):
+    """A caller that counts its own sleeps (wait's backoff) sees the same ones as before #1237 (combined run)."""
+    _position(team).write_bytes(b"")
+    pauses = _pauses(monkeypatch)
+    monkeypatch.setattr(time, "sleep", lambda _s: pytest.fail("the reader's look went through time.sleep"))
+    assert team.cursor("beta") == "" and pauses == [0.005]
 
 
 def test_an_empty_position_written_during_the_second_look_is_read(team, monkeypatch):
@@ -457,7 +466,7 @@ def test_completed_one_shot_is_not_repeated(tmp_path, monkeypatch, use_gate):
         return real(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", read)
-    monkeypatch.setattr(store_mod.time, "sleep", lambda _: None)
+    monkeypatch.setattr(store_mod, "_pause", lambda _: None)
     calls = []
 
     def drive(record):
@@ -497,7 +506,7 @@ def _blocked_position(monkeypatch, store: Store) -> list[bool]:
         return real(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", read)
-    monkeypatch.setattr(store_mod.time, "sleep", lambda _: None)
+    monkeypatch.setattr(store_mod, "_pause", lambda _: None)
     return blocked
 
 
