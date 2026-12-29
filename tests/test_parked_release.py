@@ -392,7 +392,7 @@ def test_many_waiting_releases_are_all_remembered_not_only_the_latest_twenty(tmp
     def check_polls(*args, **kwargs):
         poll = Mock(wraps=kwargs["on_idle_poll"])
         kwargs["on_idle_poll"] = poll
-        result = run_loop(*args, **kwargs)
+        result = run_loop(*args, **kwargs)  # no-gate: passes on the check of run_wrapped_loop
         assert poll.call_count == 5  # A clean exit after one retry would also return success.
         return result
 
