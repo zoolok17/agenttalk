@@ -6020,22 +6020,20 @@ def _cleanup_failed_provision(
         return "branch kept: " + waited + "nothing was removed; " + kept + which_branch(kept)  # no step beyond (#790)
     commands, command_note = ready(
         ["git -C {repo} worktree list --porcelain", "git -C {repo} worktree unlock -- {folder}",
-         "git -C {folder} status --short --ignored --untracked-files=all", "git -C {folder} reset --mixed HEAD",
-         "git -C {folder} checkout-index -a",
+         "git -C {folder} status --short --ignored --untracked-files=all",
          "git -C {repo} -c status.showUntrackedFiles=all worktree remove -- {folder}", *branch_steps],
         repo=str(store.root), folder=str(created_path), branch=branch)
-    listing, unlock, status, reset, restore, remove = commands[:6]
+    listing, unlock, status, remove = commands[:4]
     return ("branch kept: " + waited + "the setup failed after Git's add ran, so nothing was removed and no branch was "
         f"deleted; the failed setup is not recorded, and no lane records the checkout {folder} or the branch "
         f"{pc.line(branch)}, which may exist. agenttalk cannot tell whether they are this setup's: they may belong to "
         "another lane or store, so look first; a new lane id works at once. To clear them by hand, run "
         f"`{listing}`, which lists each checkout with its branch. If it lists a checkout at {folder}: if its record "
         f"says locked and nothing runs in it, run `{unlock}`; run `{status}`, which also lists ignored files, and "
-        "save any work outside the folder, because removing it deletes ignored files; "
-        + (f"if that shows staged deletions (D in the first column) of files that are there, the stopped setup left "
-           f"its index unfinished, and `{reset}` rebuilds only the index; if status then shows files as missing ( D), "
-           f"`{restore}` writes back only those and leaves each file that is there; " if add_timed_out else "")
-        + f"then run `{remove}`. Once `{listing}` succeeds and lists no checkout on the branch {pc.line(branch)}, "
+        f"save any work outside the folder, because removing it deletes ignored files; then run `{remove}`"
+        + ("; if it refuses although your work is saved, the stopped setup may have left the checkout half made: leave "
+           "it as it is, use a new lane id, which works at once, and ask for help" if add_timed_out else "")
+        + f". Once `{listing}` succeeds and lists no checkout on the branch {pc.line(branch)}, "
         + branch_advice(commands, timeout=add_timed_out) + f"; {command_note}")
 
 

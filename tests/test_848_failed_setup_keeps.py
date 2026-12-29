@@ -79,8 +79,6 @@ _STEPS = {
     "listing": "worktree list --porcelain",
     "unlock": "worktree unlock --",
     "status": "status --short --ignored --untracked-files=all",
-    "reset": "reset --mixed HEAD",
-    "restore": "checkout-index -a",
     "remove": "worktree remove --",
     "tip": "rev-parse --verify",
     "force-delete": "branch -D --",
