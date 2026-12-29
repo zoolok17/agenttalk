@@ -21,9 +21,9 @@ from agenttalk.store import Store
 # too; a review sent back unread is still handed out; a second replacement, or work order under one number, is refused.
 # Not followed, so it shows as a difference: in story 490 of `skipped` a clarification is still handed out although its
 # question was withdrawn after it. It costs one needless turn and loses nothing; not repaired now.
-# A known fault, not a wanted change, in stories 893 and 990 of `answers` (the program from before #287 and #1386 does
-# it too): after B sent a request back, A clarified and B answered before reading that, B's next turn still gets the
-# clarification. One needless turn each, nothing lost. What B's next turn gets:
+# Wanted caution, on the base too (stories 893 and 990 of `answers`): a clarification gets a turn unless agenttalk can
+# prove that exactly this message was answered, because skipping one could hide a changed instruction. So after B sent a
+# request back, A clarified and B answered before reading that, B's next turn may still get it. What that turn gets:
 #   request sent back and clarified     once                             twice
 #   question to one                     the clarification                two clarifications
 #   question to a group                 the question, the clarification  the question, two clarifications
