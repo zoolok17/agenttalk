@@ -3028,8 +3028,8 @@ def _collect_web_attention_items(store: Store, roster: list[str], for_agent: str
 
 def _web_needs_operator(store: Store, for_agent: str, messages=None, resolutions=None) -> list[dict]:
     """Pending operator questions from the shared reader, each
-    as {request_id, subject, sender, age_seconds, meta, prompt_excerpt}. Parity
-    with the CLI's ``_needs_operator_items``: an escalation is an opener carrying
+    as {request_id, subject, sender, age_seconds, meta, prompt_excerpt}. Both the CLI
+    and this view use ``attention.operator_question_rows``: an escalation is an opener carrying
     ``meta.needs_operator`` (read by ``threads._needs_operator``: true, or "true"
     in any letter case) whose derived thread is still
     ``operator_state == "pending"``. Envelope-first: opener meta feeds the
