@@ -317,6 +317,26 @@ def test_a_one_shot_with_a_policy_lets_a_cancelled_task_go_at_once(tmp_path):
     assert len(asked) == 1 and not calls
 
 
+@pytest.mark.parametrize("arrives_between", [False, True], ids=["busy at the first reading", "arrives between"])
+def test_a_cancellation_only_the_second_reading_sees_still_counts(tmp_path, monkeypatch, arrives_between):
+    s = _store(tmp_path)
+    ids = _queue(s, "B")
+    message = s.messages_for("beta")[0]
+    record = {"id": message.id, "kind": "task", "from": "lead", "to": "beta", "meta": message.meta}
+    state = _state(s, "claude")
+    if not arrives_between:
+        _cancel(s, ids["B"])
+
+    def first_reading_misses_it(*args):
+        if arrives_between:
+            _cancel(s, ids["B"])
+        return None
+
+    monkeypatch.setattr("agenttalk.threads.cancelled_request", first_reading_misses_it)
+    assert run.fresh_before(s, "beta", state, _save(s), record, set()) is None
+    assert not _backups(s) and not state.fresh_request_id and state.claude_session_id == OLD["claude"]
+
+
 def test_fresh_with_a_hand_written_broadcast_id_is_refused(tmp_path, capsys):
     s = _store(tmp_path)
     assert _task(s, "B", "--fresh", "--meta", "broadcast_id=b-1") == 2
