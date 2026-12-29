@@ -7529,11 +7529,15 @@ _LANE_BRANCH_DELETE_GUIDANCE = (
 )
 
 
+def _lane_deliver_step(lane_id: object) -> str:  # #841 (C): every printed deliver step names the lane and the actor
+    return pc.cmd("lane deliver --id {i} --from <you>", i=str(lane_id))
+
+
 def _lane_publication_hold(lane: dict, store=None) -> str | None:
     if not lane_mod.delivery_recovery_required(lane):  # as `lane status` and abandon read it: a lost marker too (D)
         return None
     hold = "the lane's delivery is unfinished or its publication marker is damaged. Run `lane status`"
-    deliver = pc.cmd("lane deliver --id {i} --from <you>", i=str(lane.get("lane_id")))  # the whole step (C)
+    deliver = _lane_deliver_step(lane.get("lane_id"))
     try:  # #894: offer only the step this state accepts (`recover` refuses a written final, `deliver` a damaged mark)
         state = _lane_recovery_diagnosis(store, lane)[0] if store is not None else None
     except (OSError, lane_mod.LaneError):
@@ -7544,7 +7548,7 @@ def _lane_publication_hold(lane: dict, store=None) -> str | None:
         return hold + f", then `{deliver}`; its final record is already written, so delivering finishes it."
     if state in ("marker_corrupt", "transaction_invalid"):
         return hold + ", then `lane recover --id <lane> --reason <why>`, which makes the lane active again."
-    return hold + (f", then `lane recover --id <lane> --reason <why>`, then `{deliver}` or `lane abandon`. "
+    return hold + (f", then `lane recover --id <lane> --reason <why>`, then `{deliver}` or `lane abandon --id <lane>`. "
                    f"If `recover` refuses, run `{deliver}`.")
 
 
@@ -8327,7 +8331,7 @@ def _lane_prepare_publication(store, lane_id: str) -> tuple[str | None, list[str
     return error, conflicts
 
 
-def _lane_terminal_boundary_error(error: str, conflicts: list[str]) -> str:
+def _lane_terminal_boundary_error(error: str, conflicts: list[str], lane_id: str = "<lane>") -> str:
     if conflicts:
         conflict_ids = ", ".join(repr(item) for item in conflicts)
         return (
@@ -8335,7 +8339,7 @@ def _lane_terminal_boundary_error(error: str, conflicts: list[str]) -> str:
             f"({error}); no consumable evidence was published. The lane remains delivered "
             "in a nonconsumable terminal HOLD because restoring it ACTIVE would overlap "
             f"lane(s) {conflict_ids}. Resolve or abandon the conflicting lane(s), then "
-            "retry lane deliver with the same head.\n"
+            f"retry `{pc.cmd('lane deliver --id {i} --from <you> --head <head>', i=lane_id)}` with the same head.\n"
         )
     return (
         "agenttalk lane deliver: terminal inputs changed at the delivery boundary "
@@ -8856,8 +8860,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                         and lane_mod.delivery_recovery_required(previous)):
                     sys.stderr.write(
                         "agenttalk lane assign: delivered lane publication marker is not "
-                        "explicitly complete; retry lane deliver or repair the corrupt marker "
-                        "before force reassignment.\n"
+                        f"explicitly complete; retry `{_lane_deliver_step(lane_id)}` or repair the corrupt "
+                        "marker before force reassignment.\n"
                     )
                     return 2
                 for other_key, other in lane_mod.reservation_lane_items(data, exclude=lane_id):
@@ -9154,7 +9158,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                             return 2
                         if terminal_error:
                             sys.stderr.write(_lane_terminal_boundary_error(
-                                terminal_error, terminal_conflicts,
+                                terminal_error, terminal_conflicts, args.id,
                             ))
                             return 3
                     artifact, cleanup_pending, delivered_head = _lane_finalize_delivery(
@@ -9162,7 +9166,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     )
             except _LaneTerminalBoundaryChanged as exc:
                 sys.stderr.write(_lane_terminal_boundary_error(
-                    exc.error, exc.conflicts,
+                    exc.error, exc.conflicts, args.id,
                 ))
                 return 3
             except (OSError, TimeoutError, lane_mod.LaneError, GitWriteError) as exc:
@@ -9377,7 +9381,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     return 2
                 if terminal_error:
                     sys.stderr.write(_lane_terminal_boundary_error(
-                        terminal_error, terminal_conflicts,
+                        terminal_error, terminal_conflicts, args.id,
                     ))
                     return 3
                 artifact, cleanup_pending, delivered_head = _lane_finalize_delivery(
@@ -9385,7 +9389,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 )
         except _LaneTerminalBoundaryChanged as exc:
             sys.stderr.write(_lane_terminal_boundary_error(
-                exc.error, exc.conflicts,
+                exc.error, exc.conflicts, args.id,
             ))
             return 3
         except _LaneRetryFromDeliveryFolder as exc:
@@ -9433,7 +9437,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 return 3
             sys.stderr.write(
                 "agenttalk lane recover: an authoritative committed final exists; "
-                "run `lane deliver` to complete its publication marker.\n"
+                f"run `{_lane_deliver_step(lane_id)}` to complete its publication marker.\n"
             )
             return 3
         if outcome == "held":
@@ -9585,8 +9589,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 if lane_mod.delivery_recovery_required(lane):
                     sys.stderr.write(
                         "agenttalk lane abandon: delivered lane publication marker is not "
-                        "explicitly complete; retry lane deliver or repair the corrupt marker "
-                        "before abandon.\n"
+                        f"explicitly complete; retry `{_lane_deliver_step(lane_id)}` or repair the corrupt "
+                        "marker before abandon.\n"
                     )
                     return 2
                 if not acknowledge:
@@ -10077,6 +10081,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         if recovery:
             print(f"recovery lanes ({len(recovery)}):")
             for lane, key in zip(recovery, recovery_keys, strict=True):
+                deliver = _lane_deliver_step(key)  # #841 (C): the whole step, as gc prints it
                 # `lane recover` refuses a lane whose publication is complete (only its cleanup is pending), so the
                 # step named there is `lane deliver` alone. `lane deliver` reads a cleanup marker that is no explicit
                 # true or false as yes or no. Read as no (null, missing, 0, ""), it exits 0 and leaves the marker as it
@@ -10089,9 +10094,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     # A delivered lane with no saved publication record cannot be delivered again, only recovered.
                     lost = (lane.get("status") == lane_mod.STATUS_DELIVERED
                             and not isinstance(lane.get("publish_pending"), dict))
-                    step = "run `lane recover`" if lost else "run `lane deliver` or `lane recover`"
+                    step = "run `lane recover`" if lost else f"run `{deliver}` or `lane recover`"
                 elif not isinstance(lane.get("cleanup_pending"), bool) and lane.get("cleanup_pending"):
-                    step = (f"run `lane deliver` to remove the checkout; to keep it, first set cleanup_pending to "
+                    step = (f"run `{deliver}` to remove the checkout; to keep it, first set cleanup_pending to "
                             f"`false` in lanes.json lane {key!r} (`lane deliver` reads this value as yes)")
                 elif lane.get("cleanup_pending") is not True and lane.get("cleanup_pending") is not False:
                     step = (
@@ -10099,7 +10104,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                         "the checkout still needs removing, or to `false` if the cleanup is already done"
                     )
                 else:
-                    step = "run `lane deliver` to retry the cleanup"
+                    step = f"run `{deliver}` to retry the cleanup"
                 shown_step = f" ({step})" if step is not None else ""
                 print(f"  {key}: {lane['recovery_state']} - {lane['recovery_detail']}{shown_step}")
                 damaged_line(key)

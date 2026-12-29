@@ -32,7 +32,8 @@ def test_interrupted_delivery_checkout_survives_gc(tmp_path, monkeypatch, capsys
         print(f"recover_exit={recover_code}; status={row['status']}; checkout_exists={worktree.exists()}")
     assert code == 0 and present, "gc removed a checkout while its delivery was unfinished"
     assert ("Run `lane status`, then `lane recover --id <lane> --reason <why>`, then `lane deliver --id pending-894 "
-            "--from <you>` or `lane abandon`. If `recover` refuses, run `lane deliver --id pending-894 --from <you>`."
+            "--from <you>` or `lane abandon --id <lane>`. If `recover` refuses, run "
+            "`lane deliver --id pending-894 --from <you>`."
             ) in output.err
     assert _git_rc(root, "show-ref", "--verify", "refs/heads/lane/pending-894").returncode == 0
 
