@@ -1,0 +1,1 @@
+- **Close open now says unknown when the worktree state cannot be checked (#1392).**

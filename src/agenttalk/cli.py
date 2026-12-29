@@ -5571,7 +5571,7 @@ def cmd_close(args: argparse.Namespace) -> int:
             print(json.dumps(record, indent=2))
         else:
             print(f"opened close {close_id} @ {revision[:12]} ({kind}, "
-                  f"{'clean' if clean else 'dirty'}); "
+                  f"{'unknown' if unknown_cleanliness else ('clean' if clean else 'dirty')}); "
                   f"{len(record['required_lenses'])} lens(es), "
                   f"{len(record.get('required_signoffs') or [])} signoff(s)")
         return 0
