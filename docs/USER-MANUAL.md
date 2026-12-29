@@ -1182,7 +1182,7 @@ waiver only when the operator deliberately accepts the residual risk; record the
 reason and expiration.
 
 Until a required check is green, `gate set` and `gate waive` refuse to move it to another part.
-You can still update it in its own scope or record it under `global`.
+You can still update it in the same part (`--scope`) or record it under `global`.
 
 Before irreversible actions tied to a request:
 

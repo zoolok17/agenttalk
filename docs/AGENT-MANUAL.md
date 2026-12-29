@@ -89,7 +89,8 @@ It can flag a direct task, review request or proposal when it sees the withdrawa
 Broadcasts get no such notice. A plain answer to a withdrawn question is still accepted.
 
 A review needs a `review-result`, even when only `in_reply_to` links your message to it. If a withdrawal arrives later,
-a typed answer to a task, review or proposal is refused with exit `3`. If the same request comes back, do not repeat the work.
+a typed answer to a task, review or proposal is refused with exit `3`. To say you received the withdrawal,
+send a plain `reply --to-id <original-message-id>`. If the same request comes back, do not repeat the work.
 
 A busy file can delay sending an answer for up to five minutes; the task is not run again for that. A restart during the wait can run it again. After five minutes a continuous wrapper moves on, and a single-request run reports failure and leaves the request open. If the draft file that a notice names is gone, look beside it for `.earlier.md`, `.earlier-2.md` and later numbers.
 
@@ -238,8 +239,8 @@ repair it.
 1. Resolve your assigned workspace with `lane workspace --id <lane_id>` and build only inside that path.
 2. Self-gate (formatter/linter/type-checker/tests) per `craft-code`'s mandatory AFTER gate - don't declare done on "probably works".
 3. Hand off with a `kind=review-request` carrying `base_sha`/`head_sha`/`branch`/`scope`; include the current `git status --short` summary so reviewers see untracked or intent-to-add files; block on the `review-result`.
-5. If a review you requested approves your latest commit and the order is complete, answer the order in that turn. The lead may never see the approval.
 4. Fold review findings yourself (reviews never silently patch your code); push the final SHA; reviewers re-approve on it.
+5. If a review you requested approves your latest commit and the order is complete, answer the order in that turn. The lead may never see the approval.
 
 `lane deliver` can stop at a recoverable checkpoint. Prepared evidence is not
 consumable; `publish_pending` binds the lane generation/instance and terminal
