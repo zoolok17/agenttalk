@@ -11455,7 +11455,7 @@ def _attention_messages_incomplete(store: Store, messages: list[Message]) -> boo
         except OSError:
             return True
         return True
-    return not store.messages_dir.is_dir()
+    return not os.path.isdir(store.messages_dir)  # says "no" where Path.is_dir can raise (Python 3.10)
 
 
 def _needs_operator_items(store: Store, for_agent: str, now, resolutions=None,
