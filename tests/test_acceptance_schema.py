@@ -105,4 +105,8 @@ def test_inventory_comparisons_use_one_refusing_dispatch():
         for node in tree.body:
             if isinstance(node, ast.FunctionDef) and node.name in exceptions.get(path.name, set()):
                 continue
-            assert not raw_schema_comparisons(node), (path.name, getattr(node, "lineno", 0))
+            found = raw_schema_comparisons(node)
+            if path.name == "close.py":
+                # ALL_GATE_SCOPES is a version of the close record itself (#377), not of an acceptance plan.
+                found = [c for c in found if [getattr(x, "id", "") for x in c.comparators] != ["ALL_GATE_SCOPES"]]
+            assert not found, (path.name, getattr(node, "lineno", 0))
