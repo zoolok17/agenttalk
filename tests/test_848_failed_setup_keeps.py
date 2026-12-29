@@ -4,6 +4,7 @@ folder, so the person decides: the message prints the exact steps, which work wh
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -73,27 +74,55 @@ def _fail_verification(monkeypatch):
     monkeypatch.setattr(cli, "_verify_lane_worktree", verify)
 
 
-def _run_steps(note: str, root: Path, folder: Path, lane_id: str, base: str) -> None:
-    """The printed steps, run once in order exactly as printed (each `<name>` put back as the note shows it)."""
-    values = {"<repo>": str(root), "<folder>": str(folder), "<branch>": f"lane/{lane_id}"}
-    for name in values:
-        if name in note:
-            assert f"{name} is " in note  # the note shows the value the placeholder stands for
+# Every command the steps may print, by what it does; a printed command that is none of these fails the run below.
+_STEPS = {
+    "listing": "worktree list --porcelain",
+    "unlock": "worktree unlock --",
+    "status": "status --short --ignored --untracked-files=all",
+    "reset": "reset --mixed HEAD",
+    "restore": "checkout-index -a",
+    "remove": "worktree remove --",
+    "tip": "rev-parse --verify",
+    "force-delete": "branch -D --",
+    "delete": "branch -d --",
+    "contains": "branch --contains",
+}
 
-    def run(fragment):
-        command = next(c for c in note.split("`")[1::2] if fragment in c)
-        argv = command.split()
-        for name, value in values.items():
-            argv = [token.replace(name, value) for token in argv]
-        result = subprocess.run(argv, capture_output=True, text=True)
-        assert result.returncode == 0, (command, result.stderr)
+
+def _shell(command: str) -> subprocess.CompletedProcess:
+    """`command` exactly as printed, in the shell the message names: PowerShell on Windows, a POSIX shell elsewhere."""
+    if os.name == "nt":
+        argv = [shutil.which("pwsh") or "powershell", "-NoProfile", "-NonInteractive", "-Command", command]
+    else:
+        argv = ["sh", "-c", command]
+    return subprocess.run(argv, capture_output=True, text=True, encoding="utf-8")
+
+
+def _run_steps(note: str, root: Path, folder: Path, lane_id: str, base: str) -> None:
+    """The printed steps, each command copied out of the note and run as printed, in the order the note gives."""
+    assert "ready commands use PowerShell or POSIX quoting" in note and "not a ready command" not in note
+    printed = note.split("`")[1::2]
+    named = {key: next((c for c in printed if fragment in c), None) for key, fragment in _STEPS.items()}
+    assert all(any(fragment in c for fragment in _STEPS.values()) for c in printed), printed
+
+    def run(key):
+        result = _shell(named[key])
+        assert result.returncode == 0, (named[key], result.stdout, result.stderr)
         return result.stdout
 
-    assert str(folder) in run("worktree list --porcelain").replace("/", os.sep)
-    assert run("status --short --ignored") == ""
-    run("worktree remove --")
-    assert run("rev-parse --verify").strip() == base
-    run("branch -D --")
+    def listed():
+        records = [r.split("\n") for r in run("listing").replace("\r\n", "\n").split("\n\n") if r.strip()]
+        return {Path(r[0][9:]): r[1:] for r in records if r[0].startswith("worktree ")}
+
+    if (record := listed().get(folder)) is not None:  # "If it lists a checkout at the folder"
+        if any(field.startswith("locked") for field in record):
+            run("unlock")
+        assert run("status") == ""  # clean, with ignored files shown too
+        run("remove")
+    assert not any(f"branch refs/heads/lane/{lane_id}" in fields for fields in listed().values())
+    chosen = "force-delete" if run("tip").strip() == base else "delete"
+    run(chosen)
+    run("contains")
     assert not folder.exists() and not _lane_branch_present(root, lane_id)
 
 
@@ -173,21 +202,70 @@ def test_failed_add_keeps_checkout_created_by_other_store(tmp_path, monkeypatch,
     assert str(planned[0]) in error and "lane/race" in error and "may belong to another lane or store" in error
 
 
-def test_848_gap_race_keeps_the_other_stores_branch(tmp_path, monkeypatch, capsys):
+def test_848_gap_race_keeps_the_other_stores_branch_and_the_printed_steps_clear_it(tmp_path, monkeypatch, capsys):
     root, base = _repo(tmp_path)
-    real = cli._git_write
+    real, planned = cli._git_write, []
 
     def write(git_root, argv, **kwargs):
         if argv[:3] == ["worktree", "add", "-b"]:
+            planned.append(Path(argv[5]))
             assert _git_rc(root, "branch", "lane/race", base).returncode == 0  # another store's branch, no folder
             return 128, "", "fatal: a branch named 'lane/race' already exists"
         return real(git_root, argv, **kwargs)
 
     monkeypatch.setattr(cli, "_git_write", write)
     calls = _record_writes(monkeypatch, after_add=True)
-    assert _run_raw(_786_assign_args(root, base, "race"), root) == 2
-    assert _lane_branch_present(root, "race") and "lane/race" in _note(capsys.readouterr().err)
+    assert _assign(root, base) == 2
+    note = _note(capsys.readouterr().err)
+    assert _lane_branch_present(root, "race") and "lane/race" in note and not planned[0].exists()
+    assert "lists no checkout on the branch lane/race, run" in note  # the branch step hangs on the listing alone
     _no_removal(calls)
+    _run_steps(note, root, planned[0], "race", base)  # the listing shows no checkout, so no folder step is needed
+    monkeypatch.undo()
+    assert _assign(root, base) == 0
+
+
+def _timed_out(exc_text):
+    try:
+        raise subprocess.TimeoutExpired("git", 1)
+    except subprocess.TimeoutExpired as exc:
+        raise cli.GitWriteError(exc_text) from exc
+
+
+def test_848_a_timed_out_add_keeps_and_prints_the_same_steps_as_any_failure(tmp_path, monkeypatch, capsys):
+    root, base = _repo(tmp_path)
+    real, planned = cli._git_write, []
+
+    def write(git_root, argv, **kwargs):
+        if argv[:3] == ["worktree", "add", "-b"]:
+            assert real(git_root, argv, **kwargs)[0] == 0
+            planned.append(Path(argv[5]))
+            assert _git_rc(root, "worktree", "lock", "--reason", "initializing", "--", argv[5]).returncode == 0
+            _timed_out("injected add timeout")
+        return real(git_root, argv, **kwargs)
+
+    monkeypatch.setattr(cli, "_git_write", write)
+    calls = _record_writes(monkeypatch)
+    assert _assign(root, base) == 2
+    note = _note(capsys.readouterr().err)
+    _no_removal(calls)
+    assert "setup timed out" in note and "cannot tell" in note and "a new lane id" in note
+    assert "--ignored" in note and "removing it deletes ignored files" in note and "--force" not in note
+    _run_steps(note, root, planned[0], "race", base)
+    monkeypatch.undo()
+    assert _assign(root, base) == 0
+
+
+def test_848_a_timed_out_add_that_made_nothing_prints_no_note(tmp_path, monkeypatch, capsys):
+    root, base = _repo(tmp_path)
+
+    def write(git_root, argv, **kwargs):
+        _timed_out("injected add timeout before anything was made")
+
+    monkeypatch.setattr(cli, "_git_write", write)
+    assert _run_raw(_786_assign_args(root, base, "race"), root) == 2
+    error = capsys.readouterr().err
+    assert "injected add timeout" in error and "cleanup note" not in error and "kept" not in error
 
 
 def test_848_a_failed_add_that_left_nothing_does_not_talk_about_leftovers(tmp_path, monkeypatch, capsys):
