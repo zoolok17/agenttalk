@@ -2430,3 +2430,13 @@ body {
   .tc-meter-fill { transition: none; }
 }
 .tc-cap-warn { color: var(--warn); font-weight: 600; }
+
+body[data-tc-stale="1"] .tc-agent-card { --status-color: var(--gray) !important; }
+body[data-tc-stale="1"] .tc-detail-bigdot { --status-soft: var(--gray) !important; }
+body[data-tc-stale="1"] .tc-dot, body[data-tc-stale="1"] .tc-legend-dot,
+body[data-tc-stale="1"] .tc-node-dot, body[data-tc-stale="1"] .tc-stat-dot, body[data-tc-stale="1"] .tc-rail-live-dot { background: var(--gray) !important; color: var(--gray) !important; }
+body[data-tc-stale="1"] .tc-agent-status-row .tc-chip, body[data-tc-stale="1"] .tc-detail-sub .tc-chip, body[data-tc-stale="1"] .tc-sup-rows .tc-chip { color: var(--gray); background: var(--surface); }
+body[data-tc-stale="1"] .tc-meter-fill { opacity: .5; }
+body[data-tc-stale="1"] .tc-live-dot, body[data-tc-stale="1"] .tc-rail-live-dot, body[data-tc-stale="1"] .tc-dot.is-pulsing,
+body[data-tc-stale="1"] .tc-node-dot.is-pulsing, body[data-tc-stale="1"] .tc-detail-bigdot.is-pulsing,
+body[data-tc-stale="1"] .tc-edge.is-active, body[data-tc-stale="1"] .tc-feed-item.is-fresh { animation: none; }
