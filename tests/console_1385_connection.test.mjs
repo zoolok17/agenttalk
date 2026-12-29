@@ -11,8 +11,8 @@ function extract(name) {
   return source.slice(start, end);
 }
 
-function render(fresh) {
-  return new Function('fresh', `
+function render(fresh, rowKey = 'Reason') {
+  return new Function('fresh', 'rowKey', `
     function el(tag, cls, text) { return {text: text || '', children: [], appendChild(n) { this.children.push(n); }}; }
     let activeFresh = fresh;
     function stateFresh() { return activeFresh; }
@@ -23,7 +23,7 @@ function render(fresh) {
     function fetchThread() {}
     const lastState = {}, state = { sessionRid: 'one' }, threadCache = {}, threadNotFound = {};
     const leadChatData = {lead: 'lead', liveness: {state: 'live', reason: 'lead heartbeat is fresh'}};
-    const leadNode = {textContent: leadChatData.liveness.reason}, loading = {textContent: 'Loading transcript…'};
+    const leadNode = {textContent: rowKey === 'Reason' ? leadChatData.liveness.reason : 'stuck_suspected', previousElementSibling: {textContent: rowKey}}, loading = {textContent: 'Loading transcript…'};
     const document = {querySelector(s) { return s.startsWith('.tc-lead-status-card') ? leadNode : s.startsWith('.tc-transcript-card') ? loading : null; }};
     function serverNow() { return 0; } function updateDocumentTitle() {} function updateAges() {}
     function renderFreshness() {} function refreshHealthIfChanged() {}
@@ -32,7 +32,7 @@ function render(fresh) {
     ${extract('clockTick')}
     return { lead: leadChatLivenessCard(leadChatData), transcript: transcriptCard(), leadNode, loading,
       tick(value) { activeFresh = value; clockTick(); } };
-  `)(fresh);
+  `)(fresh, rowKey);
 }
 const text = node => [node.text, ...node.children.map(text)].join(' ');
 
@@ -54,4 +54,12 @@ test('open views update in place on loss and recovery', () => {
   view.tick(true);
   assert.equal(view.leadNode.textContent, 'lead heartbeat is fresh');
   assert.equal(view.loading.textContent, 'Loading transcript…');
+});
+
+test('a status card without a Reason row keeps its State through clock ticks', () => {
+  const view = render(true, 'State');
+  view.tick(false);
+  assert.equal(view.leadNode.textContent, 'stuck_suspected');
+  view.tick(true);
+  assert.equal(view.leadNode.textContent, 'stuck_suspected');
 });

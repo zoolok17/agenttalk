@@ -5229,7 +5229,7 @@
     updateAges();
     renderFreshness();   // a calm banner turns into a warning with no new response (#359)
     var leadReason = document.querySelector('.tc-lead-status-card .tc-lead-status-row:last-child .tc-lead-status-value');
-    if (leadReason && leadChatData && leadChatData.liveness && leadChatData.liveness.reason) leadReason.textContent = lastState && !stateFresh() ? leadChatData.liveness.reason.replace('lead heartbeat is fresh', 'lead heartbeat was fresh') : leadChatData.liveness.reason;
+    if (leadReason && leadReason.previousElementSibling && leadReason.previousElementSibling.textContent === 'Reason' && leadChatData && leadChatData.liveness && leadChatData.liveness.reason) leadReason.textContent = lastState && !stateFresh() ? leadChatData.liveness.reason.replace('lead heartbeat is fresh', 'lead heartbeat was fresh') : leadChatData.liveness.reason;
     var loading = document.querySelector('.tc-transcript-card .tc-empty-title');
     if (loading && (loading.textContent === 'Loading transcript…' || loading.textContent === 'Connection lost')) loading.textContent = lastState && !stateFresh() ? 'Connection lost' : 'Loading transcript…';
     // Flip the team-health summary when a poll outage ages state/attention past the
