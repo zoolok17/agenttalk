@@ -11466,7 +11466,7 @@ def _needs_operator_items(store: Store, for_agent: str, now, resolutions=None,
     from agenttalk import attention as A
     messages = store.valid_messages()
     if input_warnings is not None and _attention_messages_incomplete(store, messages):
-        input_warnings.append({"messages": "Messages could not be read; this list may be incomplete."})
+        input_warnings.append({"messages": "Some messages may not have been read; this list may be incomplete."})
     pending = A.operator_question_rows(store, messages, for_agent, now, resolutions=resolutions)
     return A.needs_operator_items(pending)
 
@@ -11778,10 +11778,10 @@ def cmd_attention(args: argparse.Namespace) -> int:
         print(json.dumps({**q, "items": rows, "for": for_agent}, ensure_ascii=False, indent=2))
         return 0
     _print_attention(rows, q["summary"], for_agent, q.get("warnings") or [])
-    if not any("messages" in w for w in input_warnings):
-        if not rows:
-            print("  (nothing needs the operator right now)")
-        print(f"  {q.get('operator_questions_pending', 0)} operator question(s) pending (including hidden cards)")
+    partial = " - counted from what could be read" if any("messages" in w for w in input_warnings) else ""
+    if not (rows or partial):
+        print("  (nothing needs the operator right now)")
+    print(f"  {q.get('operator_questions_pending', 0)} operator question(s) pending (including hidden cards){partial}")
     return 0
 
 
@@ -11807,8 +11807,8 @@ def _print_attention(rows: list[dict], summary: dict, for_agent: str | None,
     print(f"attention for {for_agent or '(no liaison configured)'}  "
           f"(active={summary.get('active_count', 0)}, "
           f"deferred={summary.get('deferred_count', 0)})")
-    if not any("messages" in w for w in warnings or []):
-        print(f"  {summary['kinds']['line']}")  # no counts of the unread (#1396)
+    partial = " - counted from what could be read" if any("messages" in w for w in warnings or []) else ""
+    print(f"  {summary['kinds']['line']}{partial}")
     for w in warnings or []:
         for msg in (w.values() if isinstance(w, dict) else [w]):
             print(f"  ! {msg}")
