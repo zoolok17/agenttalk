@@ -11129,10 +11129,15 @@ for (const [view, editing] of [['lead-chat', false], ['overview', true]]) {
   // Recovery: the banner goes away although the view is still not redrawn.
   mono += 1000; secs += 100;
   r = await poll([goodRoot], secs);
-  assert(!findByClass(freshbar, 'tc-fresh-banner') && freshbar.children.length === 0,
-    `${where}: banner left behind after recovery: ${collectText(freshbar)}`);
+  if (editing) {
+    assert(/Connection back.*leave the answer box/.test(collectText(freshbar)), `${where}: recovery notice`);
+    assert(r.bar.includes('Stale'), `${where}: old view must stay stale`);
+  } else {
+    assert(!findByClass(freshbar, 'tc-fresh-banner') && freshbar.children.length === 0,
+      `${where}: banner left behind after recovery: ${collectText(freshbar)}`);
+    assert(r.bar.includes('Healthy'), `${where}: recovered topbar: ${r.bar}`);
+  }
   assert(kept(), `${where}: recovery poll touched #main`);
-  assert(r.bar.includes('Healthy'), `${where}: recovered topbar: ${r.bar}`);
 }
 hooks.actionSession.enabled = false;
 document.activeElement = null;
@@ -11289,3 +11294,111 @@ hooks.state.sessionRid = null;
 """, encoding="utf-8")
     result = subprocess.run(["node", str(runner), str(instrumented)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize(
+    "scenario", ["lost", "views", "recovery", "ages", "kept", "css", "never", "overnight", "overnight-kept"]
+)
+def test_console_1385_stale_page(tmp_path: Path, scenario: str) -> None:
+    """Exercise the classic console with its existing fake DOM and no server."""
+    if shutil.which("node") is None:
+        pytest.skip("node is required for the stale page test")
+    if scenario == "css":
+        css = (Path(web.__file__).with_name("web_static") / "console.css").read_text(encoding="utf-8")
+        assert 'data-tc-stale' in css and '--status-color' in css
+        assert all(name in css[css.index('data-tc-stale'):] for name in
+                   ['tc-rail-live-dot', 'tc-node-dot', 'tc-stat-dot', 'tc-edge', 'animation', 'tc-meter'])
+        assert '@media (prefers-reduced-motion: reduce)' in css
+        assert '[data-theme="light"]' in css and '[data-theme="dark"]' in css
+        return
+    import inspect
+
+    harness = inspect.getsource(test_console_root_error_keeps_last_good_view_under_an_updating_banner)
+    harness = harness.split('runner.write_text(r"""', 1)[1].split('(async () => {', 1)[0]
+    harness = harness.replace(
+        'querySelector() { return null; }, querySelectorAll() { return []; },',
+        '''querySelector(s) { return s.startsWith('#topbar .') ? findByClass(topbar, s.slice(9)) : null; },
+        querySelectorAll(s) { const out = []; function visit(n) {
+          if (s === '[data-tc-age]' && n.getAttribute('data-tc-age') === '1') out.push(n);
+          for (const c of n.children || []) visit(c);
+        } visit(body); return out; },''',
+    )
+    harness = harness.replace(
+        "if (u === '/api/state') {",
+        "if (u === '/api/state') { if (stateBody === false) return Promise.resolve({ok:false});",
+    )
+    src = (Path(web.__file__).with_name("web_static") / "console.js").read_text(encoding="utf-8")
+    marker = "  // ------------------------------------------------------------ loops\n"
+    hooks = """  globalThis.__agenttalkConsoleTestHooks = {
+      state, fetchState, renderChrome, renderActiveView, actionSession, clockTick,
+      setAttention: function (data) { attentionData = data; }
+    };\n"""
+    instrumented = tmp_path / "stale-console.js"
+    instrumented.write_text(src.replace(marker, hooks + marker, 1), encoding="utf-8")
+    script = harness + "\nconst scenario = " + json.dumps(scenario) + r""";
+(async () => {
+  if (scenario === 'never') {
+    hooks.clockTick();
+    assert(!/as of|showing the team/i.test(collectText(freshbar)), 'no invented data time or team');
+    assert(!/as of/i.test(collectText(topbar)), 'no invented clock');
+    return;
+  }
+  hooks.state.filter = 'all';
+  await poll([goodRoot], 0);
+  const card = () => findByClass(main, 'tc-agent-hb');
+  const banner = () => collectText(freshbar);
+  if (scenario === 'ages') {
+    assert(card().textContent === '5s', 'initial card age');
+    mono += 5000; hooks.clockTick();
+    assert(card().textContent === '10s', `age did not advance: ${card().textContent}`);
+    hooks.state.view = 'agent'; hooks.state.selectedAgent = 'dev-one'; hooks.renderActiveView();
+    assert(collectText(main).includes('since 10s') && collectText(main).includes('10s ago'), 'agent ages');
+    return;
+  }
+  if (scenario === 'kept') {
+    mono += 61000; await poll([brokenRoot(['stale'])], 61);
+    assert(body.getAttribute('data-tc-stale') === '1', 'old kept root marked stale');
+    return;
+  }
+  if (scenario === 'overnight' || scenario === 'overnight-kept') {
+    mono += 86465000;
+    if (scenario === 'overnight-kept') await poll([brokenRoot(['stale'])], 86465);
+    hooks.clockTick();
+    assert(card(), 'missing card: ' + collectText(main));
+    assert(banner().includes('2026-10-05') && collectText(topbar).includes('2026-10-05')
+      && card().textContent.includes('2026-10-05'), 'old data needs date everywhere');
+    return;
+  }
+  mono += 65000; hooks.clockTick();
+  if (scenario === 'lost') {
+    assert(body.getAttribute('data-tc-stale') === '1', 'lost connection mark');
+    assert(banner().includes('Connection lost. Showing the team as of 14:52:10 UTC. Reconnecting'), banner());
+    assert(collectText(topbar).includes('as of 14:52:10 UTC'), collectText(topbar));
+    assert(card().textContent.includes('as of 14:52 UTC'), card().textContent);
+    assert(document.title.startsWith('Stale · '), document.title);
+  } else if (scenario === 'views') {
+    for (const view of ['flow','agent','sessions','gates','risk-register','ownership',
+      'lead-chat','learning','onboarding','attention']) {
+      hooks.state.view = view; hooks.renderChrome();
+      assert(banner().includes('Connection lost.'), `missing banner in ${view}`);
+    }
+  } else if (scenario === 'recovery') {
+    stateBody = false; await hooks.fetchState(); await flush();
+    assert(body.getAttribute('data-tc-stale') === '1', 'failed response must keep stale mark');
+    const form = makeNode('div'); form.className = 'tc-action-form';
+    const draft = makeNode('textarea'); draft.closest = () => form;
+    hooks.actionSession.enabled = true; document.activeElement = draft;
+    mono += 1000; await poll([goodRoot], 66);
+    assert(body.getAttribute('data-tc-stale') === '1', 'editing must keep stale mark');
+    assert(/Connection back.*leave the answer box/.test(banner()), banner());
+    assert(collectText(topbar).includes('Stale'), 'mark and top label must agree');
+    hooks.actionSession.enabled = false; document.activeElement = null;
+    mono += 1000; await poll([goodRoot], 67);
+    assert(body.getAttribute('data-tc-stale') === '0' && !banner(), 'recovery clears together');
+  }
+})().catch(e => { console.error(e); process.exitCode = 1; });
+"""
+    runner = tmp_path / "stale-test.js"
+    runner.write_text(script, encoding="utf-8")
+    completed = subprocess.run(["node", str(runner), str(instrumented)], capture_output=True, text=True, timeout=60)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
