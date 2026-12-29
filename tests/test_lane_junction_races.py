@@ -223,22 +223,28 @@ def _link_before_removal(monkeypatch, moved: list):
     monkeypatch.setattr(cli, "_git_write", git_write)
 
 
-def test_a_failed_assign_shows_only_the_guards_words_after_a_refusal(tmp_path, monkeypatch, capsys):
+def test_a_failed_assign_with_a_link_in_the_folders_place_says_not_to_remove_it_by_hand(tmp_path, monkeypatch, capsys):
+    """#848: a failed assign removes nothing. When a link stands where its checkout was, the person reads that the
+    folder must not be removed by hand, and no step to remove it."""
     monkeypatch.chdir(tmp_path)
     root, base = _lane_repo(tmp_path)
     moved: list = []
 
     def failing_save(store, data):
+        lane = Path(data["lanes"]["linked"]["worktree_path"])
+        moved.append(lane.with_name(lane.name[:8] + "-moved"))
+        os.rename(lane, moved[-1])
+        _link(lane, moved[-1])
         raise lane_mod.LaneError("injected save failure")
 
     monkeypatch.setattr(lane_mod, "save_lanes", failing_save)
-    _link_before_removal(monkeypatch, moved)
     with pytest.raises(AssertionError):
-        _assign_worktree(root, base, "refused")
+        _assign_worktree(root, base, "linked")
     err = capsys.readouterr().err
-    assert LINK_REFUSED in err and "branch kept: the worktree was not removed" in err
+    assert "branch kept:" in err and "nothing was removed; do not remove" in err, err
+    assert "by hand: it is, or holds, a link" in err, err
     assert "git -C" not in err and not any(advice in err for advice in REMOVAL_ADVICE), err
-    assert moved[0].is_dir()
+    assert moved[0].is_dir() and any(lane_mod._is_link(str(p)) for p in moved[0].parent.iterdir()), err
 
 
 def test_lane_gc_delete_shows_the_guards_words_and_no_removal_advice(tmp_path, monkeypatch, capsys):

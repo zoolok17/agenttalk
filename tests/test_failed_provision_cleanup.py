@@ -187,8 +187,8 @@ def test_848_the_undo_after_the_add_never_writes_and_reads_the_same_whatever_git
                 if listing is None:
                     return -1, ""
                 return 0, records + listing.format(t=target.as_posix(), r=root.as_posix(), a="a" * 40)
-            if argv == ["rev-parse", "--verify", "refs/heads/lane/ours^{commit}"]:
-                return (0, "a" * 40) if branch else (128, "")
+            if argv == ["rev-parse", "--verify", "--quiet", "refs/heads/lane/ours^{commit}"]:
+                return (0, "a" * 40) if branch else (1, "")  # what Git answers for a missing branch with --quiet
             return 1, ""  # symbolic-ref: not a link
 
         monkeypatch.setattr(cli, "_git", read)
@@ -212,7 +212,7 @@ def test_848_the_undo_after_the_add_never_writes_and_reads_the_same_whatever_git
         assert "cannot tell" in note and "a new lane id" in note and "\n" not in note
         assert "lists no checkout on the branch lane/ours, run" in note
         assert f"git -C {repo} branch -d -- lane/ours" in note
-        assert note.endswith("ready commands use PowerShell or POSIX quoting")
+        assert note.endswith("ready commands use PowerShell or POSIX quoting. On Windows, use PowerShell.")
 
 
 def test_unowned_branch_is_not_changed_or_reported_as_ours(tmp_path, monkeypatch):
@@ -358,7 +358,7 @@ def test_assignment_add_timeout_keeps_checkout_and_branch(tmp_path, monkeypatch,
             return 1, ""  # not set
         if argv == ["symbolic-ref", "-q", "refs/heads/lane/slow"]:  # #848: a link counts as taken
             return 1, ""
-        assert argv == ["rev-parse", "--verify", "refs/heads/lane/slow^{commit}"]
+        assert argv == ["rev-parse", "--verify", "--quiet", "refs/heads/lane/slow^{commit}"]
         return (0, "a" * 40) if state["branch"] else (1, "")
 
     class TimedOutGit:
@@ -497,9 +497,8 @@ def test_timeout_always_prints_conditional_unlock_and_never_mutates(tmp_path, mo
     assert target.exists() == present
     if present:
         assert (target / "precious.txt").read_bytes() == b"keep these bytes"
-    if not present and record == "unreadable":  # no folder and no branch Git can show: nothing left to talk about
-        assert note is None and captured == []
-        return
+    if not present and record == "unreadable":  # no folder, and Git cannot say whether the branch exists (#848)
+        assert "whether the branch lane/ours exists is not known, because Git could not say" in note
     assert len(captured) == 1
     templates, values, (commands, _) = captured[0]
     assert templates == [
@@ -532,7 +531,7 @@ def test_848_the_note_prints_no_command_that_rewrites_the_index_or_a_file(tmp_pa
     assert not [command for command in printed if any(word in command for word in writers)], printed
     half_made = (
         "if it refuses although your work is saved, the stopped setup may have left the checkout half made: leave it "
-        "as it is, use a new lane id, which works at once, and ask for help"
+        "as it is, use a new lane id, which helps only once the cause of the failure is gone, and ask for help"
     )
     assert (half_made in note) == timed_out
     assert "staged deletions" not in note and "rebuilds only the index" not in note
@@ -546,7 +545,8 @@ def test_timeout_note_explains_how_to_check_recovery_conditions(tmp_path, monkey
     assert "If it lists a checkout at " + cli.pc.line(str(target)) in note
     assert "if its record says locked and nothing runs in it" in note
     assert "which also lists ignored files" in note and "removing it deletes ignored files" in note
-    assert "cannot tell whether they are this setup's" in note and "a new lane id works at once" in note
+    assert "cannot tell whether they are this setup's" in note
+    assert "a new lane id helps only once the cause of the failure is gone" in note
     assert "succeeds and lists no checkout on the branch lane/ours, run" in note
     assert len(note.splitlines()) == 1
 

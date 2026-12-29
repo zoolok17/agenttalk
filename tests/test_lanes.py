@@ -8652,7 +8652,7 @@ def test_786_planted_half_initialized_checkout_is_left_as_it_is_and_a_new_id_wor
     if content == "edited-and-untracked":
         assert (wt / "src/core/a.py").read_bytes() == b"user work must survive the repair\n"
         assert (wt / "precious.txt").read_bytes() == b"untracked work must also survive\n"
-    recovered = _assign_worktree(root, base, lane_id + "-new")  # "a new lane id works at once"
+    recovered = _assign_worktree(root, base, lane_id + "-new")  # a new lane id, once the cause is gone
     assert Path(recovered["worktree_path"]).is_dir()
 
 

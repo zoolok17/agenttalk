@@ -5926,9 +5926,11 @@ def _prepare_worktrees_root(store, configured: str | None) -> Path:
     return root
 
 
-def _branch_exists(root, branch: str) -> bool:
-    rc, _out = _git(root, ["rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"])
-    return rc == 0 or _git(root, ["symbolic-ref", "-q", f"refs/heads/{branch}"])[0] == 0  # #848: a link counts too
+def _branch_exists(root, branch: str) -> bool | None:
+    """Whether the branch, or a link by that name (#848), exists; None when Git cannot say."""
+    rc, _out = _git(root, ["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"])
+    link = 0 if rc == 0 else _git(root, ["symbolic-ref", "-q", f"refs/heads/{branch}"])[0]
+    return True if 0 in (rc, link) else (False if rc == link == 1 else None)
 
 
 def _mint_worktree_path(root: Path, lane_id: str, base_sha: str) -> Path:
@@ -6012,10 +6014,13 @@ def _cleanup_failed_provision(
         return None
     # #848: after Git's add no look can tell our checkout and branch from another store's, so nothing is removed.
     branch, folder = lane_mod.lane_branch(lane_id), pc.line(str(created_path))
+    exists = True
     with contextlib.suppress(OSError):  # a folder that cannot be looked at counts as there
-        if not _lane_entry_present(created_path) and not _branch_exists(store.root, branch):
+        if not _lane_entry_present(created_path) and (exists := _branch_exists(store.root, branch)) is False:
             return None  # the add left nothing behind, also after a time-out
     waited = f"setup timed out; wait until no hook or checkout runs in {folder}; " if add_timed_out else ""
+    waited += (f"{folder} is not there, but whether the branch {pc.line(branch)} exists is not known, because Git "
+               "could not say; ") if exists is None else ""
     if kept := _lane_by_hand(str(created_path), ""):
         return "branch kept: " + waited + "nothing was removed; " + kept + which_branch(kept)  # no step beyond (#790)
     commands, command_note = ready(
@@ -6027,14 +6032,16 @@ def _cleanup_failed_provision(
     return ("branch kept: " + waited + "the setup failed after Git's add ran, so nothing was removed and no branch was "
         f"deleted; the failed setup is not recorded, and no lane records the checkout {folder} or the branch "
         f"{pc.line(branch)}, which may exist. agenttalk cannot tell whether they are this setup's: they may belong to "
-        "another lane or store, so look first; a new lane id works at once. To clear them by hand, run "
+        "another lane or store, so look first; a new lane id helps only once the cause of the failure is gone. To "
+        "clear them by hand, run "
         f"`{listing}`, which lists each checkout with its branch. If it lists a checkout at {folder}: if its record "
         f"says locked and nothing runs in it, run `{unlock}`; run `{status}`, which also lists ignored files, and "
         f"save any work outside the folder, because removing it deletes ignored files; then run `{remove}`"
         + ("; if it refuses although your work is saved, the stopped setup may have left the checkout half made: leave "
-           "it as it is, use a new lane id, which works at once, and ask for help" if add_timed_out else "")
+           "it as it is, use a new lane id, which helps only once the cause of the failure is gone, and ask for help"
+           if add_timed_out else "")
         + f". Once `{listing}` succeeds and lists no checkout on the branch {pc.line(branch)}, "
-        + branch_advice(commands, timeout=add_timed_out) + f"; {command_note}")
+        + branch_advice(commands, timeout=add_timed_out) + f"; {command_note}. On Windows, use PowerShell.")
 
 
 def _lane_checkout_folder(saved: str) -> str:
@@ -8672,6 +8679,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                         cleanup_branch = saved != json.loads(json.dumps(lane))
                         found = f"lane {lane_id} is " + ("not recorded" if cleanup_branch else "recorded, but its save "
                                 "may not have lasted; nothing was removed; check `agenttalk lane status`")
+                        if cleanup_branch and saved is not None:  # the earlier assignment is still recorded
+                            found = "the replacement was not saved. Check `lane status` for the earlier assignment"
                     except lane_mod.LaneError as read:
                         cleanup_branch = False
                         found = (f"whether lane {lane_id} is recorded is unknown, because the lane list cannot be read "

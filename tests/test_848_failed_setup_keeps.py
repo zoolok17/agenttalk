@@ -449,3 +449,52 @@ def test_842_addendum_the_failed_assign_undo_keeps_a_new_ignored_file(tmp_path, 
     kept = list((root / ".worktrees").glob("hooked-*/experiment-notes.log"))
     assert kept, capsys.readouterr().err
     assert kept[0].read_text(encoding="utf-8") == "only copy"
+
+
+# ------------------------------------------------------------------------ the maintainers' read at f9a484c4 (repairs)
+
+
+def test_848_a_failed_save_of_a_forced_reassign_names_the_earlier_assignment(tmp_path, monkeypatch, capsys):
+    """Repair 1: the earlier assignment is still recorded, so the text never says that the lane is not recorded."""
+    root, base = _repo(tmp_path)
+    assert _run_raw(_786_assign_args(root, base, "race"), root) == 0
+    earlier = lanes.load_lanes(Store(root))["lanes"]["race"]  # still active; its checkout and branch are cleared
+    assert _git_rc(root, "worktree", "remove", "--force", "--", earlier["worktree_path"]).returncode == 0
+    assert _git_rc(root, "branch", "-D", "lane/race").returncode == 0
+    _failing_save(monkeypatch)
+    assert _run_raw([*_786_assign_args(root, base, "race"), "--force"], root) == 2
+    error = capsys.readouterr().err
+    monkeypatch.undo()
+    assert "the replacement was not saved. Check `lane status` for the earlier assignment" in error, error
+    assert "lane race is not recorded" not in error, error
+    assert lanes.load_lanes(Store(root))["lanes"]["race"] == earlier
+
+
+def test_848_a_timed_out_add_says_when_git_cannot_say_whether_the_branch_exists(tmp_path, monkeypatch, capsys):
+    """Repair 2: no folder, and Git cannot answer for the branch: the note says that this is not known."""
+    root, base = _repo(tmp_path)
+    real_git = cli._git
+
+    def git(git_root, argv, **kwargs):
+        if any("refs/heads/lane/race" in part for part in argv):
+            return -1, ""
+        return real_git(git_root, argv, **kwargs)
+
+    def write(git_root, argv, **kwargs):
+        _timed_out("injected add timeout before anything was made")
+
+    monkeypatch.setattr(cli, "_git", git)
+    monkeypatch.setattr(cli, "_git_write", write)
+    assert _run_raw(_786_assign_args(root, base, "race"), root) == 2
+    note = _note(capsys.readouterr().err)
+    assert "setup timed out" in note and "whether the branch" in note and "is not known" in note, note
+
+
+def test_848_the_note_names_powershell_and_when_a_new_lane_id_helps(tmp_path, monkeypatch, capsys):
+    root, base = _repo(tmp_path)
+    _failing_save(monkeypatch)
+    assert _assign(root, base) == 2
+    note = _note(capsys.readouterr().err)
+    assert "On Windows, use PowerShell." in note, note
+    assert "a new lane id helps only once the cause of the failure is gone" in note, note
+    assert "works at once" not in note, note
