@@ -1106,7 +1106,7 @@ def _gather_status(store: Store) -> dict:
             ttl_seconds=health_timing["ttl_seconds"],
             heartbeat_skew_seconds=health_timing["heartbeat_skew_seconds"],
         )
-        cursor = store.cursor(a)
+        cursor, cursor_error = store.cursor_unknown(a)
         # Same exclusive-cursor semantics as Store.messages_for/unread_for
         # (`since_id and m.id <= since_id` excluded), just computed against
         # the ONE shared, already-validated `by_recipient` grouping instead
@@ -1117,7 +1117,8 @@ def _gather_status(store: Store) -> dict:
             "name": a,
             "role": roles.get(a),
             "cursor": cursor or None,
-            **store_mod.unread_counts(agent_msgs, a, cursor),
+            **({"cursor_error": cursor_error} if cursor_error else {}),
+            **store_mod.unread_counts(agent_msgs, a, cursor or ""),
             "heartbeat": heartbeat_iso,
             "last_seen_seconds": (round(last_seen_s, 3)
                                   if last_seen_s is not None else None),
@@ -2117,7 +2118,7 @@ def _thread_warnings(
     # roster agent. Group once, hand every agent the same pre-grouped dict.
     grouped = th.group_messages_by_request_id(msgs)
     for a in roster:
-        rows = th.derive_threads(msgs, agent=a, cursor=store.cursor(a), now=now,
+        rows = th.derive_threads(msgs, agent=a, cursor=store.cursor_unknown(a)[0] or "", now=now,
                                  closed_rids=_closed_rids(store, a),
                                  retired=set(store.retired_agents()),
                                  grouped=grouped)
@@ -2514,7 +2515,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"reply-refused: {payload['reply_refused_count']} answer(s) not confirmed as sent "
               "(see `agenttalk reply-refusal list`; draft bytes preserved, resolvable)")
     for a in payload["agents"]:
-        cursor = a["cursor"] or "(none)"
+        cursor = a["cursor"] or ("(unknown)" if a.get("cursor_error") else "(none)")
         if a["heartbeat"] is None:
             seen = "(no heartbeat)"
         else:

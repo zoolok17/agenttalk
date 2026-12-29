@@ -978,4 +978,11 @@ test('errors-as-data on the very first attention read says cannot read, with no 
   assert.equal(classOf(stream(dom), 'c2-card').length, 0);
 });
 
+test('the affected roster row says its read position is unknown', async () => {
+  const broken = { ...agent(LEAD), cursor_error: 'locked' };
+  const srv = server({ roots: () => [root({ project_id: 'proj-a', operator_facing: LEAD, agents: [broken] })] });
+  const { dom } = await boot(srv);
+  assert.ok(all(rail(dom)).includes('Read position unknown; messages shown as unread.'));
+});
+
 run();

@@ -80,7 +80,7 @@ def test_completed_turn_is_not_redriven_after_position_error(tmp_path, monkeypat
         status = run_on_path.last_gate.status()
         assert status["agent"] == "beta" and status["status"] == "BLOCKED"
         assert "reading position" in status["reason"] and "start the agent again" in status["reason"]
-    assert not delays
+    assert bool(delays) == run_on_path.checked
     locked[0] = False
     args = {"only_request_id": msg.meta.get("request_id")} if scoped else {}
     recovered = run_on_path(

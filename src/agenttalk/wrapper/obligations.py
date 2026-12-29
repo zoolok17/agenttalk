@@ -6025,7 +6025,9 @@ class DetectionCommitGate:
 
     def _cursor_projection_is_complete(self, record: dict) -> bool:
         try:
-            return recv_api.consume_boundary_complete(self.store, self.agent, record)
+            def check():
+                return recv_api.consume_boundary_complete(self.store, self.agent, record)
+            return getattr(self, "_wait_for_cursor", lambda step: step())(check)
         except CursorUnreadable:
             self._record_disposition_block(reason=CURSOR_POSITION_UNREADABLE)
             return False

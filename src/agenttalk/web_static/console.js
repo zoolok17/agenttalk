@@ -2031,6 +2031,7 @@
     if (a.groups && a.groups.length) roleParts.push(a.groups.join(', '));
     else if (a.group) roleParts.push(a.group);
     card.appendChild(el('div', 'tc-agent-role', roleParts.join(' · ')));
+    if (a.cursor_error) card.appendChild(el('div', 'tc-agent-role', 'Read position unknown; messages shown as unread.'));
 
     // Runtime identity (v0.75.1): "<CLI> · <Model>" + a small effort chip.
     // Omitted entirely when the model is unknown (absent-not-null), matching

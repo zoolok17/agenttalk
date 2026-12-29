@@ -9372,7 +9372,7 @@ class Store:
 
     def read_stand_down_status(self, agent: str) -> dict | None:
         """The honoured release that is still unread (the agent has stood down behind a held head), or None."""
-        cursor = self.cursor(agent) or ""
+        cursor = self.cursor_unknown(agent)[0] or ""
         rows = [r for r in self._read_stand_down(agent) if r["id"] > cursor]
         if not rows:
             return None

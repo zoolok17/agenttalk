@@ -492,7 +492,7 @@
     var view = {
       name: name, short: short, runtime: runtimeOf(agent), avatarFile: avatarFile(name, agent.role),
       state: 'unknown', tone: 'dim', line: '', cap: '', title: name,
-      candidate: false, stuck: null, aside: null, healthStale: lk !== null
+      candidate: false, stuck: null, aside: null, healthStale: lk !== null, cursorUnknown: !!agent.cursor_error
     };
 
     function setState(state, line) { view.state = state; view.tone = TONE[state]; view.line = line; }

@@ -1521,9 +1521,12 @@ def test_cursor_rejects_torn_id_biasing_to_duplicate(tmp_path: Path) -> None:
     s.init(["alpha"])
     cp = s.state_dir / "alpha.cursor"
     cp.write_text("20260619-114133-097", encoding="utf-8")  # truncated id (a prefix)
-    assert s.cursor("alpha") == ""                          # treated as no-cursor
+    with pytest.raises(ValueError):
+        s.cursor("alpha")
     cp.write_text("garbage not an id", encoding="utf-8")
-    assert s.cursor("alpha") == ""
+    with pytest.raises(ValueError):
+        s.cursor("alpha")
+    cp.write_text("", encoding="utf-8")
     # a VALID id round-trips
     msg = s.send(sender="alpha", recipient="alpha", body="x")
     s.advance_cursor("alpha", msg.id)

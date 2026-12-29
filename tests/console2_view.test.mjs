@@ -55,6 +55,11 @@ test('ageSeconds: ISO and epoch input, never negative, null when unparseable', (
 
 // ---------------------------------------------------------------- roster rows
 
+test('unreadable read position is identified on the affected agent', () => {
+  assert.equal(view({ ...agent(NAME, { state: 'idle_waiting' }), cursor_error: 'locked' }).cursorUnknown, true);
+  assert.equal(view(agent(NAME, { state: 'idle_waiting' })).cursorUnknown, false);
+});
+
 test('idle agent: grey, resting, with how long', () => {
   const v = view(agent('claude-agenttalk-frontend-dev', { state: 'idle_waiting', since: 2400 }));
   assert.deepEqual([v.state, v.tone, v.line], ['idle', 'dim', 'Idle \u00b7 40m']);

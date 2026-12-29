@@ -197,7 +197,7 @@ def check(
                 by_recipient[msg.recipient].append(msg)
 
         for agent in agents:
-            cursor = store.cursor(agent)
+            cursor = store.cursor_unknown(agent)[0] or ""
             rows = th.derive_threads(
                 messages,
                 agent=agent,

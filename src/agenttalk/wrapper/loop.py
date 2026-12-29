@@ -972,6 +972,8 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
     ``AGENTTALK_STOP_RETRIES_AT_LIMIT`` once (on unless ``0``); False restores the retry behaviour
     exactly."""
     stamp = heartbeat if heartbeat is not None else (lambda: store.write_heartbeat(agent))
+    if commit_gate is not None and hasattr(commit_gate, "_cursor_projection_is_complete"):
+        commit_gate._wait_for_cursor = lambda step: _read_position_patiently(step, stamp, sleep, clock)
     gate_generation = getattr(commit_gate, "fence", None)
     wait_token = (
         wrapper_generation or gate_generation or uuid.uuid4().hex
@@ -1284,7 +1286,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 gate_resolution,
                 expected_revision=gate_resolution.ledger_revision,
             )
-            committed = recv_api.consume_boundary_complete(store, agent, rec)
+            committed = _read_position_patiently(lambda: recv_api.consume_boundary_complete(store, agent, rec),
+                                                 stamp, sleep, clock)
             if committed:
                 _runtime_idle()
             return committed
@@ -2601,6 +2604,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         head_id = record.get("id")
         if (store.attempt_record(agent, head_id) or {}).get("turn_finished_at"):
             if _commit(record, legacy_gate_resolution):
+                missing_answer.notify(store, agent, record, gate=legacy_gate_resolution,
+                                      told=record.get("warned"), sleep=sleep)
                 store.clear_attempt(agent, head_id)
             continue
         waiting = unsaved_waits.get(head_id) or store.attempt_record(agent, head_id) or {}
@@ -3361,6 +3366,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
             continue
         if commit_gate is None and (store.attempt_record(agent, record.get("id")) or {}).get("turn_finished_at"):
             recv_api.commit(store, agent, record)
+            missing_answer.notify(store, agent, record, told=record.get("warned"), sleep=sleep)
             _runtime_idle()
             return turns + 1
         legacy_gate_resolution = None
@@ -3774,7 +3780,9 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                     retained,
                     expected_revision=retained.ledger_revision,
                 )
-                if not recv_api.consume_boundary_complete(store, agent, record):
+                if not _read_position_patiently(
+                    lambda record=record: recv_api.consume_boundary_complete(store, agent, record), _stamp, sleep, clock
+                ):
                     _stamp()
                     sleep(fail_sleep)
                     fail_sleep = min(max_idle_interval, fail_sleep * 2.0)

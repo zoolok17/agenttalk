@@ -1089,6 +1089,7 @@
     text.appendChild(el('div', 'c2-agent-name', r.short));
     text.appendChild(el('div', 'c2-agent-line tone-' + r.tone, r.line));
     if (r.turnText) text.appendChild(el('div', 'c2-meta', r.turnText));
+    if (r.cursorUnknown) text.appendChild(el('div', 'c2-meta', 'Read position unknown; messages shown as unread.'));
     row.appendChild(text);
     if (r.cap) row.appendChild(el('span', 'c2-agent-cap tone-bad', r.cap));
     return row;
