@@ -3,7 +3,6 @@ wrapped agent's turns."""
 
 import contextlib
 import io
-import itertools
 import json
 import re
 from pathlib import Path
@@ -16,8 +15,9 @@ from agenttalk.store import Store
 # task, review or proposal not yet read still gets one. #1165: a question sent back to a group keeps the turn, and is
 # handed out again. #1019: a turn that leaves its request unanswered tells the asker in a note; a replaced task gets
 # none. #287: who left cannot answer or be answered; who sent a request back and left still leaves the asker told to
-# answer; a group cancel stops at the first who left. #1386: no note or turn back for a request sent again after an
-# answer; one sent twice before it is handed out twice. No issue: after a question sent back the canceller gets a copy
+# answer; a group cancel reaches all who are still here. #1386: a request sent again is followed like a first one; one
+# sent twice before it is read is handed out twice, each with its note; an answer or a send-back ends those notes for
+# the copies already sent. No issue: after a question sent back the canceller gets a copy
 # too; a review sent back unread is still handed out; a second replacement, or work order under one number, is refused.
 # Not followed, so it shows as a difference: in story 490 of `skipped` a clarification is still handed out although its
 # question was withdrawn after it. It costs one needless turn and loses nothing; not repaired now.
@@ -134,6 +134,7 @@ class Answers(Team):
             covered = item["rid"] == rid and not item.get("second")
             covered = covered and not (seen_again and item["what"] != "reply")
             item["answered"] = item.get("answered") or covered
+            item["quiet"] = item.get("quiet") or item["rid"] == rid  # nor a note for a copy answered before it was read
         self.sent(r["asker"], rid, "reply", who, ANSWER[r["kind"]][1], out)
 
     def back(self, rid: str, who: str) -> None:
@@ -144,7 +145,7 @@ class Answers(Team):
             for item in self.inbox[who]:
                 item["answered"] = item.get("answered") or (item["rid"] == rid and not item.get("second"))
         for item in self.inbox[who]:  # no note for a copy that was sent back before it was read
-            item["quiet"] = item.get("quiet") or (item["rid"] == rid and r["kind"] != "question")
+            item["quiet"] = item.get("quiet") or (item["rid"] == rid and not (r["group"] and r["kind"] == "question"))
         self.sent(r["asker"], rid, "reply", who, BACK[r["kind"]][1], out)
         r.setdefault("asked", {})[who] = re.search(r"^ +id +(\S+)", out, re.M).group(1)
 
@@ -193,8 +194,6 @@ class Answers(Team):
         self.sent(to, rid, "request", r["asker"], r["kind"], out)
         self.inbox[to][-1]["follows"] = state != "owes"  # after a response, threads shows it as news to read first
         self.inbox[to][-1]["second"] = state == "owes"
-        # #1386: no note for a copy sent after an answer, or after this review was once sent back
-        self.inbox[to][-1]["quiet"] = state != "owes" or (to in r.get("asked", {}) and r["kind"] != "question")
 
     def cleanup(self) -> None:
         self.run("compact", "--keep-count", "0", "--keep-age-days", "0")
@@ -396,22 +395,13 @@ class Skipped(Answers):
         }[action]
         self.refused(why, *argv)
 
-    def cancel_left(self, rid: str) -> None:  # #287: told one after the other, up to the first who left
+    def cancel_left(self, rid: str) -> None:  # #287: all who are still here are told; with none, it is refused
         r = self.requests[rid]
-        told = list(itertools.takewhile(lambda to: to in self.present, r["to"]))
-        self.refused(RETIRED, "rescind", "--from", r["asker"], "--to-request", rid)
-        r["cancelled"] = bool(told)
-        for to in told:
-            self.sent(to, rid, "cancel", r["asker"], "rescind")
-        got = sorted(m.recipient for m in Store(self.root).valid_messages()
-                     if m.kind == "rescind" and m.meta.get("request_id") == rid)
-        if got != sorted(told):
-            self.wrong.append(f"group cancel: record tells {sorted(told)}, agenttalk told {got}")
+        if set(r["to"]) & set(self.present):
+            self.cancel(rid)
+        else:
+            self.refused(RETIRED, "rescind", "--from", r["asker"], "--to-request", rid)
 
-    def again_back(self, rid: str) -> None:  # #1386: handed out, but no turn back and no note
-        r = self.requests[rid]
-        to = next(iter(r["to"]))
-        _, out, _ = self.run(*self.opener(rid, r["asker"], to, r["kind"]))
-        self.sent(to, rid, "request", r["asker"], r["kind"], out)
-        self.inbox[to][-1].update(second=True, quiet=True)
-        self.turn(to)
+    def again_back(self, rid: str) -> None:  # #1386: the turn goes back to the reviewer
+        self.again(rid)
+        self.turn(next(iter(self.requests[rid]["to"])))
