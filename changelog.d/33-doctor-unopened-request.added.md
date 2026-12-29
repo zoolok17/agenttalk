@@ -8,8 +8,8 @@
   silent "all right": a started program that ended, a missing or unreadable wrapper record, a check that cannot
   tell, a record that changed while it was checked, and a missing or unreadable sign of life. A read position or a
   read mark that cannot be read, or that does not hold a message id, never counts as "opened": each request it would
-  decide is "unknown" with its age, whatever else doctor sees. If the messages could not all be read, the whole check
-  says "unknown". Doctor never says an agent is dead. Before, an unopened request to a stopped agent went unnoticed
+  decide is "unknown" with its age, whatever else doctor sees. If the messages could not all be read, or were not read
+  at all because the team list could not be read, the whole check says "unknown". Doctor never says an agent is dead. Before, an unopened request to a stopped agent went unnoticed
   until someone looked.
   - The new line appears only when a request needs a look, so a healthy project's `doctor` output is unchanged. In
     `doctor --json` it is one more entry in `checks`, named `unopened_requests`, with `data.named` and

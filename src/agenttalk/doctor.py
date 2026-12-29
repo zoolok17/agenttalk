@@ -3087,6 +3087,9 @@ def _check_unopened_requests(store: Store, valid, now: datetime | None = None) -
             valid = store.valid_messages()
             if any(reason.startswith("cannot read file: ") for _, _, reason in valid.raw_scan[1]):
                 raise ValueError("a message file could not be read")
+            if not any(valid.raw_scan) and store.messages_dir.is_dir() and any(  # a failed roster read scans nothing
+                    p.suffix == ".json" for p in store.messages_dir.iterdir()):
+                raise ValueError("the message history was not scanned")
         now, sup_path = now or datetime.now(timezone.utc), store.dir / "supervisor.json"
         limit, config = deadman.resolve_options(store)["threshold_seconds"], (
             sup.load_supervisor_config(sup_path) if sup_path.exists() else {})

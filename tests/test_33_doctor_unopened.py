@@ -297,6 +297,30 @@ def test_a_fallback_read_that_recurses_too_deep_is_unknown(team):
     assert check is not None and check.status == "warn" and "(RecursionError)" in check.details
 
 
+def test_a_fallback_read_that_scanned_nothing_is_unknown_not_empty(team, monkeypatch):
+    """Codex read r5, P1: when the first roster read fails, the fallback scans no message and returns an empty
+    history; the roster read recovers for the rest of the check, which must still say unknown, not stay silent."""
+    _ask(team)
+    real, calls = team.load_config, []
+
+    def load_config():
+        calls.append(True)
+        if len(calls) == 1:
+            raise OSError("injected roster read failure")
+        return real()
+
+    monkeypatch.setattr(team, "load_config", load_config)
+    check = doctor._check_unopened_requests(team, None, now=datetime.now(timezone.utc) + LATER)
+    assert calls and team.load_config().get("agents"), "the injected failure fired and the roster read recovers"
+    assert check is not None and check.status == "warn" and "unknown" in check.details
+
+
+def test_a_fallback_read_of_an_empty_history_stays_silent(team):
+    """The control: a history with no message file is scanned in full, so nothing is owed and nothing is said."""
+    assert not any(team.messages_dir.glob("*.json"))
+    assert doctor._check_unopened_requests(team, None, now=datetime.now(timezone.utc) + LATER) is None
+
+
 def test_without_a_shared_read_the_check_reads_for_itself(team):
     msg = _ask(team)
     later = datetime.now(timezone.utc) + LATER
