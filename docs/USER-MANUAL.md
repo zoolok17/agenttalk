@@ -481,13 +481,15 @@ cover every kind of entry, and the total still counts all entries. On the two pa
 to it.
 
 An automatic notice about a failed message is not counted as a question. When the records cannot tell a notice from a
-question, it counts as a question. One fault normally shows once: the notice stands behind the failed message's entry,
-and a "could not start" notice behind the held agent's entry. If sending the answer to a notice fails, the notice
+question, it counts as a question. One fault normally shows once: the notice stands behind the failed message's entry.
+A "stopped on a message" notice stands behind the held agent's entry. The notice that an agent could not start at all
+shows beside the held agent's entry. If sending the answer to a notice fails, the notice
 appears in the list by itself until the answer is sent; repeat `agenttalk dead-letter resolve` to send it. A message
 that was reported while it was still failing, and was set aside later, can show twice: once as the failed message and
 once as that earlier notice.
 
-An entry whose age is unknown stands after the entries of the same severity whose age is known.
+Where everything else that orders the list is equal, an entry whose age is unknown stands after those whose
+age is known.
 
 Start the message browser view:
 

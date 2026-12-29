@@ -47,8 +47,7 @@ def _full_reads(monkeypatch) -> list:
     original = Store._scan_messages_with_paths
 
     def counted(self, *args, **kwargs):
-        if kwargs.get("paths") is None:
-            reads.append(1)
+        reads.append(1)
         return original(self, *args, **kwargs)
 
     monkeypatch.setattr(Store, "_scan_messages_with_paths", counted)
@@ -127,6 +126,54 @@ def test_a_missing_message_folder_is_an_error_not_an_empty_list(tmp_path):
     bus.messages_dir.rmdir()
     assert _list(bus)["errors"]
     assert _chat(bus)["error"] == "lead_chat_unavailable"
+
+
+def _listings(monkeypatch, bus: Store) -> list:
+    listed: list = []
+    iterdir = Path.iterdir
+
+    def counted(self):
+        if self == bus.messages_dir:
+            listed.append(1)
+        return iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", counted)
+    return listed
+
+
+def test_the_folder_is_listed_once_for_a_request_and_not_at_all_when_no_slot_is_free(tmp_path, monkeypatch):
+    bus = _project(tmp_path)
+    _ask(bus)
+    listed = _listings(monkeypatch, bus)
+    for request in (_list, _chat):
+        listed.clear()
+        request(bus)
+        assert len(listed) == 1, request.__name__
+    monkeypatch.setattr(web, "_SCAN_WAIT_TIMEOUT_SECONDS", 0.01)
+    slots = web._scan_semaphore(bus)
+    for _ in range(web._SCAN_CONCURRENCY_LIMIT):
+        assert slots.acquire(blocking=False)
+    for request in (_list, _chat):
+        listed.clear()
+        with pytest.raises(web.ScanBusy):
+            request(bus)
+        assert listed == [], request.__name__
+
+
+@pytest.mark.parametrize("request_of", [_list, _chat])
+def test_a_folder_that_goes_while_the_request_waits_for_its_turn_is_an_error(tmp_path, monkeypatch, request_of):
+    bus = _project(tmp_path)
+    _ask(bus)
+    turn = web._acquire_scan_slot
+
+    def gone_while_waiting(store):
+        if bus.messages_dir.exists():
+            bus.messages_dir.rename(tmp_path / "aside")
+        return turn(store)
+
+    monkeypatch.setattr(web, "_acquire_scan_slot", gone_while_waiting)
+    payload = request_of(bus)
+    assert payload.get("errors") or payload.get("error") == "lead_chat_unavailable", payload
 
 
 def test_a_reading_that_fails_is_an_error_not_an_empty_list(tmp_path, monkeypatch):

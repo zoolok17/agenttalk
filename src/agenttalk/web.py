@@ -985,7 +985,7 @@ def _acquire_scan_slot(store: Store):
         sem.release()
 
 
-def _scan_and_validate_bounded(store: Store, cfg: dict):
+def _scan_and_validate_bounded(store: Store, cfg: dict, listed=False):
     """Run the raw disk scan AND its validation inside ONE permit scope
     (#246 final round).
 
@@ -999,7 +999,7 @@ def _scan_and_validate_bounded(store: Store, cfg: dict):
     slot across both the scan and the validation (no nested acquisition -
     this is the ONLY place that acquires for this call) closes that gap."""
     with _acquire_scan_slot(store):
-        rows, invalid = store._scan_messages_with_paths()
+        rows, invalid = store._scan_messages_with_paths(paths=list(store.messages_dir.iterdir()) if listed else None)
         return _snapshots.validate_scanned_rows(store, cfg, rows, len(invalid))
 
 
@@ -1104,7 +1104,7 @@ def _closed_rids_for(store: Store, agent: str) -> dict[str, str | None]:
     return th.closed_rids(store, agent)
 
 
-def _validated_for_state(store: Store, cfg: dict) -> tuple[list[Message], int]:
+def _validated_for_state(store: Store, cfg: dict, listed=False) -> tuple[list[Message], int]:
     """Synchronous composition callers share the worker's canonical validator.
 
     The raw disk scan runs under the per-store-root concurrency bound (see
@@ -1118,8 +1118,10 @@ def _validated_for_state(store: Store, cfg: dict) -> tuple[list[Message], int]:
     another (#246 recast). The scan AND the validation now share ONE permit
     scope (see ``_scan_and_validate_bounded``, #246 final round) - validation
     used to run after the slot was released and could itself run unbounded.
+    With ``listed`` (the needs-you list and the lead chat, #251) the message folder is listed once, inside the slot, and
+    a folder that is missing or cannot be listed is an error: the scan by itself would answer "no messages".
     """
-    valid_rows, rejects = _scan_and_validate_bounded(store, cfg)
+    valid_rows, rejects = _scan_and_validate_bounded(store, cfg, listed)
     return [message for message, _path in valid_rows], rejects
 
 
@@ -3032,9 +3034,8 @@ def _web_needs_operator(store: Store, for_agent: str, messages=None, resolutions
     now = datetime.now(timezone.utc)
     cfg = store.load_config()
     msgs = _validated_for_state(store, cfg)[0] if messages is None else messages
-    return _attention.operator_question_rows(
-        store, sorted(msgs, key=lambda m: m.id), for_agent, now, prompt=_attention_prompt_excerpt,
-        resolutions=resolutions)
+    return _attention.operator_question_rows(store, sorted(msgs, key=lambda m: m.id), for_agent, now,
+                                             prompt=_attention_prompt_excerpt, resolutions=resolutions)
 
 
 _HEALTH_REASON_DETAILS = {
@@ -3145,8 +3146,7 @@ def build_attention(desc: RootDescriptor,
             for_agent = store.operator_facing() or store.sole_lead()
         except Exception:  # noqa: BLE001 — a corrupt root can't resolve a liaison
             for_agent = None  # needs_operator source skips cleanly when None
-        next(store.messages_dir.iterdir(), None)  # a folder that cannot be listed is an error, not an empty list (#251)
-        messages = _validated_for_state(store, cfg)[0]  # one fresh reading for every source
+        messages = _validated_for_state(store, cfg, listed=True)[0]  # one fresh reading for every source
         disps, _problems = _attention.read_dispositions(store)  # one reading for both decisions about a notice (#267)
         items = _collect_web_attention_items(store, roster, for_agent, messages, disps)
         queue = _attention.build_queue(items, disps,
@@ -3176,9 +3176,8 @@ def build_attention(desc: RootDescriptor,
                 # convention the risk register already uses.
                 "age_unknown": bool(it.get("age_unknown")),
                 "human_can_unblock_now": bool(it.get("human_can_unblock_now")),
+                **({"notice": True} if "notice" in it else {}),  # the pages' jump to a question skips it (#267)
             }
-            if "notice" in it:  # a wrapper's own notice: the pages' jump to a question skips it (#267)
-                entry["notice"] = True
             if src == _attention.SOURCE_STUCK_QUESTION and it.get("why_it_matters") == "compliance breaker tripped":
                 entry["detail"] = _operator_command_str(it.get("recommendation"))
             if src == _attention.SOURCE_PROCESS_TREE_HOLD and it.get("supervisor_state"):
@@ -4300,8 +4299,7 @@ def build_lead_chat(desc: RootDescriptor, *, limit: int = _LEAD_CHAT_LIMIT) -> d
         operator, lead = store.lead_chat_identities()
         request_id = store.lead_chat_request_id(operator=operator, lead=lead)
         liveness = store.lead_chat_liveness(lead=lead)
-        next(store.messages_dir.iterdir(), None)  # a folder that cannot be listed is not a chat without messages (#251)
-        messages = _validated_for_state(store, _safe_load_config(store))[0]  # one fresh reading
+        messages = _validated_for_state(store, _safe_load_config(store), listed=True)[0]  # one fresh reading
         payload.update({
             "operator": operator,
             "lead": lead,

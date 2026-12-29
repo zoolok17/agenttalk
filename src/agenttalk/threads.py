@@ -392,9 +392,8 @@ def wrapper_notice_has_canonical_row(store, meta: dict, sender: str, resolutions
             # A resolved card is not listed: a notice still pending then, with its answer unsent, stands alone.
             return any(
                 d.get("agent") == sender and d.get("message_id") == dl_id
-                and not A.dead_letter_resolved_for_state(
-                    store, agent=sender, message_id=dl_id, source_hash_value=A.dead_letter_entry_source_hash(d),
-                    events=resolutions)
+                and not A.dead_letter_resolved_for_state(store, agent=sender, message_id=dl_id, events=resolutions,
+                                                         source_hash_value=A.dead_letter_entry_source_hash(d))
                 for d in store.list_dead_letters(sender)
             )
     except (OSError, ValueError):
