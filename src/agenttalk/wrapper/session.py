@@ -25,6 +25,7 @@ import shutil
 import uuid
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime, timezone
+from typing import get_args, get_type_hints
 
 from .. import capacity
 from ..store import _refuse_without_hard_links
@@ -551,7 +552,9 @@ def load_session(store, agent: str, cli: str) -> SessionState:
     if cli == "copilot" or path.exists():  # exists() also says no when the access is denied
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-            if cli == "copilot" and not (isinstance(data, dict) and data.get("cli") and isinstance(data["cli"], str)):
+            types = get_type_hints(SessionState)
+            if cli == "copilot" and not (isinstance(data, dict) and data.get("cli") and all(
+                    type(data[k]) in (get_args(kind) or (kind,)) for k, kind in types.items() if k in data)):
                 raise ValueError("no session record")
             return _state_from_record(data)
         except (ValueError, OSError, TypeError, RecursionError) as exc:  # #871: too deeply nested is corrupt too

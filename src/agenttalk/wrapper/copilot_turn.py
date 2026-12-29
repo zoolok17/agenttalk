@@ -12,6 +12,7 @@ working folder is never marked as trusted: Copilot then skips the project's own 
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
 import os
 import shutil
@@ -105,7 +106,7 @@ class CopilotStart:
         self._proc = None
         self._job: git_job.GitJob | None = None
         self._made: os.stat_result | None = None  # which folder this start made and has not removed yet
-        self._used = self._login_error = self.too_long = False
+        self._used = self._login_error = self.too_long = self.late = False  # late: see _in_time
         self._no_model_call: list[bool] = []  # one for each result line
         self.problem = ""  # a set-up problem: the turn did not take place, and the user has to do something
         self.gone = True  # nothing of this start is alive any more; False also when that is not known
@@ -341,7 +342,7 @@ def _answer(store, agent, request_id, state, argv, taken, *, max_wall: float, ma
         session.save_session(store, agent, state)
         store.record_attempt_start(agent, record, attempt_id=attempt_id, at=loop._iso_now(), ledger=ledger)
         outcome, start = _one_turn(store, agent, record, draft, state, argv, stream_options or {}, drive_options)
-        code, reason = _end_of_turn(store, agent, offered, draft, outcome, start, before)
+        code, reason = _end_of_turn(store, agent, offered, draft, outcome, start, before, sleep)
         if code is not None:
             return code, reason
         _say(f"attempt {tried + 1} of {max_attempts} gave no answer: {reason}")
@@ -349,14 +350,15 @@ def _answer(store, agent, request_id, state, argv, taken, *, max_wall: float, ma
             sleep(5 * (tried + 1))
 
 
-def _end_of_turn(store, agent, record, draft: Path, outcome, start: CopilotStart, before) -> tuple[int | None, str]:
+def _end_of_turn(store, agent, record, draft: Path, outcome, start: CopilotStart, before,
+                 sleep) -> tuple[int | None, str]:  # fmt: skip
     """The one place where the end of a turn is decided. No exit code: a new attempt may follow, and why.
 
     The order: a stored answer, then the question, then its counter, and the words last, from what really happened."""
     if _answered(store, agent, record):  # before the file is read, because that can fail
         return 0, "answered"
     whole = outcome.ok and start.gone and start.ended_itself
-    deliverable = whole and reply_transport.read_reply_draft(draft) is not None
+    deliverable = whole and _usable(draft, start, sleep)
     if deliverable:
         loop._deliver_reply_draft(store, agent, record)
         if _answered(store, agent, record):
@@ -390,9 +392,39 @@ def _end_of_turn(store, agent, record, draft: Path, outcome, start: CopilotStart
     if not whole:
         return None, ("a program that Copilot started was still running when Copilot ended, or that could not be "
                       f"checked, so an answer may be cut off and was not sent. If there is one: {draft}")  # fmt: skip
+    if start.late:
+        return None, ("the answer file was changed after Copilot ended, or that could not be checked, so it was not "
+                      f"sent. You can still read it: {draft}")  # fmt: skip
     if os.path.lexists(draft):
         return None, f"the answer file cannot be used: {reply_transport._classify_unreadable_draft(draft)}"
     return None, "the answer file is missing"
+
+
+def _in_time(draft: Path, start: CopilotStart) -> bool:
+    """Whether both times of the file, last write and last change, are known and before the end of Copilot."""
+    import msvcrt
+    windows, end, times = ctypes.WinDLL("kernel32"), (ctypes.c_uint64 * 4)(), (ctypes.c_uint64 * 5)()
+    with draft.open("rb") as file:
+        handles = [ctypes.c_void_p(int(h)) for h in (start._proc._handle, msvcrt.get_osfhandle(file.fileno()))]
+        known = (windows.GetProcessTimes(handles[0], *(ctypes.byref(end, i) for i in (0, 8, 16, 24)))
+                 and windows.GetFileInformationByHandleEx(handles[1], 0, times, 40))  # fmt: skip
+    return bool(known) and 0 < min(times[2:4]) and max(times[2:4]) < end[1]
+
+
+def _usable(draft: Path, start: CopilotStart, sleep) -> bool:
+    """Whether the file holds an answer that may be sent. A locked one is read again for up to five minutes."""
+    tries = waited = 0
+    while True:
+        try:
+            start.late = (found := reply_transport.read_reply_draft(draft) is not None) and not _in_time(draft, start)
+            return found and not start.late
+        except OSError as exc:
+            if waited >= 300:
+                raise
+            if not tries:
+                _say(f"{exc}. Trying again for up to five minutes.")
+        waited += (pause := loop._contention_backoff(tries := tries + 1))
+        sleep(pause)
 
 
 def _attempts(store, agent: str, message_id: str) -> dict:

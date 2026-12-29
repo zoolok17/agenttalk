@@ -14,6 +14,7 @@ import shutil
 import sys
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -879,6 +880,52 @@ def test_an_answer_does_not_count_while_a_helper_of_copilot_still_runs(ask, caps
 
 
 @_in_windows_job
+@pytest.mark.parametrize("change", [
+    "open(draft, 'w').write('late'); os._exit(7)",
+    "open(draft, 'a').write(' late')",
+    "os.remove(draft); open(draft, 'w').write('late')",
+    "open(draft + '.new', 'w').write('late'); os.replace(draft + '.new', draft)",
+    "open(draft, 'w').write('late'); os.utime(draft, (1e9, 1e9))",
+], ids=["overwrite", "append", "make-again", "rename", "old-date"])  # fmt: skip
+def test_an_answer_that_a_helper_changes_after_the_end_of_copilot_is_not_sent(ask, capsys, change):
+    """The helper is a real program, and it ends by itself before agenttalk would stop it."""
+    helper = ("f'import ctypes, os, time; draft = {draft!r}; k = ctypes.WinDLL(\"kernel32\"); "
+              "h = k.OpenProcess(0x100000, 0, {os.getpid()}); print(\"ready\", flush=True); "
+              f"k.WaitForSingleObject(h, 60000); time.sleep(.1); ' + {change!r}")  # fmt: skip
+    begin = f"""import os, subprocess
+p = subprocess.Popen([sys.executable, "-c", {helper}], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                     stderr=subprocess.DEVNULL)
+p.stdout.readline()
+"""
+    assert ask(ANSWER + begin + END, max_attempts=1) == (1, "copilot_attempts_used")
+    said = capsys.readouterr().err
+    assert ask.answers() == [] and "the answer file was changed after Copilot ended" in said
+    assert "late" in Path(said.split("You can still read it: ")[1].splitlines()[0]).read_text(encoding="utf-8")
+
+
+@_in_windows_job
+@pytest.mark.parametrize(("write", "change", "end", "known", "sent"), [
+    (99, 99, 100, (1, 1), True), (100, 99, 100, (1, 1), False), (99, 100, 100, (1, 1), False),
+    (0, 99, 100, (1, 1), False), (99, 0, 100, (1, 1), False), (99, 99, 0, (1, 1), False),
+    (99, 99, 100, (0, 1), False), (99, 99, 100, (1, 0), False),
+])  # fmt: skip
+def test_only_known_times_before_the_end_of_copilot_count(tmp_path, monkeypatch, write, change, end, known, sent):
+    class Kernel32:
+        def GetProcessTimes(self, _process, _start, at, *_rest):  # noqa: N802
+            at._obj[1] = end
+            return known[0]
+
+        def GetFileInformationByHandleEx(self, _file, _kind, times, _size):  # noqa: N802
+            times[2:4] = [write, change]
+            return known[1]
+
+    draft = tmp_path / "answer.md"
+    draft.write_text("forty-two", encoding="utf-8")
+    monkeypatch.setattr(copilot_turn.ctypes, "WinDLL", lambda _name: Kernel32())
+    assert copilot_turn._in_time(draft, SimpleNamespace(_proc=SimpleNamespace(_handle=1))) is sent
+
+
+@_in_windows_job
 def test_a_helper_stopped_by_the_time_limit_did_not_end_by_itself(ask, monkeypatch, capsys):
     finish, count, starts = copilot_turn.CopilotStart.finish, git_job.GitJob.count_after_stop, []
 
@@ -1014,6 +1061,28 @@ def test_a_counter_that_is_unreadable_for_a_moment_loses_no_attempts(ask, monkey
 
 
 @_in_windows_job
+@pytest.mark.parametrize("always", [False, True], ids=["for-a-moment", "always"])
+def test_an_answer_file_that_is_locked_is_read_again(ask, monkeypatch, capsys, always):
+    read, seen, pauses = Path.read_text, set(), []
+
+    def locked(path, *args, **kwargs):
+        if path.parent.parent.name == "reply-drafts" and (always or path not in seen):
+            seen.add(path)
+            raise PermissionError(13, "locked", str(path))
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", locked)
+    ended = ask(ANSWER + END, sleep=pauses.append)
+    (draft,) = seen
+    if always:
+        assert ended == (1, "copilot_store_error") and 300 <= sum(pauses) < 400
+        assert draft.name in capsys.readouterr().err and draft.exists() and ask.queued() and ask.answers() == []
+    else:
+        assert ended == (0, "answered") and ask.answers() == ["forty-two"]
+    assert len(ask.prompts()) == 1
+
+
+@_in_windows_job
 def test_a_stored_answer_counts_also_when_the_answer_file_cannot_be_read(ask, monkeypatch):
     def locked(_draft):
         raise PermissionError("locked")
@@ -1074,7 +1143,11 @@ def test_an_answer_stored_during_the_notice_counts(ask):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="refused elsewhere")
-@pytest.mark.parametrize("content", ["", '{"cli": "cop', "{}", "[]", '{"cli": 3}'])
+@pytest.mark.parametrize("content", [
+    "", '{"cli": "cop', "{}", "[]", '{"cli": 3}', '{"cli": "copilot", "turns": "broken"}',
+    '{"cli": "copilot", "turns": null}', '{"cli": "copilot", "turns": true}',
+    '{"cli": "copilot", "resume_failure_count": []}', '{"cli": "copilot", "conversation_id": 7}',
+    '{"cli": "copilot", "claude_rate_limit": "x"}'])  # fmt: skip
 def test_wrap_does_not_replace_a_damaged_saved_session(ask, capsys, content):
     _question(ask.store)
     saved = session._session_path(ask.store, "beta")

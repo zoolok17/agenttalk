@@ -1800,9 +1800,19 @@ Capital letters count; the apostrophe may be straight or curly.
     belong to another CLI, so agenttalk does not replace it: move it away and start again.
   - An answer counts only when Copilot and every program that it started ended by themselves. If one still runs about
     two seconds after Copilot, agenttalk ends it, sends nothing, and the attempt has failed.
+  - The answer file must not have changed since Copilot ended. agenttalk compares the times that Windows keeps: the
+    last write and the last change of the file must both be earlier than the end of Copilot. Otherwise, or if a time
+    cannot be read, nothing is sent, the attempt has failed, and the file is named so that you can still read it. This
+    also happens when another program changed only the attributes or the rights of the file. Known limits:
+    - A change through mapped memory is not noticed.
+    - If the clock of the computer is set back during the turn, a late change can go unnoticed.
+    - On a network drive whose clock runs ahead, good answers can be refused.
+    - On a network drive whose clock runs behind, a late change can go unnoticed.
+  - If Copilot's last edit of the answer fails and Copilot still ends without an error, the earlier text is sent.
   - If a program of a turn may still be running and no answer was sent yet, the wrapper sends nothing. After a turn
-    that ended without an answer it names the answer file; an answer may be in it. After a start that failed, or
-    after Ctrl+C, it names only Copilot's settings folder.
+    that ended without an answer it names the answer file; an answer may be in it. After Ctrl+C it names only
+    Copilot's settings folder. If the start itself was interrupted, or Windows refused the job that Copilot has to
+    run in, it names both, and that start counts as an attempt.
   - Each start has a new, empty Copilot settings folder: your own Copilot settings, approvals and tool servers do not
     count. Give a model after `--`: `-- <copilot.exe> --model <name>`.
   - agenttalk starts Copilot with the sync of the session history switched off, with Copilot's own option
