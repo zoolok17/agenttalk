@@ -24,6 +24,20 @@ test('degraded team shows error and cards, then recovers without losing cards', 
   assert.deepEqual(recovered.needs.open.map(c => c.id), degraded.needs.open.map(c => c.id));
 });
 
+test('team read error describes the cards actually shown', () => {
+  const team = { label: 'team', project_id: 'p', errors: ['unreadable settings'] };
+  const make = (feed, ui = {}) => M.buildTeamView({ root: team, attention: feed, chat: null, nowMs: NOW,
+    generatedMs: NOW, conn: CONN_OK, ui, tz: 'utc', canAct: false });
+  const withCards = make(attention(cards));
+  assert.ok(withCards.needs.open.length > 0);
+  assert.equal(withCards.greeting.sub, 'Some of its data could not be read. What could be read is shown below.');
+  for (const withoutCards of [make(null), make(attention([])),
+    make(attention([cards[0]]), { deferred: { [cards[0].id]: true } })]) {
+    assert.equal(withoutCards.needs.open.length, 0);
+    assert.equal(withoutCards.greeting.sub, 'Its data could not be read, so nothing is shown for it.');
+  }
+});
+
 const source = fs.readFileSync(new URL('../src/agenttalk/web_static/console.js', import.meta.url), 'utf8');
 function extract(name) {
   const start = source.indexOf('function ' + name + '(');

@@ -1070,7 +1070,7 @@
   function greetingFor(mode, x) {
     switch (mode) {
       case 'loading': return { text: '', sub: 'Waiting for the first snapshot.' };
-      case 'error': return { text: 'Can’t read this team.', sub: 'Its data could not be read, so nothing is shown for it.' };
+      case 'error': return { text: 'Can’t read this team.', sub: x.cards ? 'Some of its data could not be read. What could be read is shown below.' : 'Its data could not be read, so nothing is shown for it.' };
       case 'offline':
         return { text: 'Can’t see the team.',
           sub: x.kind === 'unreachable'
@@ -1431,7 +1431,7 @@
     var candidates = rows.filter(function (r) { return r.candidate && !r.stuck; });
     var asOfLabel = fresh.asOfLabel || '?';
     if (rootError) {
-      view.mode = 'error'; view.greeting = greetingFor('error', {}); view.chip.freshness = 'error'; view.banner = null;
+      view.mode = 'error'; view.greeting = greetingFor('error', { cards: view.needs.open.length }); view.chip.freshness = 'error'; view.banner = null;
     } else if (offline) {
       view.mode = 'offline';
       view.greeting = greetingFor('offline', { kind: fresh.banner.kind, asOf: asOfLabel });
