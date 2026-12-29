@@ -105,9 +105,9 @@ def test_inventory_comparisons_use_one_refusing_dispatch():
         for node in tree.body:
             if isinstance(node, ast.FunctionDef) and node.name in exceptions.get(path.name, set()):
                 continue
-            found = {ast.unparse(c) for c in raw_schema_comparisons(node)}
+            found = [ast.unparse(c) for c in raw_schema_comparisons(node)]
             # These two lines compare the version of the close record itself (#377), not of an acceptance plan.
-            known = {("close.py", "compute_verdict"): {"record['schema_version'] == ALL_GATE_SCOPES"},
+            known = {("close.py", "compute_verdict"): ["record['schema_version'] == ALL_GATE_SCOPES"],
                      ("close.py", "check_remediation_gates"):
-                         {"(record or {}).get('schema_version') == ALL_GATE_SCOPES"}}
-            assert found == known.get((path.name, getattr(node, "name", "")), set()), (path.name, found)
+                         ["(record or {}).get('schema_version') == ALL_GATE_SCOPES"]}
+            assert found == known.get((path.name, getattr(node, "name", "")), []), (path.name, found)
