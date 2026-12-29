@@ -21,6 +21,13 @@ from agenttalk.store import Store
 # too; a review sent back unread is still handed out; a second replacement, or work order under one number, is refused.
 # Not followed, so it shows as a difference: in story 490 of `skipped` a clarification is still handed out although its
 # question was withdrawn after it. It costs one needless turn and loses nothing; not repaired now.
+# A known fault, not a wanted change, in stories 893 and 990 of `answers` (the program from before #287 and #1386 does
+# it too): after B sent a request back, A clarified and B answered before reading that, B's next turn still gets the
+# clarification. One needless turn each, nothing lost. What B's next turn gets:
+#   request sent back and clarified     once                             twice
+#   question to one                     the clarification                two clarifications
+#   question to a group                 the question, the clarification  the question, two clarifications
+#   review request, one or a group      the request only, as expected    the request, one clarification
 
 WITHDRAWN, AMBIGUOUS = "was rescinded by", "would have ambiguous work openers"  # why a command is refused
 RETIRED, NOT_MEMBER = "is retired (a tombstone)", "is not in the project roster"
