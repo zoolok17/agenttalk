@@ -2033,9 +2033,10 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             return turns
 
         # #475 `task --fresh`: before anything is counted or reserved for this message
-        if prepare_head is not None and not prepare_head(record):
-            if missing_answer.withdrawn(store, agent, record) is True and _commit(record):
-                continue                    # cancelled while it waited: consumed without a turn
+        ready = prepare_head is None or prepare_head(record)
+        if ready is None and _commit(record):
+            continue                        # cancelled: consumed without a turn
+        if not ready:
             _hold_park(record, notify=False)
             continue
 
@@ -3284,12 +3285,13 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
             cur_sleep = min(max_idle_interval, cur_sleep * 2.0)
             continue
         cur_sleep = idle_interval
-        if is_terminal_control(record) and commit_gate is None:
-            # scoped record on a rescinded/closed thread: consume + stop (terminal).
+        # scoped record on a rescinded/closed thread, or a `task --fresh` cancelled (#475): consume + stop (terminal).
+        if (is_terminal_control(record) and commit_gate is None
+                or (ready := prepare_head is None or prepare_head(record)) is None):
             recv_api.commit(store, agent, record)
             _runtime_idle()
             return turns
-        if prepare_head is not None and not prepare_head(record):  # #475 `task --fresh`
+        if not ready:
             _stamp()
             sleep(max_idle_interval)
             continue

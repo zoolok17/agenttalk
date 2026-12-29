@@ -320,6 +320,9 @@ def _refuse_bad_work_tags(command: str, kind: str, meta: dict) -> int | None:
     later, from `Store.send`). Returns an exit code to return immediately on
     refusal, or ``None`` to keep going; never writes anything on refusal."""
     from agenttalk import work_tags
+    if "fresh_start" in meta:
+        sys.stderr.write(f"agenttalk {command}: refusing - use `agenttalk task --fresh`, not --meta fresh_start\n")
+        return 2
     try:
         work_tags.validate_field_formats(meta, kind=kind)
     except ValueError as exc:
@@ -12418,17 +12421,6 @@ def cmd_task(args: argparse.Namespace) -> int:
     refused = _refuse_bad_work_tags("task", "task", meta)
     if refused is not None:
         return refused
-    if "fresh_start" in meta:
-        sys.stderr.write("agenttalk task: refusing - use --fresh, not --meta fresh_start\n")
-        return 2
-    if args.fresh:  # #475: no --force past this; an older receiver would run the task in the old conversation
-        for name, version, problem in _recipients_behind_kind(store, [recipient], kind="fresh", exclude=sender):
-            sys.stderr.write(
-                f"agenttalk task: refusing --fresh - {name}: {problem or 'runs agenttalk ' + version}. Nothing was "
-                "sent. --fresh needs a wrapped agent that runs agenttalk 0.115 or later. Send without --fresh, or "
-                "start that agent on such a version first.\n")
-            return 2
-        meta["fresh_start"] = "1"
     # #297 fix round 1 (tk-e9de811082dd): metadata validation (above) runs before
     # this check at all, so a bad work_item/stage never sees ANY advisory about a
     # send that is not actually going to happen. The "--force - sending anyway"
@@ -12436,9 +12428,18 @@ def cmd_task(args: argparse.Namespace) -> int:
     # an unrelated write failure between here and the real store.send() call could
     # otherwise print the SAME misleading "sending anyway" text for a send that,
     # in the end, never went out either.
-    behind = _recipients_behind_kind(store, [recipient], kind="task",
-                                     exclude=sender)
+    # One read decides: a second one could see another version than the one --fresh was allowed for (#475).
+    behind = _recipients_behind_kind(store, [recipient], kind="fresh" if args.fresh else "task", exclude=sender)
     force_notice = None
+    if args.fresh:  # no --force past this; an older receiver would run the task in the old conversation
+        if behind:
+            name, version, problem = behind[0]
+            sys.stderr.write(
+                f"agenttalk task: refusing --fresh - {name}: {problem or 'runs agenttalk ' + version}. Nothing was "
+                "sent. --fresh needs a wrapped agent that runs agenttalk 0.115 or later. Send without --fresh, or "
+                "start that agent on such a version first.\n")
+            return 2
+        meta["fresh_start"] = "1"
     if behind:
         names = ", ".join(f"{name} ({version})" for name, version, _ in behind)
         problem = behind[0][2]

@@ -180,6 +180,81 @@ def test_a_held_task_that_is_cancelled_is_let_go_without_a_turn(tmp_path, policy
     assert "B" not in [body for body, _ in calls] and s.cursor("beta") >= ids["B"]
 
 
+def _cancel(s: Store, message_id: str) -> None:
+    rid = next(m for m in s.messages_for("beta") if m.id == message_id).meta["request_id"]
+    assert cli.main(["--root", str(s.root), "rescind", "--from", "lead", "--to-request", rid, "-m", "no"]) == 0
+
+
+@pytest.mark.parametrize("policy", [False, True])
+def test_a_task_cancelled_before_the_save_recovers_is_not_reset_for_or_run(tmp_path, policy):
+    s = _store(tmp_path)
+    ids = _queue(s, "B")
+    state, calls = _state(s, "claude"), []
+    _listen(s, state, calls, save=_broken)
+    _cancel(s, ids["B"])
+    _listen(s, state, calls, gate=_gate(s) if policy else None)  # the save works again
+    assert "B" not in [body for body, _ in calls] and s.cursor("beta") >= ids["B"]
+    assert state.claude_session_id == OLD["claude"] and not state.fresh_request_id
+
+
+@pytest.mark.parametrize("policy", [False, True])
+def test_a_one_shot_lets_a_cancelled_task_go(tmp_path, policy):
+    s = _store(tmp_path)
+    assert _task(s, "B", "--fresh", "--meta", "request_id=one-shot-1") == 0
+    message = s.messages_for("beta")[0]
+    state, calls = _state(s, "claude"), []
+
+    def listen(save):
+        return loop.run_loop(s, "beta", _drive(s, state, calls), only_request_id="one-shot-1",  # no-gate: one-shot
+                             max_turns=1, max_polls=4, clock=lambda: 0.0, sleep=lambda _: None,
+                             commit_gate=_gate(s) if policy else None,
+                             prepare_head=lambda r: run.fresh_before(s, "beta", state, save, r, set()))
+
+    listen(_broken)
+    _cancel(s, message.id)
+    listen(_save(s))
+    assert not calls and state.claude_session_id == OLD["claude"]
+
+
+def test_a_held_task_stays_held_when_its_sender_loses_the_role(tmp_path):
+    s = _store(tmp_path)
+    ids = _queue(s, "B")
+    state, calls = _state(s, "claude"), []
+    _listen(s, state, calls, save=_broken)
+    s.set_operator_facing("gamma")
+    assert "lead" not in s.protected_agents()
+    _listen(s, _load(s), calls, save=_broken)  # also after a restart
+    assert not calls and s.cursor("beta") != ids["B"]
+
+
+def test_a_broadcast_cannot_carry_the_mark(tmp_path, capsys):
+    s = _store(tmp_path)
+    root = ["--root", str(s.root)]
+    for command in (["broadcast", "--from", "lead", "--all", "--kind", "task"],
+                    ["send", "--from", "lead", "--to", "beta", "--kind", "note"]):
+        assert cli.main([*root, *command, "-m", "B", "--meta", "fresh_start=1"]) == 2
+        assert "agenttalk task --fresh" in capsys.readouterr().err
+    assert not s.messages_for("beta")
+    state = _state(s, "claude")  # a copy written by an older version
+    record = {"id": "x", "kind": "task", "from": "lead", "meta": {"fresh_start": "1", "broadcast_id": "b-1"}}
+    assert run.fresh_before(s, "beta", state, _broken, record, set()) is True
+
+
+def test_a_fresh_task_is_decided_on_one_reading_of_the_receiver(tmp_path, capsys, monkeypatch):
+    s = _store(tmp_path, "0.114.0")
+    reads, read_text = [], Path.read_text
+
+    def changing(path, *args, **kwargs):
+        if path != s.health_path("beta"):
+            return read_text(path, *args, **kwargs)
+        reads.append(path)
+        return json.dumps({"agenttalk_version": "0.115.0" if len(reads) > 1 else "0.114.0"})
+
+    monkeypatch.setattr(Path, "read_text", changing)
+    assert _task(s, "B", "--fresh", "--force") == 2 and len(reads) == 1
+    assert not s.messages_for("beta")
+
+
 def test_through_the_normal_wrap_gate_only_the_marked_task_is_reset(tmp_path):
     s = _store(tmp_path)
     ids = _queue(s, "A", "B", "C")

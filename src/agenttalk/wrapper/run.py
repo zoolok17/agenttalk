@@ -3122,14 +3122,24 @@ def _apply_fresh_request(store, agent: str, session_state, persist, owner_check=
         return
 
 
-def fresh_before(store, agent: str, session_state, persist, record: dict, told: set) -> bool:
-    """A task sent with `task --fresh` starts on a new conversation (#475). False: hold the task, do not run it."""
+def fresh_before(store, agent: str, session_state, persist, record: dict, told: set) -> bool | None:
+    """A task sent with `task --fresh` starts on a new conversation (#475). False: hold the task, do not run it.
+    None: it was cancelled, so let it go without a reset and without a turn."""
     from agenttalk import printed_commands as pc
 
-    from . import session as _session
+    from . import missing_answer, session as _session
 
     meta, sender, rid = record.get("meta") or {}, record.get("from"), f"msg-{record.get('id')}"
-    if record.get("kind") != "task" or meta.get("fresh_start") != "1" or sender not in store.protected_agents():
+    if record.get("kind") != "task" or meta.get("fresh_start") != "1" or "broadcast_id" in meta:
+        return True
+    if missing_answer.withdrawn(store, agent, record) is True:
+        return None
+
+    def was_told() -> bool:  # read once per task, also after a restart
+        return rid in told or any(m.sender == agent and m.meta.get("fresh_held_for") == record["id"]
+                                  for m in store.valid_messages())
+
+    if sender not in store.protected_agents() and not was_told():  # a held task stays held when roles change
         return True
     try:  # a reset already saved for this message is recognised by its id, also after a restart
         _session.apply_fresh_request(store, agent, session_state, persist,
@@ -3137,8 +3147,7 @@ def fresh_before(store, agent: str, session_state, persist, record: dict, told: 
         return True
     except Exception as exc:  # noqa: BLE001 - whatever failed, the old conversation must not get this task
         try:
-            if rid in told or any(m.sender == agent and m.meta.get("fresh_held_for") == record["id"]
-                                  for m in store.valid_messages()):  # read once per task, also after a restart
+            if was_told():
                 told.add(rid)
                 return False
             store.send(sender=agent, recipient=sender, kind="note", subject="task waiting: fresh start failed",
