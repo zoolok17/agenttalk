@@ -1281,7 +1281,7 @@
   }
   function renderFreshness() {
     var stale = pollingStatus().label === 'Stale', at = asOfTime(pageAsOf(), true);
-    document.body.setAttribute('data-tc-stale', stale ? '1' : '0');
+    if (document.body) document.body.setAttribute('data-tc-stale', stale ? '1' : '0');
     var slot = document.getElementById('freshbar');
     if (!slot) return;
     var note = keptRootNote(currentRoot());
@@ -4886,7 +4886,7 @@
       var previousAsOf = pageAsOf(), wasStale = pollingStatus().label === 'Stale';
       stampStatePayload(data);
       keepLastGoodRoots(data);
-      if (isEditingAction() && wasStale) { drawSkipped = true; drawnAsOf = previousAsOf; }
+      if (state.view !== 'lead-chat' && isEditingAction() && wasStale) { drawSkipped = true; drawnAsOf = previousAsOf; }
       var hadState = !!lastState;
       lastState = data;
       var projectChanged = reconcileProjectSelection();
@@ -4897,7 +4897,7 @@
       if (state.view === 'sessions' && state.sessionRid) {
         fetchThread(state.sessionRid, true);
       }
-      if (state.view !== 'lead-chat' && !isEditingAction()) { drawSkipped = false; drawnAsOf = null; }
+      if (state.view === 'lead-chat' || !isEditingAction()) { drawSkipped = false; drawnAsOf = null; }
       if (state.view !== 'lead-chat') renderActiveViewFromPoll();
       renderChrome();
     }).catch(function () { statePending = false; /* transient — retry next tick */ });
