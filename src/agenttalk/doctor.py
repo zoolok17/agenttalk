@@ -216,7 +216,8 @@ def run(project_root: Path | None = None, *, settings_file: Path | None = None) 
         report.checks.append(_check_codex_config(root))
         report.checks.append(_check_hmac(store, root, history))
         observed = {}
-        unopened = _check_unopened_requests(store, history[0] if history else None, observed=observed)
+        valid = history[0] if history and not history[1][1] and len(history[0] or ()) == len(history[1][0]) else None
+        unopened = _check_unopened_requests(store, valid, observed=observed)
         if unopened is not None:  # additive: absent unless a request needs a look
             report.checks.append(unopened)
         history = None  # free it: later checks read the messages again
@@ -2518,11 +2519,11 @@ def signed_elsewhere(reasons) -> int:
 def _read_history(store: Store):
     """One read of all messages for store_hygiene and hmac: ``(valid, raw scan)``, or None when it fails."""
     try:
-        valid, problems, _, rows, failures = store._validated_message_snapshot(collect_problems=True)
+        valid, _, _, rows, failures = store._validated_message_snapshot(collect_problems=True)
     except (OSError, ValueError, RecursionError):
         return None  # each check then reads for itself and handles the failure its own way
-    if failures or problems:
-        valid = None  # a busy file or no team list: keep this scan for the invalid report, read again for the rest
+    if any(reason.startswith("cannot read file: ") for _, _, reason in failures):
+        valid = None  # a busy file: keep this scan for the invalid report, read again for the other checks
     return valid, (rows, failures)
 
 
@@ -3078,10 +3079,11 @@ def _unopened_look(store: Store, agent: str, config: dict, now: datetime, observ
 def _check_unopened_requests(store: Store, valid, now: datetime | None = None, observed=None) -> Check | None:
     from agenttalk import deadman, threads as th
 
+    if valid is None:
+        return Check(name="unopened_requests", status="warn", fix="Check the store_hygiene line.",
+                     details="unknown: the message history could not be read completely; see store_hygiene.")
     found: dict[bool, list[dict]] = {True: [], False: []}  # True: named, False: unknown
     try:
-        if valid is None:
-            raise ValueError("the message history could not be read")
         observed = observed if observed is not None else {}
         now, sup_path = now or datetime.now(timezone.utc), store.dir / "supervisor.json"
         limit, config = deadman.resolve_options(store)["threshold_seconds"], (

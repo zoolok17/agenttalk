@@ -461,7 +461,8 @@ def test_damaged_history_makes_unopened_unknown(team, content):
         content = json.dumps(record)
     path.write_text(content, "utf-8")
     history = doctor._read_history(team)
-    check = doctor._check_unopened_requests(team, history[0] if history else None)
+    valid = history[0] if history and not history[1][1] and len(history[0] or ()) == len(history[1][0]) else None
+    check = doctor._check_unopened_requests(team, valid)
     assert check is not None and "unknown" in check.details and not _ids(check, "named")
 
 
@@ -483,3 +484,26 @@ def test_extreme_date_cannot_crash_doctor(team, monkeypatch):
     monkeypatch.setattr(team, "valid_messages", lambda: messages)
     check = _look(team)
     assert check is not None and "unknown" in check.details and not _ids(check, "named")
+
+
+def test_rejected_message_reuses_history_and_explains_unknown(team, monkeypatch):
+    message = _ask(team)
+    path = team.messages_dir / f"{message.id}.json"
+    data = json.loads(path.read_text("utf-8"))
+    data["from"] = "unknown-agent"
+    path.write_text(json.dumps(data), "utf-8")
+    scans = []
+    original = Store._scan_messages_with_paths
+
+    def scan(self, *args, **kwargs):
+        scans.append(True)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Store, "_scan_messages_with_paths", scan)
+    history = doctor._read_history(team)
+    doctor._check_store_hygiene(team, history)
+    doctor._check_hmac(team, team.root, history)
+    assert len(scans) == 1
+    check = next(c for c in _doctor_json(team)["checks"] if c["name"] == "unopened_requests")
+    assert "the message history could not be read completely" in check["details"]
+    assert "store_hygiene" in check["details"] and "ValueError" not in check["details"]
