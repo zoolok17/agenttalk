@@ -14,4 +14,6 @@
   - The new line appears only when a request needs a look, so a healthy project's `doctor` output is unchanged. In
     `doctor --json` it is one more entry in `checks`, named `unopened_requests`, with `data.named` and
     `data.unknown`; everything else stays as it was. Like other warnings, it makes the overall result "warn".
-  - It reads nothing new: it uses the messages `doctor` has already read, and it changes no file.
+  - It normally reads nothing new: it uses the messages `doctor` has already read, and it changes no file. Only when
+    that shared read failed, or a message file was busy during it, does it read the messages again itself, as the
+    other checks then do, so `doctor` prints the same either way.

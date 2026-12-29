@@ -269,8 +269,18 @@ def test_a_good_read_position_still_counts_when_the_read_marks_are_damaged(team)
 
 
 def test_an_unread_scan_is_unknown_not_empty(team):
-    check = doctor._check_unopened_requests(team, None)
+    with patch.object(Store, "valid_messages", side_effect=OSError("cannot list messages")):
+        check = doctor._check_unopened_requests(team, None)  # no shared read, and its own read fails
     assert check is not None and check.status == "warn" and "unknown" in check.details
+
+
+def test_without_a_shared_read_the_check_reads_for_itself(team):
+    msg = _ask(team)
+    later = datetime.now(timezone.utc) + LATER
+    alone, shared = (doctor._check_unopened_requests(team, valid, now=later) for valid in (None, team.valid_messages()))
+    assert alone is not None and (alone.details, alone.data) == (shared.details, shared.data)
+    assert "could not be looked for" not in alone.details
+    assert [i["message_id"] for i in alone.data["named"] + alone.data["unknown"]] == [msg.id]
 
 
 def test_doctor_reuses_its_read_messages_and_changes_no_file(team, monkeypatch):

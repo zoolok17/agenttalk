@@ -3083,8 +3083,7 @@ def _check_unopened_requests(store: Store, valid, now: datetime | None = None) -
 
     found: dict[bool, list[dict]] = {True: [], False: []}  # True: named, False: unknown
     try:
-        if valid is None:
-            raise ValueError("the messages could not all be read in one pass")
+        valid = store.valid_messages() if valid is None else valid  # no shared read: read for itself, as hygiene does
         now, sup_path = now or datetime.now(timezone.utc), store.dir / "supervisor.json"
         limit, config = deadman.resolve_options(store)["threshold_seconds"], (
             sup.load_supervisor_config(sup_path) if sup_path.exists() else {})
