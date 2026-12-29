@@ -141,7 +141,7 @@ from agenttalk import printed_commands as pc
 from agenttalk import signing as _signing
 from agenttalk import envelope_snapshot as _snapshots
 from agenttalk import threads as th
-from agenttalk.store import COMPOSING_INTENT_STALE_SECONDS, Message, Store, unread_counts
+from agenttalk.store import COMPOSING_INTENT_STALE_SECONDS, Message, Store, _MessageReadError, unread_counts
 from agenttalk.threads import Thread, derive_threads
 
 
@@ -987,7 +987,7 @@ def _acquire_scan_slot(store: Store):
         sem.release()
 
 
-def _scan_and_validate_bounded(store: Store, cfg: dict, listed=False):
+def _scan_and_validate_bounded(store: Store, cfg: dict, listed=False, read_errors=None):
     """Run the raw disk scan AND its validation inside ONE permit scope
     (#246 final round).
 
@@ -1002,6 +1002,8 @@ def _scan_and_validate_bounded(store: Store, cfg: dict, listed=False):
     this is the ONLY place that acquires for this call) closes that gap."""
     with _acquire_scan_slot(store):
         rows, invalid = store._scan_messages_with_paths(paths=list(store.messages_dir.iterdir()) if listed else None)
+        if read_errors is not None:
+            read_errors.extend(reason for _, _, reason in invalid if isinstance(reason, _MessageReadError))
         return _snapshots.validate_scanned_rows(store, cfg, rows, len(invalid))
 
 
@@ -1106,7 +1108,7 @@ def _closed_rids_for(store: Store, agent: str) -> dict[str, str | None]:
     return th.closed_rids(store, agent)
 
 
-def _validated_for_state(store: Store, cfg: dict, listed=False) -> tuple[list[Message], int]:
+def _validated_for_state(store: Store, cfg: dict, listed=False, read_errors=None) -> tuple[list[Message], int]:
     """Synchronous composition callers share the worker's canonical validator.
 
     The raw disk scan runs under the per-store-root concurrency bound (see
@@ -1123,7 +1125,7 @@ def _validated_for_state(store: Store, cfg: dict, listed=False) -> tuple[list[Me
     With ``listed`` (the needs-you list and the lead chat, #251) the message folder is listed once, inside the slot, and
     a folder that is missing or cannot be listed is an error: the scan by itself would answer "no messages".
     """
-    valid_rows, rejects = _scan_and_validate_bounded(store, cfg, listed)
+    valid_rows, rejects = _scan_and_validate_bounded(store, cfg, listed, read_errors)
     return [message for message, _path in valid_rows], rejects
 
 
@@ -3148,9 +3150,13 @@ def build_attention(desc: RootDescriptor,
             for_agent = store.operator_facing() or store.sole_lead()
         except Exception:  # noqa: BLE001 — a corrupt root can't resolve a liaison
             for_agent = None  # needs_operator source skips cleanly when None
-        messages, unread = [], []
+        messages, unread, read_errors = [], [], []
         try:
-            messages = _validated_for_state(store, cfg, listed=True)[0]  # one fresh reading for every source
+            messages = _validated_for_state(store, cfg, listed=True, read_errors=read_errors)[0]
+            if read_errors:
+                unread = [_attention.source_error_item("messages", "message files could not be read")]
+        except OSError:
+            unread = [_attention.source_error_item("messages", "message folder could not be read")]
         except ValueError as e:  # no usable team list: show what does not need it, and say the list is incomplete
             if store._known_roster(cfg):  # noqa: SLF001 — the test validation itself uses
                 raise
@@ -3170,6 +3176,8 @@ def build_attention(desc: RootDescriptor,
             # console for the exact same store).
             wire_source, source_label, severity = (
                 _ATTENTION_SOURCE_MAP.get(src) or _ATTENTION_SOURCE_FALLBACK)
+            if it.get("item_id") == "source_error:messages":
+                severity = "med"
             title = it.get("title") or "attention needed"
             detail = it.get("why_it_matters") or ""
             entry = {

@@ -622,6 +622,7 @@ def rank_key(item: dict) -> tuple:
         -1 if item.get("age_unknown") else min(int(item.get("age_seconds", 0) // 3600), 72)
     )
     return (
+        1 if item.get("item_id") == item_id(SOURCE_ERROR, "messages") else 0,
         1 if active else 0,
         1 if item.get("human_can_unblock_now") else 0,
         prio, risk, src, needed, age_bucket,
@@ -1839,6 +1840,8 @@ def source_error_item(source_name: str, error: str) -> dict:
                   human_can_unblock_now=False, advisory=False,
                   fields={"why_it_matters": f"source {source_name} could not be read: {error[:200]}"},
                   warnings=["source_read_failed"])
+    if source_name == "messages":
+        it["title"] = "Messages could not be read; this list may be incomplete."
     it["dedupe_key"] = dedupe_key(SOURCE_ERROR, identity=source_name)
     return it
 

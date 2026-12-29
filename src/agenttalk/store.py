@@ -1994,6 +1994,10 @@ def unread_counts(messages: list[Message] | None, agent: str, cursor: str) -> di
     return {"unread": total, "unread_messages": total - notices, "unread_control": notices}
 
 
+class _MessageReadError(str):
+    pass
+
+
 class Store:
     on_lock_wait: Callable[[], None] | None = None  # called after each lost part of a longer wait: a sign of life
 
@@ -5868,7 +5872,10 @@ class Store:
                 invalid.append((p, p.stem, reason))
                 continue
             except OSError as e:
-                invalid.append((p, p.stem, f"cannot read file: {e}"))
+                reason = f"cannot read file: {e}"
+                if not isinstance(e, FileNotFoundError) or not self.messages_dir.is_dir():
+                    reason = _MessageReadError(reason)
+                invalid.append((p, p.stem, reason))
                 continue
             try:
                 data = json.loads(text)

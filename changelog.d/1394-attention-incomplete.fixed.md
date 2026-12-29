@@ -1,0 +1,1 @@
+- **The needs-you list now warns when unreadable messages may leave it incomplete (#1394).** Other cards remain visible, and the pages keep showing them while team settings are temporarily unreadable.

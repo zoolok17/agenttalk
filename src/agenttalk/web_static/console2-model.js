@@ -807,7 +807,7 @@
     // isAnswered bypass in buildTeamView below for a STALE per-letter Later
     // that must not carry over once that letter becomes a representative).
     var group = isObj(item.group) ? item.group : null;
-    var serverOnly = src === 'stuck' || src === 'usage_limit_park';
+    var serverOnly = src === 'stuck' || src === 'usage_limit_park' || item.id === 'source_error:messages';
     var notes = [];
     if (typeof item.supervisor_state === 'string' && item.supervisor_state) {
       notes.push(item.supervisor_state);
@@ -914,8 +914,8 @@
   // agents first" even though the greeting still promises that ordering), then the
   // oldest waiting, then id.
   function compareCards(a, b) {
-    var sa = a.source === 'stuck' ? 0 : 1;
-    var sb = b.source === 'stuck' ? 0 : 1;
+    var sa = a.id === 'source_error:messages' ? -1 : a.source === 'stuck' ? 0 : 1;
+    var sb = b.id === 'source_error:messages' ? -1 : b.source === 'stuck' ? 0 : 1;
     if (sa !== sb) return sa - sb;
     var aa = a.ageSeconds === null ? -1 : a.ageSeconds;   // an unknown age is not the oldest (#267)
     var ab = b.ageSeconds === null ? -1 : b.ageSeconds;
@@ -1162,7 +1162,8 @@
       chip: { label: label, freshness: 'loading', needsCount: null }
     };
 
-    if (Array.isArray(root.errors) && root.errors.length) {
+    var rootError = Array.isArray(root.errors) && root.errors.length;
+    if (rootError && !isObj(input.attention)) {
       // errors-as-data root: say only that it cannot be read (the text may carry paths).
       view.mode = 'error';
       view.greeting = greetingFor('error', {});
@@ -1173,7 +1174,7 @@
       return view;
     }
     var agents = (Array.isArray(root.agents) ? root.agents : []).filter(isObj);
-    if (!agents.length && !Array.isArray(root.agents)) {
+    if (!agents.length && !Array.isArray(root.agents) && !rootError) {
       view.mode = 'loading';
       view.greeting = greetingFor('loading', {});
       view.needs.available = false;
@@ -1186,7 +1187,7 @@
     view.freshness = fresh;
     view.banner = fresh.banner;
     view.chip.freshness = fresh.state;
-    var offline = fresh.banner !== null;
+    var offline = fresh.banner !== null || rootError;
 
     // --- roster rows -----------------------------------------------------------
     var teamIds = agents.map(function (a) { return typeof a.name === 'string' ? a.name : ''; });
@@ -1429,7 +1430,9 @@
     // --- mode and greeting ------------------------------------------------------
     var candidates = rows.filter(function (r) { return r.candidate && !r.stuck; });
     var asOfLabel = fresh.asOfLabel || '?';
-    if (offline) {
+    if (rootError) {
+      view.mode = 'error'; view.greeting = greetingFor('error', {}); view.chip.freshness = 'error'; view.banner = null;
+    } else if (offline) {
       view.mode = 'offline';
       view.greeting = greetingFor('offline', { kind: fresh.banner.kind, asOf: asOfLabel });
     } else if (att && !view.needs.available) {

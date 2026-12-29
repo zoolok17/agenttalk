@@ -1886,7 +1886,7 @@
     if (root.errors && root.errors.length) {
       main.appendChild(viewHead(root.label || 'root', null));
       main.appendChild(el('div', 'tc-root-error', 'Degraded: ' + root.errors.join('; ')));
-      return;
+      if (state.view !== 'attention') return;
     }
 
     switch (state.view) {
@@ -5201,6 +5201,9 @@
     // transcript inner-scroll and any in-progress text selection are destroyed
     // every second. Only the DATA poll re-renders the view.
     updateAges();
+    var emptyTitle = document.querySelector('#main .tc-attention .tc-empty-title');
+    if (state.view === 'attention' && emptyTitle && emptyTitle.textContent === 'All clear' && !attentionFresh())
+      renderActiveViewFromPoll();
     renderFreshness();   // a calm banner turns into a warning with no new response (#359)
     // Flip the team-health summary when a poll outage ages state/attention past the
     // freshness window (v0.76.0): re-renders only the chrome (topbar/sidebar) + patches
