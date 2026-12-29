@@ -393,7 +393,8 @@ def test_retry_does_not_delete_draft_if_preserving_it_fails(tmp_path, monkeypatc
     assert draft.read_text(encoding="utf-8") == "unfinished"
 
 
-def test_unreadable_reply_history_can_retry_but_connection_stays_bounded(tmp_path, monkeypatch):
+@pytest.mark.parametrize("gate", [False, True])
+def test_unreadable_reply_history_can_retry_but_connection_stays_bounded(tmp_path, monkeypatch, gate):
     store = _store(tmp_path)
     msg = store.send(sender="alpha", recipient=SEAT, kind="task", body="work", meta={"request_id": "rq-history"})
     clock = Steps(T0, step=60)
@@ -434,17 +435,20 @@ def test_unreadable_reply_history_can_retry_but_connection_stays_bounded(tmp_pat
             drive,
             clock=clock.now,
             sleep=clock.sleep,
+            commit_gate=_gate(store, "gen") if gate else None,
             now_iso=clock.iso,
             max_polls=1,
             wrapper_generation="gen",
             usage_limit_park=True,
         )
-    assert calls == [0, 900, 4500]
+    # With the answer check on, the wrapper already knows that the answer was sent.
+    assert calls == ([0] if gate else [0, 900, 4500])
     assert store.cursor(SEAT) >= msg.id
     assert len([m for m in store.valid_messages() if m.kind == "task-response"]) == 1
 
 
-def test_unsaved_connection_count_restarts_with_the_wrapper(tmp_path, monkeypatch):
+@pytest.mark.parametrize("gate", [False, True])
+def test_unsaved_connection_count_restarts_with_the_wrapper(tmp_path, monkeypatch, gate):
     store = _store(tmp_path)
     msg = store.send(sender="alpha", recipient=SEAT, kind="task", body="work", meta={"request_id": "rq-save"})
     clock = Steps(T0, step=60)
@@ -481,6 +485,7 @@ def test_unsaved_connection_count_restarts_with_the_wrapper(tmp_path, monkeypatc
             drive,
             clock=clock.now,
             sleep=clock.sleep,
+            commit_gate=_gate(store, "gen") if gate else None,
             now_iso=clock.iso,
             max_polls=1,
             wrapper_generation=generation,
@@ -492,8 +497,11 @@ def test_unsaved_connection_count_restarts_with_the_wrapper(tmp_path, monkeypatc
     assert store.dead_lettered_count(SEAT) == 1
 
 
-@pytest.mark.parametrize("kind", ["question", "task", "review-request"])
-def test_unsaved_wait_survives_next_poll_and_uses_corrected_clock(tmp_path, monkeypatch, kind):
+@pytest.mark.parametrize("kind, gate", [
+    ("question", False),  # a checked question waits by its own rule: test_1297_provider_connection.py
+    ("task", False), ("task", True), ("review-request", False), ("review-request", True),
+])
+def test_unsaved_wait_survives_next_poll_and_uses_corrected_clock(tmp_path, monkeypatch, kind, gate):
     store = _store(tmp_path)
     msg = store.send(sender="alpha", recipient=SEAT, kind=kind, body="work", meta={"request_id": "rq-memory"})
     clock = Steps(T0, step=900)
@@ -530,6 +538,7 @@ def test_unsaved_wait_survives_next_poll_and_uses_corrected_clock(tmp_path, monk
         drive,
         clock=clock.now,
         sleep=clock.sleep,
+        commit_gate=_gate(store, "gen") if gate else None,
         now_iso=clock.iso,
         max_polls=8,
         wrapper_generation="gen",
@@ -636,7 +645,8 @@ def test_connection_exhaustion_sends_only_the_set_aside_notice(tmp_path, kind, g
 
 @pytest.mark.parametrize("kind", ["task", "review-request"])
 @pytest.mark.parametrize("ending", ["answered", "withdrawn"])
-def test_unsaved_connection_wait_still_checks_landed_or_withdrawn(tmp_path, monkeypatch, kind, ending):
+@pytest.mark.parametrize("gate", [False, True])
+def test_unsaved_connection_wait_still_checks_landed_or_withdrawn(tmp_path, monkeypatch, kind, ending, gate):
     store = _store(tmp_path)
     msg = store.send(sender="alpha", recipient=SEAT, kind=kind, body="work", meta={"request_id": "rq-combined"})
     clock = Steps(T0, step=900)
@@ -683,6 +693,7 @@ def test_unsaved_connection_wait_still_checks_landed_or_withdrawn(tmp_path, monk
         drive,
         clock=clock.now,
         sleep=clock.sleep,
+        commit_gate=_gate(store, "gen") if gate else None,
         now_iso=clock.iso,
         max_polls=6,
         wrapper_generation="gen",
@@ -695,7 +706,8 @@ def test_unsaved_connection_wait_still_checks_landed_or_withdrawn(tmp_path, monk
 
 @pytest.mark.parametrize("fact", ["usage_limit", "overloaded"])
 @pytest.mark.parametrize("routed", [True, False])
-def test_unsaved_wait_notice_is_deduplicated_and_retries_are_bounded(tmp_path, monkeypatch, fact, routed):
+@pytest.mark.parametrize("gate", [False, True])
+def test_unsaved_wait_notice_is_deduplicated_and_retries_are_bounded(tmp_path, monkeypatch, fact, routed, gate):
     store = _store(tmp_path)
     store.send(sender="alpha", recipient=SEAT, kind="task", body="work", meta={"request_id": "rq-notice"})
     clock = Steps(T0, step=300)
@@ -725,6 +737,7 @@ def test_unsaved_wait_notice_is_deduplicated_and_retries_are_bounded(tmp_path, m
         drive,
         clock=clock.now,
         sleep=clock.sleep,
+        commit_gate=_gate(store, "gen") if gate else None,
         now_iso=clock.iso,
         max_polls=18,
         wrapper_generation="gen",
@@ -735,7 +748,8 @@ def test_unsaved_wait_notice_is_deduplicated_and_retries_are_bounded(tmp_path, m
     assert notices == ([first] if routed else [first + 900 * i for i in range(4)])
 
 
-def test_answered_unsaved_connection_wait_is_removed_from_memory(tmp_path, monkeypatch):
+@pytest.mark.parametrize("gate", [False, True])
+def test_answered_unsaved_connection_wait_is_removed_from_memory(tmp_path, monkeypatch, gate):
     store = _store(tmp_path)
     msg = store.send(sender="alpha", recipient=SEAT, kind="task", body="work", meta={"request_id": "rq-cleanup"})
     clock = Steps(T0, step=60)
@@ -778,6 +792,7 @@ def test_answered_unsaved_connection_wait_is_removed_from_memory(tmp_path, monke
             drive,
             clock=clock.now,
             sleep=clock.sleep,
+            commit_gate=_gate(store, "gen") if gate else None,
             now_iso=clock.iso,
             max_polls=4,
             wrapper_generation="gen",
