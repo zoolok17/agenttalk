@@ -184,6 +184,21 @@ def test_damaged_team_settings_do_not_turn_a_missing_folder_into_a_partial_list(
     assert payload["errors"] and payload["items"] == []
 
 
+def test_an_emptied_team_list_with_a_retired_member_never_counts_zero_questions(tmp_path):
+    bus = Store(tmp_path / "project")  # no roles: with a role naming a gone agent the settings do not load at all
+    bus.init(["alpha", "beta", "gamma"])
+    bus.set_operator_facing("alpha")
+    bus.retire_agent("gamma")
+    _ask(bus)
+    assert _list(bus)["summary_line"].startswith("Questions waiting for an answer: 1.")  # healthy: counts are shown
+    cfg = json.loads(bus.config_path.read_text(encoding="utf-8"))
+    assert cfg["retired"]
+    bus.config_path.write_text(json.dumps(cfg | {"agents": []}), encoding="utf-8")
+    payload = _list(bus)
+    assert "source_error:messages" in [item["id"] for item in payload["items"]]
+    assert "summary_line" not in payload and "errors" not in payload
+
+
 def test_a_reading_that_fails_is_an_error_not_an_empty_list(tmp_path, monkeypatch):
     bus = _project(tmp_path)
     _ask(bus)

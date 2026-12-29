@@ -3153,6 +3153,8 @@ def build_attention(desc: RootDescriptor,
             if store._known_roster(cfg):  # noqa: SLF001 — the test validation itself uses
                 raise
             unread = [_attention.source_error_item("messages", str(e))]
+        if not roster:  # retired names alone let the reading pass, so still claim nothing about questions
+            unread = [_attention.source_error_item("messages", "project config roster is empty")]
         disps, _problems = _attention.read_dispositions(store)  # one reading for both decisions about a notice (#267)
         items = unread + _collect_web_attention_items(store, roster, for_agent, messages, disps)
         queue = _attention.build_queue(items, disps,
