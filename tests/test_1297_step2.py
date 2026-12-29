@@ -650,13 +650,33 @@ def test_unsaved_connection_wait_still_checks_landed_or_withdrawn(tmp_path, monk
     store = _store(tmp_path)
     msg = store.send(sender="alpha", recipient=SEAT, kind=kind, body="work", meta={"request_id": "rq-combined"})
     clock = Steps(T0, step=900)
-    starts, failed = [], []
+    starts, failed, unsaved = [], [], []
     save = store.record_attempt_result
 
     def fail_wait(*args, **kwargs):
         if kwargs.get("cooldown") and len(starts) == 1:
+            unsaved.append(clock.now())
             raise OSError("wait unavailable")
         return save(*args, **kwargs)
+
+    def answer():
+        store.send(
+            sender=SEAT,
+            recipient="alpha",
+            kind="task-response" if kind == "task" else "review-result",
+            body="answer",
+            meta={
+                "request_id": "rq-combined",
+                "in_reply_to": msg.id,
+                "status": "done" if kind == "task" else "rejected",
+            },
+        )
+
+    def sleep(delay):
+        if gate and ending == "answered" and len(unsaved) == 1 and store.cursor(SEAT) < msg.id:
+            unsaved.append("answered")
+            answer()
+        clock.sleep(delay)
 
     def drive(record):
         if record["id"] != msg.id:
@@ -666,18 +686,8 @@ def test_unsaved_connection_wait_still_checks_landed_or_withdrawn(tmp_path, monk
             return True
         if ending == "withdrawn":
             store.send(sender="alpha", recipient=SEAT, kind="rescind", body="stop", meta={"request_id": "rq-combined"})
-        else:
-            store.send(
-                sender=SEAT,
-                recipient="alpha",
-                kind="task-response" if kind == "task" else "review-result",
-                body="answer",
-                meta={
-                    "request_id": "rq-combined",
-                    "in_reply_to": msg.id,
-                    "status": "done" if kind == "task" else "rejected",
-                },
-            )
+        elif not gate:  # the answer check would settle an answer sent here, before the wait is saved
+            answer()
         return loop.DriveOutcome(
             ok=False,
             failure_class=loop.CLASS_INFRA,
@@ -692,7 +702,7 @@ def test_unsaved_connection_wait_still_checks_landed_or_withdrawn(tmp_path, monk
         SEAT,
         drive,
         clock=clock.now,
-        sleep=clock.sleep,
+        sleep=sleep,
         commit_gate=_gate(store, "gen") if gate else None,
         now_iso=clock.iso,
         max_polls=6,
@@ -700,6 +710,7 @@ def test_unsaved_connection_wait_still_checks_landed_or_withdrawn(tmp_path, monk
         usage_limit_park=True,
         on_dead_letter=failed.append,
     )
+    assert unsaved, "the save of the wait never failed"
     assert starts == [msg.id]
     assert store.cursor(SEAT) >= msg.id and failed == []
 
@@ -748,16 +759,16 @@ def test_unsaved_wait_notice_is_deduplicated_and_retries_are_bounded(tmp_path, m
     assert notices == ([first] if routed else [first + 900 * i for i in range(4)])
 
 
-@pytest.mark.parametrize("gate", [False, True])
-def test_answered_unsaved_connection_wait_is_removed_from_memory(tmp_path, monkeypatch, gate):
+def test_answered_unsaved_connection_wait_is_removed_from_memory(tmp_path, monkeypatch):
     store = _store(tmp_path)
     msg = store.send(sender="alpha", recipient=SEAT, kind="task", body="work", meta={"request_id": "rq-cleanup"})
     clock = Steps(T0, step=60)
     save = store.record_attempt_result
-    waits_after_loop = []
+    waits_after_loop, unsaved = [], []
 
     def fail_wait(*args, **kwargs):
         if kwargs.get("cooldown"):
+            unsaved.append(clock.now())
             raise OSError("wait unavailable")
         return save(*args, **kwargs)
 
@@ -786,13 +797,12 @@ def test_answered_unsaved_connection_wait_is_removed_from_memory(tmp_path, monke
     prior_trace = sys.gettrace()
     try:
         sys.settrace(trace)
-        loop.run_loop(
+        loop.run_loop(  # no-gate: with the answer check on, another path settles the order
             store,
             SEAT,
             drive,
             clock=clock.now,
             sleep=clock.sleep,
-            commit_gate=_gate(store, "gen") if gate else None,
             now_iso=clock.iso,
             max_polls=4,
             wrapper_generation="gen",
@@ -801,4 +811,4 @@ def test_answered_unsaved_connection_wait_is_removed_from_memory(tmp_path, monke
     finally:
         sys.settrace(prior_trace)
     assert store.cursor(SEAT) >= msg.id
-    assert waits_after_loop == [{}]
+    assert unsaved and waits_after_loop == [{}]
