@@ -235,10 +235,11 @@ def test_a_marked_task_is_let_go_runs_fresh_or_waits(tmp_path, monkeypatch, row,
     s = _store(tmp_path)
     assert _task(s, "B", "--fresh", "--meta", "request_id=one-shot-1") == 0
     ident = s.messages_for("beta")[0].id
-    state, calls = _state(s, "claude"), []
+    state, calls, asked = _state(s, "claude"), [], []
 
     def listen(state, save=None, before=None):
         def prepare(record):
+            asked.append(record["id"])
             ready = run.fresh_before(s, "beta", state, save or _save(s), record, set())
             if before is not None:
                 before()
@@ -276,12 +277,14 @@ def test_a_marked_task_is_let_go_runs_fresh_or_waits(tmp_path, monkeypatch, row,
         elif step == "no save":
             save = _broken
 
+    asked.clear()
     for restarted in (False, True):
         if restarted:
             state = _load(s)
         listen(state, save=save)
         ran = [argv for body, argv in calls if body == "B"]  # the cancellation itself is a message and may get a turn
         if outcome == "gone":
+            assert asked.count(ident) <= 2  # let go, not held and asked again at every poll
             assert not ran and (one_shot or s.cursor("beta") >= ident) and state.claude_session_id == OLD["claude"]
         elif outcome == "runs":
             assert len(ran) == 1 and OLD["claude"] not in ran[0]
@@ -297,6 +300,21 @@ def test_a_marked_task_is_let_go_runs_fresh_or_waits(tmp_path, monkeypatch, row,
                          "-m", "given up"]) == 0
         listen(_load(s), save=save)
         assert "B" not in [body for body, _ in calls] and (one_shot or s.cursor("beta") >= ident)
+
+
+def test_a_one_shot_with_a_policy_lets_a_cancelled_task_go_at_once(tmp_path):
+    s = _store(tmp_path)  # without a policy the one-shot drops a cancelled request before it gets this far
+    assert _task(s, "B", "--fresh", "--meta", "request_id=one-shot-1") == 0
+    _cancel(s, s.messages_for("beta")[0].id)
+    state, calls, asked = _state(s, "claude"), [], []
+
+    def prepare(record):
+        asked.append(record["id"])
+        return run.fresh_before(s, "beta", state, _broken, record, set())
+
+    loop.run_loop(s, "beta", _drive(s, state, calls), only_request_id="one-shot-1", max_turns=1,  # no-gate: one-shot
+                  max_polls=4, clock=lambda: 0.0, sleep=lambda _: None, commit_gate=_gate(s), prepare_head=prepare)
+    assert len(asked) == 1 and not calls
 
 
 def test_fresh_with_a_hand_written_broadcast_id_is_refused(tmp_path, capsys):
@@ -319,6 +337,10 @@ def test_a_broadcast_cannot_carry_the_mark(tmp_path, capsys):
         assert cli.main([*root, *command, "-m", "B", "--meta", "fresh_start=1"]) == 2
         assert "agenttalk task --fresh" in capsys.readouterr().err
     assert not s.messages_for("beta")
+    state = _state(s, "claude")  # a group copy written by an older version is under the same rule
+    record = {"id": "x", "kind": "task", "from": "lead", "to": "beta",
+              "meta": {"fresh_start": "1", "broadcast_id": "b"}}
+    assert run.fresh_before(s, "beta", state, _broken, record, set()) is False
 
 
 def test_a_fresh_task_is_decided_on_one_reading_of_the_receiver(tmp_path, capsys, monkeypatch):
