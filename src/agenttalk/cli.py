@@ -7493,8 +7493,8 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
     if lane is not None and (reason := _lane_publication_hold(lane, store)) is not None:
         return False, reason
     if wt_state in (lane_mod.STATUS_ABANDONED, lane_mod.STATUS_DELIVERED):  # #841 (A): removed once, and recorded
-        return False, ("the lane's checkout removal is already recorded as done, so what stands in this folder now "
-                       "is somebody else's and was left alone")
+        return False, ("the lane's checkout removal is already recorded (as done, or as started by a gc that could not "
+                       "save its end), so what stands in this folder now may be somebody else's and was left alone")
     in_use = _lane_worktree_launch_use(store, probe)
     if in_use is not None:
         return False, in_use
@@ -8589,6 +8589,11 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
     if not wt_there:
         left = _lane_checkpoint_cleanup(store, lane_id, pending, success=True, folder=wt_raw, branch=unsure_branch)
         return artifact, left, delivered_head
+    if cleanup_lane.get("worktree_state") == lane_mod.STATUS_DELIVERED:  # #841: a gc started removing it, not saved
+        sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: a "
+                         "`lane gc --delete` started removing the checkout and could not save its end, so what stands "
+                         f"in {pc.line(wt_raw)} now may be somebody else's and was left alone; check it by hand.\n")
+        return artifact, True, delivered_head
     in_use = _lane_worktree_launch_use(store, read_lane)
     if in_use is not None:
         sys.stderr.write(
@@ -9767,14 +9772,22 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     wt_safe = item["worktree_remove_safe"] = safe = item["branch_delete_checks_passed"] = False
                     item["worktree_reason"] = item["reason"] = "the lane changed while gc was judging it; run gc again"
                 if wt_path and wt_safe:
+                    ended = isinstance(seen, dict) and seen.get("status") in (
+                        lane_mod.STATUS_DELIVERED, lane_mod.STATUS_ABANDONED)
+                    if ended:  # #841: written first: if the save after removing fails, no later step removes a new one
+                        data = lane_mod.load_lanes(store)  # under the lane lock taken above
+                        data["lanes"][lane_id]["worktree_state"] = seen["status"]
+                        lane_mod.save_lanes(store, data)
                     try:
                         rc1, _out1, err1 = _git_write(store.root, ["worktree", "remove", "--", wt_path])
                         item["worktree_removed"] = rc1 == 0
-                        if rc1 == 0 and isinstance(seen, dict) and seen.get("status") in (
-                                lane_mod.STATUS_DELIVERED, lane_mod.STATUS_ABANDONED):  # #841: written down at once
-                            data = lane_mod.load_lanes(store)  # under the lane lock taken above
-                            data["lanes"][lane_id].update(cleanup_pending=False, worktree_state=seen["status"])
-                            data["lanes"][lane_id].pop("worktree_cleanup_error", None)
+                        if ended:  # #841: written down at once: done, or put back as it was when Git refused
+                            data = lane_mod.load_lanes(store)
+                            if rc1 == 0:
+                                data["lanes"][lane_id].update(cleanup_pending=False, worktree_state=seen["status"])
+                                data["lanes"][lane_id].pop("worktree_cleanup_error", None)
+                            else:
+                                data["lanes"][lane_id] = seen
                             lane_mod.save_lanes(store, data)
                         if rc1 != 0:
                             item["remove_error"] = err1.strip()

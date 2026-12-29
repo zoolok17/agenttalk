@@ -712,7 +712,7 @@ def test_gc_never_removes_again_what_is_recorded_as_removed(tmp_path, capsys):
     root, checkout, ignored = _removed_then_made_again(tmp_path, "removedonce")
     item = _gc_item(capsys, root, "removedonce")
     assert checkout.exists() and ignored.exists(), item
-    assert item["worktree_remove_safe"] is False and "already recorded as done" in item["worktree_reason"]
+    assert item["worktree_remove_safe"] is False and "already recorded (as done" in item["worktree_reason"]
     assert "worktree_removed" not in item and "branch_delete_command" not in item
 
 
@@ -801,7 +801,7 @@ def test_a_lost_short_path_keeps_the_cleanup_open_while_the_full_path_names_a_fo
     assert not checkout.exists() and row["cleanup_pending"] is False and row["worktree_state"] == lanes.STATUS_DELIVERED
 
 
-@pytest.mark.parametrize("then", ["gc", "abandon"])
+@pytest.mark.parametrize("then", ["gc", "abandon", "deliver"])
 def test_a_gc_removal_at_the_second_attempt_is_written_down_at_once(tmp_path, monkeypatch, capsys, then):
     """Repair 2: gc removes the checkout the delivery could not; the row says so at once, so a new checkout made later
     at the same folder and branch (with an ignored `.env`) is left alone by the next gc and by abandon."""
@@ -815,9 +815,66 @@ def test_a_gc_removal_at_the_second_attempt_is_written_down_at_once(tmp_path, mo
     assert _git_rc(root, "worktree", "add", "--", str(checkout), lanes.lane_branch("second")).returncode == 0
     ignored = _ignored(root, checkout)
     writes = _no_branch_delete(monkeypatch)
-    _run_raw(["lane", "gc", "--delete"] if then == "gc" else ["lane", "abandon", "--id", "second"], root)
+    _run_raw(_LATER[then]("second"), root)
     assert checkout.exists() and ignored.exists()
     assert not [argv for argv in writes if argv[:2] == ["worktree", "remove"]], writes
+
+
+_LATER = {
+    "gc": lambda lane_id: ["lane", "gc", "--delete"],
+    "abandon": lambda lane_id: ["lane", "abandon", "--id", lane_id],
+    "deliver": lambda lane_id: ["lane", "deliver", "--id", lane_id, "--from", "dev"],
+}
+
+
+class _Interrupted(BaseException):
+    """Stands for the command being stopped (a closed window, Ctrl+C) in the middle of a save."""
+
+
+@pytest.mark.parametrize("then", ["gc", "abandon", "deliver"])
+@pytest.mark.parametrize("how", ["failed", "interrupted"])
+def test_a_gc_removal_whose_record_was_not_saved_never_lets_a_later_step_remove_a_new_checkout(
+    tmp_path, monkeypatch, capsys, how, then
+):
+    """The maintainers' repair 2, when the save after the removal fails or is cut short: what gc wrote down before it
+    removed the checkout says the removal was started, so a new checkout made later at the same folder and branch
+    (with an ignored `.env`) is left alone by the next gc, by abandon and by a deliver retry."""
+    root, checkout, store = _delivered_while_held(tmp_path, "unsaved")
+    real_save = lanes.save_lanes
+
+    def save_until_removed(store_arg, data):  # every save before the removal works; the one after it does not
+        if not checkout.exists():
+            raise OSError("injected lane save failure") if how == "failed" else _Interrupted()
+        return real_save(store_arg, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lanes, "save_lanes", save_until_removed)
+        try:
+            code = _run_raw(["lane", "gc", "--delete"], root)
+        except _Interrupted:
+            code = None
+    assert (code is None) == (how == "interrupted") and code != 0
+    row = lanes.load_lanes(store)["lanes"]["unsaved"]
+    assert not checkout.exists() and row["cleanup_pending"] is True, row
+
+    assert _git_rc(root, "worktree", "add", "--", str(checkout), lanes.lane_branch("unsaved")).returncode == 0
+    ignored = _ignored(root, checkout)
+    writes = _no_branch_delete(monkeypatch)
+    capsys.readouterr()
+    _run_raw(_LATER[then]("unsaved"), root)
+    assert checkout.exists() and ignored.exists(), capsys.readouterr()
+    assert not [argv for argv in writes if argv[:2] == ["worktree", "remove"]], writes
+    assert row["worktree_state"] == lanes.STATUS_DELIVERED, row  # written before the removal: started, maybe done
+
+
+def test_a_gc_removal_git_refused_leaves_the_record_as_it_was(tmp_path, monkeypatch, capsys):
+    """When Git refuses the removal, what gc wrote down before it is put back, so a later gc may try again."""
+    root, checkout, store = _delivered_while_held(tmp_path, "gitsaidno")
+    before = lanes.load_lanes(store)["lanes"]["gitsaidno"]
+    (checkout / "untracked.txt").write_text("work", encoding="utf-8")
+    item = _gc_item(capsys, root, "gitsaidno")
+    assert item["worktree_removed"] is False and checkout.exists(), item
+    assert lanes.load_lanes(store)["lanes"]["gitsaidno"] == before
 
 
 def test_a_missing_delivery_mark_names_only_the_recovery(tmp_path, capsys):
