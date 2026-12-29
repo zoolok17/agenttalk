@@ -3363,7 +3363,8 @@
       : (data && data.status) || 'unknown';
     rows.appendChild(leadChatStatusRow('State', stateValue));
     if (data && data.liveness && data.liveness.reason) {
-      rows.appendChild(leadChatStatusRow('Reason', data.liveness.reason));
+      rows.appendChild(leadChatStatusRow('Reason', lastState && !stateFresh()
+        ? data.liveness.reason.replace('lead heartbeat is fresh', 'lead heartbeat was fresh') : data.liveness.reason));
     } else if (data && data.detail) {
       rows.appendChild(leadChatStatusRow('Reason', data.detail));
     }
@@ -4151,7 +4152,7 @@
     }
     if (!data) {
       // Fetch in flight (or not yet requested) — for the SELECTED root (P2-5).
-      card.appendChild(transcriptEmpty('Loading transcript…', ''));
+      card.appendChild(transcriptEmpty(lastState && !stateFresh() ? 'Connection lost' : 'Loading transcript…', ''));
       fetchThread(rid);
       return card;
     }
@@ -5227,6 +5228,10 @@
     // every second. Only the DATA poll re-renders the view.
     updateAges();
     renderFreshness();   // a calm banner turns into a warning with no new response (#359)
+    var leadReason = document.querySelector('.tc-lead-status-card .tc-lead-status-row:last-child .tc-lead-status-value');
+    if (leadReason && leadChatData && leadChatData.liveness && leadChatData.liveness.reason) leadReason.textContent = lastState && !stateFresh() ? leadChatData.liveness.reason.replace('lead heartbeat is fresh', 'lead heartbeat was fresh') : leadChatData.liveness.reason;
+    var loading = document.querySelector('.tc-transcript-card .tc-empty-title');
+    if (loading && (loading.textContent === 'Loading transcript…' || loading.textContent === 'Connection lost')) loading.textContent = lastState && !stateFresh() ? 'Connection lost' : 'Loading transcript…';
     // Flip the team-health summary when a poll outage ages state/attention past the
     // freshness window (v0.76.0): re-renders only the chrome (topbar/sidebar) + patches
     // the overview subtitle in place — never the scrollable grid/feed — and only when
