@@ -16,8 +16,8 @@ The generated Windows supervisor requires **PowerShell Core 7+**. Stable 7.4+
 is recommended and quiet. Stable 7.0-7.3 runs with an end-of-life warning;
 every prerelease warns; Windows PowerShell 5.1 and Core 6 are refused.
 
-Select the host once per project. Automatic selection probes only canonical
-PowerShell 7 locations under native Program Files roots:
+`--select-pwsh` checks the saved choice first, even for a portable copy. After more than 24 hours it tests PowerShell again.
+If no saved choice passes, it searches the standard PowerShell 7 locations under Program Files.
 
 ```powershell
 $pwshPath = (agenttalk supervise --select-pwsh | ConvertFrom-Json).path

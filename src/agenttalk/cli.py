@@ -21815,7 +21815,9 @@ def build_parser() -> argparse.ArgumentParser:
     copen.add_argument("--from", dest="actor", help="Agent opening the close.")
     copen.add_argument("--scope", required=True, help="Close scope, e.g. release.")
     copen.add_argument("--gate-scope", help="Gate scope to check (default: --scope).")
-    copen.add_argument("--all-gate-scopes", action="store_true", help="Check every part of the project.")
+    copen.add_argument("--all-gate-scopes", action="store_true",
+                       help="Check every part of the project. Without required checks the result is HOLD. "
+                            "Omit --gate-scope and --acceptance-plan when using this option.")
     copen.add_argument("--revision", required=True,
                        help="Git resolves a ref or short ID to a commit. Without an acceptance plan, "
                             "a full 40-character commit ID can be recorded even if Git cannot verify it.")
@@ -23207,9 +23209,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     pdl = sub.add_parser(
         "dead-letter",
-        help="Inspect + recover dead-lettered (poison) messages: valid messages the "
-             "wrapped model failed deterministically, moved out of the inbox so it is "
-             "never blocked. Separate from `prune --invalid` (forged/invalid files).",
+        help="Inspect and recover valid messages the wrapper set aside so later messages can run. "
+             "Use `prune --invalid` for invalid files.",
     )
     pdl.set_defaults(func=cmd_dead_letter, dead_letter_cmd=None)
     dlsub = pdl.add_subparsers(dest="dead_letter_cmd")

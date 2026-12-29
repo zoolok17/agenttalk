@@ -3096,11 +3096,13 @@ works from a fresh shell; and your human knows how to start, stop and restart.
   that is not a git repository; a Codex seat that cannot write to the store (use
   `--add-dir`); a seat that is not signed in. A blocked seat still checks in, so nothing
   restarts it by itself. Fix the cause, then stop the seat and start it again the same way
-  (step 5). If the assistant had never started, the message is now tried again. If the seat
-  parks on it again (for example because its reply could not be written), skip it with
+  (step 5). The seat tries the waiting message again, even if the assistant started before.
+  A confirmed withdrawal stops the retry. If the seat cannot check for a withdrawal, only
+  a program that repeatedly failed to start gets this retry. Check for earlier work before
+  repeating it. Even an answered, closed or replaced order can come back.
+  If the seat parks again and you decide to skip the message, run
   `agenttalk --root '<team>' ack --for <seat> --id <the message id in the question>`. A
-  skipped order is not done, so send it again. Then answer the question so it stops showing
-  as owed:
+  skipped order is not done. Send any work still needed under a new request id. Then answer the question.
   `agenttalk --root '<team>' relay operator-answer --from lead --to-request <the esc- id> -m 'fixed: ...'`.
   With one asker, `--to-request` alone answers that asker's first question under that request number. Once it is answered and the asker asks again, `--to-request` alone is refused, and the refusal prints the complete command with `--to-id`, so a saved command cannot apply an old answer to a newer question. For saved commands and automation, add `--to-id <message id>` to `--to-request`; it names the question being answered: any open question, and the answer is linked to it. When several agents asked under that number, `--to-id` is required. `agenttalk --root '<team>' sync --for lead` shows the question's message id.
   Since 0.101.1: from 0.102.0, `release` also stands a parked seat down (read from the changelog,

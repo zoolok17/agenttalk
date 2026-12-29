@@ -400,7 +400,7 @@ Special transitions:
 ```text
 review-result status=needs-info
         -> ball moves back to requester
-requester message/note answer
+requester sends a message or note, or repeats the request under the same id if neither request has work tags
         -> ball moves back to reviewer
 
 rescind by original requester
@@ -988,6 +988,9 @@ agenttalk close check --id rel-071
 agenttalk close publish --id rel-071 --from codex-lead --verdict go
 ```
 
+To include checks from every part, use `close open --all-gate-scopes` without `--gate-scope` or `--acceptance-plan`.
+At least one check must be required. Each required check must pass or have a valid waiver.
+
 A GO requires the computed close verdict to be GO. A published close is
 terminal unless reopened through the supported command path.
 
@@ -1011,6 +1014,8 @@ risk classes are `none`, `unknown`,
 `docs-contract`, and `quality`, plus validated namespaced project extensions.
 
 ## 14. Knowledge and lessons
+
+To read a cited entry, use `agenttalk knowledge show <id>` with its `kn-` id. The result says if a newer entry exists.
 
 Knowledge has pointer notes and process lessons in one durable ledger. Bodies are
 untrusted advisory data, so verify the referenced evidence before acting:
@@ -1227,7 +1232,7 @@ agenttalk request-restart --for AGENT_NAME
 | Safety | `check`, `barrier`, `gate`, `close` |
 | Work scope | `domain`, `lane assign`, `lane workspace`, `lane check`, `lane deliver`, `lane approve-shared` |
 | Onboarding | `onboarding create`, `onboarding record`, `onboarding show`, `onboarding state`, `onboarding list` |
-| Memory | `knowledge publish`, `knowledge curate`, `knowledge pull`, `knowledge search`, `knowledge onboard` |
+| Memory | `knowledge publish`, `knowledge curate`, `knowledge pull`, `knowledge search`, `knowledge show`, `knowledge onboard` |
 | Runtime | `dashboard`, `serve`, `start`, `wrap`, `supervise`, `heartbeat`, `request-restart`, `request-launch`, `managed-lead-loop`, `deadman` |
 | Recovery | `dead-letter list/show/requeue/resolve`, `prune`, `compact`, `reset` |
 
@@ -1248,7 +1253,7 @@ Cursor
 : The last globally consumed message id for one agent.
 
 Dead letter
-: A valid message quarantined after repeated deterministic wrapped-agent failure.
+: A valid message the wrapper set aside after a failure so later messages can run.
 
 Domain
 : Ownership registry entry for paths and expertise.
