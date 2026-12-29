@@ -201,13 +201,15 @@ def test_cleanup_help_explains_manual_branch_deletion(command, capsys):
     assert "nobody else uses the name" in text
 
 
-# The old test also read CHANGELOG.md; this repository writes its notes to changelog.d until a release, so the note
-# file stands in for it.
+# The change note lives in changelog.d until a release moves it into CHANGELOG.md, so the note is looked for in both.
 @pytest.mark.parametrize(
     "name", ["README.md", "docs/AGENTTALK-NEW-USER-MANUAL.md", "changelog.d/841-keep-lane-branches.fixed.md"]
 )
 def test_cleanup_documentation_warns_about_retained_branches(name):
-    text = " ".join((_REPO / name).read_text(encoding="utf-8").split())
+    path = _REPO / name
+    if not path.exists() and name.startswith("changelog.d/"):  # released: the note is in CHANGELOG.md now
+        path = _REPO / "CHANGELOG.md"
+    text = " ".join(path.read_text(encoding="utf-8").split())
     assert "Older clients still delete branches" in text
     assert "upstream if" in text and "current checkout" in text and "--target" in text
 
@@ -407,7 +409,8 @@ def _set_marker(root: Path, lane_id: str, marker, *, cleanup=None) -> None:
     store = Store(root)
     data = lanes.load_lanes(store)
     row = data["lanes"][lane_id]
-    row["status"] = row["worktree_state"] = lanes.STATUS_DELIVERED
+    row["status"] = lanes.STATUS_DELIVERED
+    row["worktree_state"] = lanes.STATUS_CLEANUP_PENDING  # delivered, its checkout not yet removed (case A)
     row["publish_pending"] = marker
     if cleanup is None:
         row.pop("cleanup_pending", None)
@@ -423,9 +426,8 @@ def _held_line(root: Path, capsys) -> str:
 
 
 def _run_printed(root: Path, step: str, lane_id: str) -> int:
-    argv = step.strip("`").replace("<lane>", lane_id).replace("<why>", "repair").split()
-    if argv[:2] == ["lane", "deliver"]:
-        argv += ["--id", lane_id, "--from", "dev"]
+    """The printed step as it stands; only its stand-ins (<lane>, <why>, <you>) are filled in (maintainers' read C)."""
+    argv = step.strip("`").replace("<lane>", lane_id).replace("<why>", "repair").replace("<you>", "dev").split()
     return _run_raw(argv, root)
 
 
@@ -570,7 +572,7 @@ def test_gc894_final_record_written_offers_deliver_and_no_recover(tmp_path, monk
     line = _held_line(root, capsys)
     assert wt.exists() and "lane recover" not in line
     steps = [step for step in line.split("`")[1::2] if step.startswith("lane ")]
-    assert steps == ["lane status", "lane deliver"]
+    assert steps == ["lane status", "lane deliver --id pending894 --from <you>"]
     for step in steps:
         assert _run_printed(root, step, "pending894") == 0, step
     assert lanes.load_lanes(store)["lanes"]["pending894"]["publish_pending"] is False
@@ -684,3 +686,71 @@ def test_a_relative_recorded_folder_that_names_this_checkout_is_not_refused_as_a
     monkeypatch.chdir(root)
     item = _gc_item(capsys, root, "relativehere")
     assert "names another checkout folder" not in item.get("worktree_reason", ""), item
+
+
+# ------------------------------------------------------------- the maintainers' read (cases A, B, C, D)
+
+
+def _ignored(root: Path, checkout: Path) -> Path:
+    (root / ".git" / "info" / "exclude").write_text(".env\n", encoding="utf-8")
+    (checkout / ".env").write_text("example test data", encoding="utf-8")
+    return checkout / ".env"
+
+
+def _removed_then_made_again(tmp_path, lane_id):
+    """Case A: the lane's checkout was removed and recorded as done; then somebody made a new one at that folder."""
+    root, base = _repo(tmp_path)
+    checkout = Path(_assign_worktree(root, base, lane_id)["worktree_path"])
+    assert _run_raw(["lane", "abandon", "--id", lane_id], root) == 0
+    assert not checkout.exists()
+    assert lanes.load_lanes(Store(root))["lanes"][lane_id]["worktree_state"] == lanes.STATUS_ABANDONED
+    assert _git_rc(root, "worktree", "add", "--", str(checkout), lanes.lane_branch(lane_id)).returncode == 0
+    return root, checkout, _ignored(root, checkout)
+
+
+def test_gc_never_removes_again_what_is_recorded_as_removed(tmp_path, capsys):
+    root, checkout, ignored = _removed_then_made_again(tmp_path, "removedonce")
+    item = _gc_item(capsys, root, "removedonce")
+    assert checkout.exists() and ignored.exists(), item
+    assert item["worktree_remove_safe"] is False and "already recorded as done" in item["worktree_reason"]
+    assert "worktree_removed" not in item and "branch_delete_command" not in item
+
+
+def test_abandon_again_never_removes_again_what_is_recorded_as_removed(tmp_path, monkeypatch, capsys):
+    root, checkout, ignored = _removed_then_made_again(tmp_path, "abandonedonce")
+    writes = _no_branch_delete(monkeypatch)
+    _run_raw(["lane", "abandon", "--id", "abandonedonce", "--delete-branch"], root)
+    assert checkout.exists() and ignored.exists()
+    assert not [argv for argv in writes if argv[:2] == ["worktree", "remove"]], writes
+    assert _lane_branch_present(root, "abandonedonce")
+
+
+@pytest.mark.parametrize("output", ["json", "text"])
+def test_gc_says_git_refused_and_never_calls_the_checkout_safe(tmp_path, capsys, output):
+    """Case B: Git refuses a checkout with an untracked file; the answer says so and does not call it safe."""
+    root, base = _repo(tmp_path)
+    checkout = Path(_assign_worktree(root, base, "refused841")["worktree_path"])
+    _abandon_with_the_worktree_kept(root, "refused841")
+    (checkout / "untracked.txt").write_text("work", encoding="utf-8")
+    capsys.readouterr()
+    assert _run_raw(["lane", "gc", "--delete"] + (["--json"] if output == "json" else []), root) == 0
+    captured = capsys.readouterr()
+    assert checkout.exists() and (checkout / "untracked.txt").exists()
+    if output == "json":
+        item = next(i for i in json.loads(captured.out)["items"] if i["lane_id"] == "refused841")
+        assert item["worktree_removed"] is False and item["worktree_remove_safe"] is False
+        assert item["worktree_reason"].startswith("Git refused to remove it: ") and item["remove_error"]
+    else:
+        line = next(text for text in captured.err.splitlines() if "refused841" in text)
+        assert "worktree kept: Git refused to remove it: " in line and "untracked" in line
+
+
+def test_gc_keeps_a_delivery_whose_pending_entry_was_lost(tmp_path, monkeypatch, capsys):
+    """Case D: `lane status` says recover and abandon refuses; gc keeps the checkout too."""
+    root, base = _repo(tmp_path)
+    wt, store = _pending(root, base, monkeypatch)
+    data = lanes.load_lanes(store)
+    data["lanes"]["pending894"].pop("publish_pending")
+    lanes.save_lanes(store, data)
+    item = _gc_item(capsys, root, "pending894")
+    assert wt.exists() and item["worktree_remove_safe"] is False and "delivery is unfinished" in item["worktree_reason"]

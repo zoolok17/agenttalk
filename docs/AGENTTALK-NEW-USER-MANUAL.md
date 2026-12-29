@@ -927,8 +927,9 @@ branch. When their checks pass, they print `git -C <repo> branch -d -- <branch>`
 (in `--json`, as `branch_delete_command`) for you to run after checking who
 uses the branch. Git then checks the branch's upstream if one is set, otherwise
 the current checkout, never `--target`, and may refuse; success does not prove
-that nobody else uses the name. Older clients still delete branches, so keep
-them stopped (see below).
+that nobody else uses the name. A branch name or repository path with special
+characters gets no ready command, only the reason. Older clients still delete
+branches, so keep them stopped (see below).
 
 Before upgrading, stop every supervisor, wrapper, scheduled job and shell using
 this store. Upgrade every entry point, then restart. Never run an older client

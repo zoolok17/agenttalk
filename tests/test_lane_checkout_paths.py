@@ -4799,7 +4799,7 @@ def test_gc_does_not_remove_an_active_lanes_checkout_found_in_a_retired_lanes_fo
     assert _git_rc(other, "checkout", "--detach", base).returncode == 0
     assert _git_rc(root, "worktree", "move", str(other), str(first)).returncode == 0
     _point_lane_at(store, "other", first)
-    _update_row(store, "first", status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED)
+    _update_row(store, "first", status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING)
     capsys.readouterr()
 
     assert cli.main(["--root", str(root), "lane", "gc", "--delete", "--target", "HEAD", "--json"]) == 0
@@ -4934,7 +4934,7 @@ def _unplaced_owner_case(tmp_path, monkeypatch, command, spelling):
             assert _git_rc(root, "worktree", "remove", str(mine)).returncode == 0
             assert _git_rc(other, "checkout", "--detach", base).returncode == 0
             assert _git_rc(root, "worktree", "move", str(other), str(mine)).returncode == 0
-            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED)
+            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING)
             victim = mine
             argv = ["lane", "gc", "--delete", "--target", "HEAD", "--json"]
     if spelling == "relative":
@@ -5042,7 +5042,7 @@ def test_no_removal_takes_a_detached_checkout_that_no_record_shares_while_it_hol
         if command == "abandon":
             argv = ["lane", "abandon", "--id", selected]
         else:
-            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED)
+            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING)
             argv = ["lane", "gc", "--delete", "--target", "HEAD", "--json"]
     work = checkout / ("src/core/a.py" if dirt == "tracked" else "notes-not-saved.txt")
     work.write_text("work that was never committed\n", encoding="utf-8")
@@ -5191,7 +5191,7 @@ def _retained_claim_case(tmp_path, monkeypatch, command):
             assert _git_rc(other, "checkout", "--detach", base).returncode == 0
             assert _git_rc(root, "worktree", "move", str(other), str(mine)).returncode == 0
             _point_lane_at(store, "other", mine)
-            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED)
+            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING)
             victim = mine
             argv = ["lane", "gc", "--delete", "--target", "HEAD", "--json"]
     _reassign_without_a_checkout(store.root, base)
@@ -5235,7 +5235,7 @@ def test_gc_keeps_the_checkout_of_a_retired_lane_whose_row_names_no_folder(tmp_p
 
     root, base = _repo(tmp_path)
     first = Path(_assign_worktree(root, base, "first")["worktree_path"])
-    _update_row(Store(root), "first", status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED,
+    _update_row(Store(root), "first", status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING,
                 worktree_path=None, worktree_toplevel_canonical=None)
     capsys.readouterr()
 
@@ -5279,7 +5279,7 @@ def test_a_removal_never_deletes_a_store_made_inside_the_checkout(
         if command == "abandon":
             argv = ["lane", "abandon", "--id", selected]
         else:
-            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED)
+            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING)
             argv = ["lane", "gc", "--delete", "--target", "HEAD", "--json"]
     kept = None
     if where != "none":
@@ -5347,7 +5347,7 @@ def _checkout_and_command(tmp_path, monkeypatch, command):
     checkout = Path(_assign_worktree(root, base, selected)["worktree_path"])
     if command == "abandon":
         return store, selected, checkout, ["lane", "abandon", "--id", selected]
-    _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED)
+    _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING)
     return store, selected, checkout, ["lane", "gc", "--delete", "--target", "HEAD", "--json"]
 
 

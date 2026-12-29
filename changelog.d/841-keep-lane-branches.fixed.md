@@ -3,7 +3,8 @@
   cannot prove otherwise.
   Before, `lane gc --delete` and `lane abandon --delete-branch` deleted the branch when their checks passed. Now they
   still remove a checkout they can prove is the lane's, but keep every branch. Where they would have deleted it, they
-  print `git -C <repo> branch -d -- <branch>` for you to run after checking who uses the branch. Git then checks the
+  print `git -C <repo> branch -d -- <branch>` for you to run after checking who uses the branch; a branch name or
+  repository path with special characters gets no ready command, only the reason. Git then checks the
   branch's upstream if one is set, otherwise the current checkout, never `--target`, so it may refuse; success does
   not prove that nobody else uses the name. Older clients still delete branches, so update every client that cleans up
   the same repository. A failed `lane assign` can still delete the branch it was setting up; a later change
@@ -16,8 +17,16 @@
     shows for the lane: gc says so and gives the step to remove it by hand, after saving any files Git ignores
     there. A folder that the record names relative to another folder is read from the folder you run gc in, as the
     rest of lane clean-up reads it, so running gc from another folder keeps the checkout instead of removing it.
+  - A checkout whose removal the lane record already shows as done is never removed again, by gc or by running
+    `lane abandon` again (with or without `--delete-branch`): whatever stands in that folder now belongs to
+    somebody else, so it is kept.
+  - When Git refuses to remove a checkout (for example because of an untracked file or a lock), gc says that Git
+    refused and why, and `--json` no longer calls the checkout safe to remove (`worktree_remove_safe` is false).
+  - A delivered lane whose publication entry is missing from the lanes file (an older record, or a damaged one) is
+    now kept by gc, as `lane status` and `lane abandon` already treated it, until `lane recover` is run.
   - For an unfinished delivery, `lane gc` now names only the step that works (#894): `lane deliver` when the final
     record is already written, and `lane recover` with no `lane deliver` when the delivery mark is damaged. When
     the written final names a checkout that cannot be found, it says that no step finishes it and to report it.
+    The printed `lane deliver` step is complete, with the lane's `--id` and `--from <you>`.
   - The help of `lane assign --force` now says what it checks: a reassign that makes a new checkout is refused while
     the lane branch exists, but the previous checkout is not checked; it is kept, not removed.

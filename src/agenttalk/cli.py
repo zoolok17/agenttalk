@@ -7530,9 +7530,10 @@ _LANE_BRANCH_DELETE_GUIDANCE = (
 
 
 def _lane_publication_hold(lane: dict, store=None) -> str | None:
-    if not lane_mod.publication_pending(lane):
+    if not lane_mod.delivery_recovery_required(lane):  # as `lane status` and abandon read it: a lost marker too (D)
         return None
     hold = "the lane's delivery is unfinished or its publication marker is damaged. Run `lane status`"
+    deliver = pc.cmd("lane deliver --id {i} --from <you>", i=str(lane.get("lane_id")))  # the whole step (C)
     try:  # #894: offer only the step this state accepts (`recover` refuses a written final, `deliver` a damaged mark)
         state = _lane_recovery_diagnosis(store, lane)[0] if store is not None else None
     except (OSError, lane_mod.LaneError):
@@ -7540,11 +7541,11 @@ def _lane_publication_hold(lane: dict, store=None) -> str | None:
     if state == "final_pending_marker" and _lane_row_delivery_unlocatable(store, lane):
         return f"{hold}; its final record is written, but no step finishes it: {_LANE_CANNOT_COMPLETE_REPORT}."
     if state == "final_pending_marker":
-        return hold + ", then `lane deliver`; its final record is already written, so delivering finishes it."
+        return hold + f", then `{deliver}`; its final record is already written, so delivering finishes it."
     if state in ("marker_corrupt", "transaction_invalid"):
         return hold + ", then `lane recover --id <lane> --reason <why>`, which makes the lane active again."
-    return hold + (", then `lane recover --id <lane> --reason <why>`, then `lane deliver` or `lane abandon`. "
-                   "If `recover` refuses, run `lane deliver`.")
+    return hold + (f", then `lane recover --id <lane> --reason <why>`, then `{deliver}` or `lane abandon`. "
+                   f"If `recover` refuses, run `{deliver}`.")
 
 
 def _lane_branch_gc_allowed(lane: dict | None, store=None) -> tuple[bool, str]:
@@ -7606,6 +7607,9 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
         return False, "lane is not delivered, abandoned, or cleanup-pending"
     if lane is not None and (reason := _lane_publication_hold(lane, store)) is not None:
         return False, reason
+    if wt_state in (lane_mod.STATUS_ABANDONED, lane_mod.STATUS_DELIVERED):  # #841 (A): removed once, and recorded
+        return False, ("the lane's checkout removal is already recorded as done, so what stands in this folder now "
+                       "is somebody else's and was left alone")
     in_use = _lane_worktree_launch_use(store, probe)
     if in_use is not None:
         return False, in_use
@@ -9678,6 +9682,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     branch_delete_block_reason = (
                         "the worktree cleanup was acknowledged by a person, not verified, so the branch is not "
                         "proven unused")
+                elif lane.get("worktree_state") in (lane_mod.STATUS_ABANDONED, lane_mod.STATUS_DELIVERED):
+                    pass  # #841 (A): removed once and recorded; what stands in the folder now is somebody else's
                 elif lane.get("worktree_path"):
                     branch_delete_block_reason = "worktree cleanup did not complete"
                     in_use = _lane_worktree_launch_use(store, lane)
@@ -9886,14 +9892,17 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                         item["worktree_removed"] = rc1 == 0
                         if rc1 != 0:
                             item["remove_error"] = err1.strip()
+                            refused = f"Git refused to remove it: {pc.line(item['remove_error']) or 'no reason given'}"
                             if isinstance(err1, _GuardRefusal):  # #790: the guard's words, no advice to remove by hand
-                                kept_reason = f"the worktree was not removed: {item['remove_error']}"
+                                kept_reason = refused = f"the worktree was not removed: {item['remove_error']}"
                     except GitWriteError as e:
                         item["worktree_removed"] = False
                         item["remove_error"] = str(e)
+                        refused = f"the removal could not be run: {pc.line(str(e))}"
                     if not item["worktree_removed"]:
                         safe = item["branch_delete_checks_passed"] = False
                         item["reason"] = kept_reason
+                        item["worktree_remove_safe"], item["worktree_reason"] = False, refused  # B: never "safe"
                 if safe:
                     # Look again after this run's removals: a command is suggested only if NO registered worktree
                     # still has the branch checked out (a failed look is "could not be established": no command).
@@ -22253,7 +22262,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     labandon.description += (" Branches are kept. A suggested git branch -d command checks the upstream if set, "
                              "otherwise the current checkout, not --target, and may refuse. Success does not prove "
-                             "a merge into the target or that nobody else uses the name.")
+                             "a merge into the target or that nobody else uses the name. A branch name or "
+                             "repository path with special characters gets no ready command, only the reason.")
     labandon.add_argument("--id", required=True)
     labandon.add_argument("--target", default="HEAD",
                           help="Target ref used to assess whether to suggest a manual branch deletion command.")
