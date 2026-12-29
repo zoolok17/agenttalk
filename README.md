@@ -471,7 +471,8 @@ in the technical reference.
     print a `git -C <repo> branch -d -- <branch>` command for you to run after
     checking who uses the branch. Git then checks the branch's upstream if one
     is set, otherwise the current checkout, never `--target`, and may refuse.
-    Older clients still delete branches, so update every client that cleans
+    A branch name or repository path with special characters gets no ready
+    command, only the reason. Older clients still delete branches, so update every client that cleans
     up the same repository.
   - **The cleanup tool's apply mode** (`agenttalk janitor --apply`). It can
     stage every change in a worktree, new files included, and save it as a
