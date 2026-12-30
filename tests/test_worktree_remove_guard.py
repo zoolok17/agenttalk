@@ -23,6 +23,43 @@ STATUS = [
 ]
 INDEX_READS = [["ls-files", "--cached", option, "-z", "--full-name"] for option in ("-v", "--stage")]
 ORIGIN = ["config", "--show-scope", "--show-origin", "--get", "core.excludesFile"]  # #962: asked before each status
+IGNORED_FILES_CHECK = getattr(cli, "_lane_ignored_files_refusal", None)
+
+
+@pytest.fixture(autouse=True)
+def _ignored_files_are_judged_in_their_own_tests(monkeypatch):
+    """This module pins the exact Git calls and answers of the status guard. What Git ignores in a checkout is a
+    further, separate refusal (#842: the janitor's rule, tested in test_lane_checkout_paths.py, test_janitor.py and
+    below), which asks Git and reads the folder: it is switched off here so these tests keep pinning the calls they
+    were written for."""
+    monkeypatch.setattr(cli, "_lane_ignored_files_refusal", lambda folder: None, raising=False)
+
+
+def test_842_a_refusal_for_ignored_files_stops_the_removal_after_the_status_checks(tmp_path, monkeypatch):
+    """Today's guard reads `core.excludesFile` (#962), the status and the index first; the ignored listing comes after
+    them, its refusal names what it found, and Git's removal is never started."""
+    target = tmp_path / "checkout"
+    target.mkdir()
+    reads, writes = _executor(monkeypatch, target)
+    monkeypatch.setattr(cli, "_lane_ignored_files_refusal", IGNORED_FILES_CHECK, raising=False)
+    real = cli.janitormod._run_git_checked
+
+    def listing(repo, *args, **kwargs):
+        if args[:1] == ("ls-files",) and "--ignored" in args:
+            reads.append((Path(repo), ["ignored-listing"]))
+            return 0, b"a.local\0b.local\0", b""
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(cli.janitormod, "_run_git_checked", listing)
+
+    answer = cli._git_write(tmp_path, ["worktree", "remove", "--", str(target)])
+
+    asked = [rest for _folder, rest in reads]
+    assert answer[0] == 1 and writes == [], (answer, writes)
+    assert "holds 2 ignored items that Git would delete with it" in answer[2], answer
+    assert "a.local" in answer[2] and "b.local" in answer[2], answer
+    listed = asked.index(["ignored-listing"])
+    assert any("status" in rest for rest in asked[:listed]) and any(rest in INDEX_READS for rest in asked[:listed])
 
 
 @pytest.mark.parametrize("state", ["untracked", "tracked", "unavailable", "clean"])

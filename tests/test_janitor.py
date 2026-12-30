@@ -2572,3 +2572,128 @@ def test_418_a_linked_system_temp_folder_is_scanned_at_its_real_place(tmp_path, 
     assert "ancestor" not in text
     assert not (stale / "old.txt").exists(), text
     assert (t["outside"] / "task" / "sentinel.bin").read_bytes() == t["data"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# #842 + #856 (B): the one rule for what a checkout holds that Git does not track (worktree release, the janitor and the
+# lane removals all ask it): another checkout inside, named by any `.git` below the checkout's own; protected files;
+# and Git's text read as UTF-8, never with the code page. Rebuilt from the reviewed red tests d1aceada and acac4771.
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def _fake_git(monkeypatch, *, returncode=0, output: bytes = b"", stderr: bytes = b"", code_page="cp1252"):
+    """A stand-in for `subprocess.run` as a Windows machine with this code page would answer: Git writes bytes (UTF-8);
+    a text-mode call decodes them with the encoding it asked for, or with the code page when it asked for none."""
+    from types import SimpleNamespace
+
+    def run(argv, **kwargs):
+        if not kwargs.get("text"):
+            return SimpleNamespace(returncode=returncode, stdout=output, stderr=stderr)
+        encoding = kwargs.get("encoding") or code_page
+        errors = kwargs.get("errors") or "strict"
+        return SimpleNamespace(returncode=returncode, stdout=output.decode(encoding, errors),
+                               stderr=stderr.decode(encoding, errors))
+
+    monkeypatch.setattr(janitor.shutil, "which", lambda _: "git")
+    monkeypatch.setattr(janitor.subprocess, "run", run)
+
+
+def test_842_an_env_file_inside_a_nested_git_folder_is_kept_by_release(tmp_path):
+    """Git never lists what is inside a folder named `.git`, and the release rule used to skip every such folder: a
+    `.env` (or a store) hidden in a nested one was deleted with the checkout."""
+    t = _stale_scratch_task(tmp_path)
+    repo = t["cfg"].repo
+    wt = repo / ".worktrees/finished"
+    _git(repo, "worktree", "add", "-qb", "finished", str(wt))
+    keep = wt / ".worktrees/inner/.git/.env"
+    keep.parent.mkdir(parents=True)
+    keep.write_text("only copy", encoding="utf-8")
+    assert "another checkout" in (janitor.ignored_worktree_keep_reason(wt) or "")
+    text = janitor.apply(t["cfg"], janitor.build_report(t["cfg"]))
+    assert keep.read_text(encoding="utf-8") == "only copy"
+    assert "refusing to remove" in text or "REFUSED (kept)" in text, text
+
+
+@pytest.mark.parametrize("protected", [".env", ".agenttalk"])
+def test_842_a_nested_git_folder_is_named_but_the_checkouts_own_git_is_not(tmp_path, protected):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / ".env").write_text("the checkout's own Git metadata", encoding="utf-8")
+    assert janitor._protected_worktree_content(tmp_path) is None
+    nested = tmp_path / "inner" / ".git"
+    nested.mkdir(parents=True)
+    (nested / protected).mkdir()
+    assert "another checkout" in (janitor._protected_worktree_content(tmp_path) or "")
+
+
+@pytest.mark.parametrize("name", [".git", ".GIT"])
+@pytest.mark.parametrize("kind", ["folder", "file"])
+def test_842_any_git_entry_below_the_checkouts_own_is_refused_by_name(tmp_path, monkeypatch, name, kind):
+    """Point 1: Git lists nothing inside a nested `.git`, so what it holds is never known. The shared rule refuses it,
+    names where it is, and lists nothing inside it (no Git is asked)."""
+    (tmp_path / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")  # the checkout's own: skipped
+    nested = tmp_path / ".worktrees" / "inner" / name
+    nested.parent.mkdir(parents=True)
+    if kind == "folder":
+        nested.mkdir()
+        (nested / "settings.local").write_text("only copy", encoding="utf-8")
+    else:
+        nested.write_text("gitdir: somewhere\n", encoding="utf-8")
+    monkeypatch.setattr(janitor, "_run_git_checked", lambda *a, **k: pytest.fail("Git was asked"))
+    reason = janitor.ignored_worktree_keep_reason(tmp_path) or ""
+    assert "another checkout" in reason and ".worktrees/inner" in reason.replace("\\", "/"), reason
+
+
+def test_856_an_ignored_name_git_wrote_in_utf_8_is_read_as_utf_8(tmp_path, monkeypatch):
+    """The listing is Git's bytes: a name with a character outside the code page is named as it is, never garbled."""
+    _fake_git(monkeypatch, output="memo-\U0001f642.local\0".encode("utf-8"))
+    assert "memo-\U0001f642.local" in (janitor.ignored_worktree_keep_reason(tmp_path) or "")
+
+
+def test_856_an_ignored_listing_that_is_not_utf_8_keeps_the_checkout(tmp_path, monkeypatch):
+    _fake_git(monkeypatch, output=b"bad-\xff.local\0")
+    assert (janitor.ignored_worktree_keep_reason(tmp_path) or "").startswith("could not check ignored files: ")
+
+
+def test_856_an_ignored_listing_with_no_output_keeps_the_checkout(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(janitor.shutil, "which", lambda _: "git")
+    monkeypatch.setattr(janitor.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout=None,
+                                                                                   stderr=None))
+    assert janitor.ignored_worktree_keep_reason(tmp_path) == "could not check ignored files: Git gave no list"
+
+
+@pytest.mark.parametrize("stderr, said", [(b"", "Git failed with exit code 128"), (b"fatal: boom\n", "fatal: boom")])
+def test_856_a_failed_ignored_listing_says_why_once(tmp_path, monkeypatch, stderr, said):
+    _fake_git(monkeypatch, returncode=128, stderr=stderr)
+    assert janitor.ignored_worktree_keep_reason(tmp_path) == f"could not check ignored files: {said}"
+
+
+def test_856_text_git_output_is_read_as_utf_8_not_with_the_code_page(tmp_path, monkeypatch):
+    _fake_git(monkeypatch, output="worktree /repo/caf\u00e9-\u00fc\n".encode("utf-8"))
+    assert janitor.get_registered_worktrees(tmp_path) == [Path("/repo/caf\u00e9-\u00fc")]
+
+
+def test_856_a_list_of_checkouts_that_is_not_utf_8_is_not_reported_as_git_missing(tmp_path, monkeypatch):
+    """A control: #858's strict list already reads Git's bytes; a list that cannot be read is untrusted, never "git is
+    not resolvable" and never "none registered"."""
+    _fake_git(monkeypatch, output=b"worktree /repo/bad-\xff\0")
+    listed, reason = janitor._strict_listing(tmp_path)
+    assert listed is None and reason and "not resolvable" not in reason
+
+
+def test_856_a_missing_git_is_still_reported_as_missing(tmp_path, monkeypatch):
+    monkeypatch.setattr(janitor.shutil, "which", lambda _: None)
+    assert janitor._strict_listing(tmp_path) == (None, "git is not resolvable")
+
+
+def test_856_every_caller_keeps_the_checkout_when_git_output_cannot_be_read(tmp_path, monkeypatch):
+    """Discovery refuses, a status that cannot be read is dirty, a HEAD whose reachability cannot be read is not
+    reachable, and a branch or a list that cannot be read is nothing known: never a reason to remove."""
+    (tmp_path / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+    _fake_git(monkeypatch, output=b"\xff\xfe not utf-8\n")
+    assert janitor._strict_listing(tmp_path)[0] is None
+    assert janitor.is_dirty_worktree(tmp_path) is True
+    assert janitor.worktree_head_reachable(tmp_path) is False
+    assert janitor.worktree_branch(tmp_path) is None
+    assert janitor.get_registered_worktrees(tmp_path) == []

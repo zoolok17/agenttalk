@@ -28,6 +28,10 @@ SAYS = {
     (False, "store-deep"): UNLISTED_KEPT + ".agenttalk",
     (False, "env-file"): UNLISTED_KEPT + ".env",
     (False, "unreadable"): "refusing to remove",
+    # #842 point 4 (B): a folder in .worktrees that Git does not list and that has no .git is kept for a person to look
+    # at, whatever it holds (zteam: keeping ordinary unknown folders there is what we want).
+    (False, "link-out"): "has no .git file",
+    (False, "ordinary"): "has no .git file",
 }
 STORES = {"store-top": ".agenttalk/records", "store-deep": "a/b/.AgentTalk/records", "env-file": "a/.env"}
 

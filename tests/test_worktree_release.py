@@ -586,6 +586,19 @@ def test_cheap_refusal_does_not_walk_checkout(estate, monkeypatch, reason):
     assert wt.exists()
 
 
+@pytest.mark.parametrize("held", [".git/settings.local", ".git"])
+def test_842_another_checkout_inside_is_kept_by_release(estate, held):
+    """#842, the control: worktree release already keeps a checkout with any `.git` below its own (a folder holding an
+    ordinary file, or a linked checkout's `.git` file); the lane removals now apply the same rule."""
+    repo, wt, cfg = estate
+    kept = wt / ".worktrees" / "inner" / held
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text("only copy", encoding="utf-8")
+    code, text = run(cfg, wt)
+    assert code != 0 and ("nested repository" in text or "another checkout" in text), text
+    assert kept.read_text(encoding="utf-8") == "only copy"
+
+
 @pytest.mark.parametrize("metadata", [".git", ".GIT"])
 def test_nested_repository_in_cache_is_kept(estate, metadata):
     _, wt, cfg = estate
