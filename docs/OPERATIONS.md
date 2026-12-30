@@ -468,6 +468,10 @@ supervisor, the values named in "Switch the team's tool runtime".
 a request number from before that reset again. 0.111.0 can accept a task that was withdrawn, or a finished
 task that belongs to a work item. Back on 0.112.0, such a task can look open even though no final answer to
 it can be sent. Look into `.agenttalk/archived/<session id>/` before you give out work.
+**Before you go back, look in `.agenttalk` for folders with `.reset-` in their name.** Such a folder means that
+a reset could not move everything into the archive. Start one agent with 0.112.0 (`agenttalk wrap`): that moves
+these folders to `.agenttalk/archived/`. Go back only when none is left and the files are in the archive.
+0.111.0 can delete these folders, with the messages in them.
 Do not run `janitor --apply` with 0.111.0: it can delete leftover working folders that 0.112.0 keeps
 ([#1366](https://github.com/zoolok17/agenttalk/issues/1366)). A question that got only a `wake`, `release` or `end` message can look closed again
 ([#1168](https://github.com/zoolok17/agenttalk/issues/1168)); get a real answer to it first.
