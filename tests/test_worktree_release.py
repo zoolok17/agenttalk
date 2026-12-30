@@ -2482,6 +2482,23 @@ def test_a_release_of_the_saved_leftover_keeps_it_and_names_its_lane(estate):
     assert (folder / "kept.txt").read_text() == "left behind"
 
 
+def test_the_release_report_names_a_held_checkout_that_was_removed_from_gits_list_by_hand(estate):
+    """#849: a lane whose delivery is still to be published holds its checkout. Somebody removed that checkout from
+    Git's list by hand, and its folder stayed. The report still lists the folder, as kept, with the lane."""
+    repo, wt, cfg = estate
+    folder = repo / ".worktrees" / "held"
+    git(repo, "worktree", "add", "-q", "-b", "lane/held", str(folder))
+    (folder / "only-copy.txt").write_text("only copy")
+    shutil.rmtree(repo / ".git" / "worktrees" / "held")  # by hand: Git no longer lists it; the folder stays
+    _write_record(repo, "pending-lane", folder)
+
+    code, text = run(cfg, None)
+
+    line = next((line for line in text.splitlines() if str(folder) in line), text)
+    assert line.startswith(f"KEPT {folder}: ") and "lanes.json lane one" in line, text
+    assert (folder / "only-copy.txt").read_text() == "only copy"
+
+
 _RECORD_KINDS = [
     "active-lane",
     "pending-lane",

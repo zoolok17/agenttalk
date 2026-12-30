@@ -6030,8 +6030,8 @@ def _cleanup_failed_provision(
         repo=str(store.root), folder=str(created_path), branch=branch)
     listing, unlock, status, remove = commands[:4]
     return ("branch kept: " + waited + "the setup failed after Git's add ran, so nothing was removed and no branch was "
-        f"deleted; the failed setup is not recorded, and no lane records the checkout {folder} or the branch "
-        f"{pc.line(branch)}, which may exist. agenttalk cannot tell whether they are this setup's: they may belong to "
+        "deleted; the failed setup is not recorded. This attempt did not record the checkout or branch. Check earlier "
+        "assignments before deleting either. agenttalk cannot tell whether they are this setup's: they may belong to "
         "another lane or store, so look first; a new lane id helps only once the cause of the failure is gone. To "
         "clear them by hand, run "
         f"`{listing}`, which lists each checkout with its branch. If it lists a checkout at {folder}: if its record "
@@ -6312,6 +6312,12 @@ def _lane_by_hand(folder: str, advice: str) -> str:
         found = ("folder that could not be looked into", folder)
     return advice if found is None else (
         f"do not remove {pc.line(folder)} by hand: it is, or holds, a {found[0]}: {pc.line(found[1])}")
+
+
+def _lane_leftover_advice(folder, advice: str) -> str:  # #849: `advice`, unless a look finds a store or link (#790)
+    found = _lane_by_hand(str(folder), "")  # "do not remove ... by hand: ..." when it found one
+    return (f"{found[:1].upper()}{found[1:]}. First move it out of the folder (a link: remove only the link, not what "
+            "it points at; a folder that could not be looked into: look into it yourself)") if found else advice
 
 
 def _lane_checkout_holds_a_store(folder: str) -> str | None:
@@ -6770,13 +6776,15 @@ def _lane_leftover_still_held(lane: dict) -> str | None:
         return f"{saved} (the folder could not be looked at again just now)"
 
 
-def _lane_deliver_can_finish(store, lane_id: str, lane: dict) -> bool:
+def _lane_deliver_can_finish(store, lane_id: str, lane: dict) -> bool | None:
     """Whether `lane deliver` can finish this delivered lane: the evidence it checks first holds. Only advice rests on
     it, so evidence unusable in any way (a malformed one can raise TypeError) answers False, never a crash."""
     try:
         lane_mod.validate_delivery_artifact(
             Path(lane["delivery_artifact"]), lane_id=lane_id, head_sha=str(lane.get("delivered_head")), store=store,
             require_isolation=_release_class_lane(lane), require_live_marker=True)
+    except lane_mod.ArtifactUnavailable as exc:  # #849: held open or unreadable now: not known (None), unless gone
+        return False if isinstance(exc.__cause__, FileNotFoundError) else None
     except Exception:  # noqa: BLE001 - unusable evidence, whatever the way it is unusable
         return False
     return True
@@ -8455,7 +8463,8 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
     if (held := _lane_saved_leftover(cleanup_lane)) is not None:  # #849: Git said removed; neither it nor the check
         sys.stderr.write(  # of a checkout (which would overwrite the reason) runs again: the person removes the folder
             f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {held}. Nothing was "
-            f"removed. Inspect the folder, remove it yourself, then run `{_lane_deliver_step(lane_id)}` again.\n")
+            f"removed. {_lane_leftover_advice(wt_raw, 'Inspect the folder, remove it yourself')}, then run "
+            f"`{_lane_deliver_step(lane_id)}` again.\n")
         return artifact, True, delivered_head
     in_use = _lane_worktree_launch_use(store, read_lane)
     if in_use is not None:
@@ -9357,8 +9366,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     )
                     return 2
                 if (lane_mod.cleanup_recovery_required(lane) and not damaged_path and _lane_saved_leftover(lane)
-                        and _lane_deliver_can_finish(store, lane_id, lane)):  # #849: deliver finishes it; this relabels
-                    first = ("If its folder is still there, inspect it and remove it yourself, then"
+                        and _lane_deliver_can_finish(store, lane_id, lane) is not False):  # #849: or may finish it
+                    first = (_lane_leftover_advice(lane.get("worktree_path"), "If its folder is still there, "
+                                                   "inspect it and remove it yourself") + ", then"
                              if lane.get("cleanup_pending") is True else
                              f"Its cleanup marker (cleanup_pending in lanes.json lane {lane_id!r}) is not exactly true "
                              "or false: set it to `true` if the folder still needs removing, or to `false` if the "
@@ -9706,6 +9716,10 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                         item["worktree_removed"] = False
                         item["remove_error"] = str(e)
                         refused = f"the removal could not be run: {pc.line(str(e))}"
+                        if ended and isinstance(e.__cause__, OSError):  # #841: Git never started; a time-out keeps it
+                            data = lane_mod.load_lanes(store)
+                            data["lanes"][lane_id] = seen
+                            lane_mod.save_lanes(store, data)
                     if not item["worktree_removed"]:
                         safe = item["branch_delete_checks_passed"] = False
                         item["reason"] = kept_reason
@@ -9730,7 +9744,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     if command_reason:
                         item["branch_delete_command_reason"] = command_reason
                     item["branch_delete_guidance"] = _LANE_BRANCH_DELETE_GUIDANCE
-            if item["reason"] is hand_advice:  # only the text above tells a person to remove the folder
+            if item["reason"] in (hand_advice, kept_reason):  # only these texts tell a person to remove the folder
                 item["reason"] = _lane_by_hand(wt_path, item["reason"])
             items.append(item)
         claims.close()
@@ -9906,15 +9920,20 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                         f"no command repairs this: edit lanes.json lane {key!r} and set cleanup_pending to `true` if "
                         "the checkout still needs removing, or to `false` if the cleanup is already done"
                     )
-                elif not _lane_deliver_can_finish(store, key, lane):  # #849: deliver exits 2 here whatever is done
+                elif (finish := _lane_deliver_can_finish(store, key, lane)) is None:  # #849: the file is not bad
+                    step = (f"The delivery could not be checked. Check that the file can be read, and try again "
+                            f"before you give the lane up. Its folder: {lane.get('worktree_path')}")
+                elif not finish:  # #849: deliver exits 2 here whatever is done
                     step = ("its delivery evidence is missing or invalid, so the delivery cannot be completed: inspect "
                             f"the folder and save anything you need, then run `lane abandon --id {key}`")
                 elif lane.get("publish_pending") is False and (saved := _lane_saved_leftover(lane)):
-                    step = (f"{saved}. Inspect the folder and save anything you need, including ignored files and "
-                            f"links. After you remove the folder, run `{deliver}`")  # #849
+                    step = (f"Last check: {saved}. " + _lane_leftover_advice(lane.get("worktree_path"), "If the "
+                            "folder still exists, inspect it and save your files, including ignored files and links, "
+                            "before you remove it") + f". Then run `{deliver}`")  # #849
                 else:
                     step = f"run `{deliver}` to retry the cleanup"
                 shown_step = f" ({step})" if step is not None else ""
+                shown_step += "; <you> is your agent name, typed without < and >" if "<you>" in shown_step else ""
                 print(f"  {key}: {lane['recovery_state']} - {lane['recovery_detail']}{shown_step}")
                 damaged_line(key)
         if unfinished:
@@ -9928,7 +9947,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     if id(lane) in found or lane_id in identity
                     else f" (if the worktree is gone: `lane abandon --id {lane_id} --acknowledge-missing-worktree`)"
                 )
-                print(f"  {lane_id}: {state} - {lane.get('worktree_cleanup_error') or 'no reason saved'}{hint}")
+                print(f"  {lane_id}: {state} - Last check: {lane.get('worktree_cleanup_error') or 'none saved'}{hint}")
                 damaged_line(lane_id)
         return 0
 

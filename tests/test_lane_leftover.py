@@ -669,6 +669,72 @@ def test_abandon_does_not_refuse_a_delivered_leftover_lane_that_deliver_cannot_f
     assert lanes.load_lanes(store)["lanes"]["d1"]["worktree_state"] == lanes.STATUS_CLEANUP_ACKNOWLEDGED
 
 
+def held_open(monkeypatch, store):
+    """Another program holds the delivery file open for a moment: reading it fails as Windows says then."""
+    artifact = Path(lanes.load_lanes(store)["lanes"]["d1"]["delivery_artifact"])
+    real = Path.read_text
+
+    def read_text(self, *args, **kwargs):
+        if self == artifact:
+            raise PermissionError(13, "The process cannot access the file because it is being used by another process")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+
+def status_line(capsys, root):
+    capsys.readouterr()
+    assert _run_raw(["lane", "status"], root) == 0
+    return next(line for line in capsys.readouterr().out.splitlines() if "d1" in line)
+
+
+def test_status_says_a_delivery_file_held_open_could_not_be_checked_and_names_no_abandon(tmp_path, monkeypatch, capsys):
+    """The maintainers' read of #849, point 1: a file another program holds open is not bad evidence. Status says it
+    could not be checked, names the folder, and does not advise giving the lane up; once the file is free, the usual
+    advice comes back."""
+    root, wt, store = leftover_row(tmp_path, monkeypatch)
+    folder = lanes.load_lanes(store)["lanes"]["d1"]["worktree_path"]
+    with monkeypatch.context() as patch:
+        held_open(patch, store)
+        line = status_line(capsys, root)
+    assert (
+        "The delivery could not be checked. Check that the file can be read, and try again before you give the lane up."
+    ) in line, line
+    assert "lane abandon" not in line and folder in line, line
+    assert "lane abandon" not in status_line(capsys, root)
+
+
+def test_abandon_is_refused_while_the_delivery_file_is_held_open(tmp_path, monkeypatch, capsys):
+    """Point 1 for abandon: while the delivery cannot be checked, `lane deliver` may still finish the lane, so abandon
+    refuses as it does for a good delivery, and changes nothing."""
+    root, wt, store = leftover_row(tmp_path, monkeypatch)
+    before = lanes.load_lanes(store)["lanes"]["d1"]
+    with monkeypatch.context() as patch:
+        held_open(patch, store)
+        code = _run_raw(["lane", "abandon", "--id", "d1"], root)
+    assert code != 0 and lanes.load_lanes(store)["lanes"]["d1"] == before
+    assert "lane deliver --id d1" in capsys.readouterr().err
+
+
+def test_status_calls_a_saved_leftover_reason_its_last_check_and_says_what_you_means(tmp_path, monkeypatch, capsys):
+    """Points 2 and 4: the saved reason may be older than the folder's removal, so status calls it the last check and
+    says what to do if the folder still exists; it says what `<you>` in the printed step stands for."""
+    root, wt, store = leftover_row(tmp_path, monkeypatch)
+    saved = lanes.load_lanes(store)["lanes"]["d1"]["worktree_cleanup_error"]
+    shutil.rmtree(wt)  # removed by hand since the last check
+    line = status_line(capsys, root)
+    assert f"Last check: {saved}. If the folder still exists, inspect it and save your files" in line, line
+    assert "`lane deliver --id d1 --from <you>`" in line, line
+    assert "<you> is your agent name, typed without < and >" in line, line
+
+
+def test_status_calls_an_abandoned_lanes_saved_reason_its_last_check(tmp_path, monkeypatch, capsys):
+    root, wt, store = leftover_row(tmp_path, monkeypatch, delivery_artifact=broken_evidence(tmp_path, "null"))
+    assert _run_raw(["lane", "abandon", "--id", "d1"], root) == 0
+    saved = lanes.load_lanes(store)["lanes"]["d1"]["worktree_cleanup_error"]
+    assert f"Last check: {saved}" in status_line(capsys, root)
+
+
 @pytest.mark.parametrize("kind", ["null", "no-file", "garbage"])
 def test_the_acknowledgement_is_not_refused_either_when_deliver_cannot_finish(tmp_path, monkeypatch, capsys, kind):
     root, wt, store = leftover_row(tmp_path, monkeypatch, delivery_artifact=broken_evidence(tmp_path, kind))

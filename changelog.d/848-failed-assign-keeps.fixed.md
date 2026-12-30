@@ -15,13 +15,14 @@
   remove a checkout that the stopped setup left half made, the message says to leave it as it is, use a new lane id,
   which helps only once the cause of the failure is gone, and ask for help. If it ran out of time before Git made
   anything, nothing is said; if no folder is there and Git cannot say whether the branch exists, the message says
-  that this is not known. No lane records the kept checkout, but
+  that this is not known. The failed attempt does not record the kept checkout or branch, but
   `git worktree list` and `agenttalk lane gc` still list it. If Git's add failed and left neither a folder nor a branch,
   nothing is said about leftovers. **This is a change you will notice:** a checkout whose post-checkout hook fails is now
   kept too, so a project with a hook that always fails gets one kept checkout and branch for each try until you clear
   them. If saving the lane list fails after the checkout was made, nothing is removed either, and the message says
   whether the lane is recorded, not recorded, or unknown because the list cannot be read back. When the lane was
   assigned again with `--force` and an earlier assignment is still recorded, it says: "The replacement was not
-  saved. Check `lane status` for the earlier assignment." A lane branch name that is
+  saved. Check `lane status` for the earlier assignment." The steps then say that this attempt did not
+  record the checkout or branch, and to check earlier assignments before deleting either. A lane branch name that is
   a link to another branch, and a broken link at the planned folder, now count as taken, so the assignment is refused
   before anything is made. What you need to do: after a failed assignment, follow the printed steps or use a new lane id.

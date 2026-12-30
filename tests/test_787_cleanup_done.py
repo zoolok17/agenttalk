@@ -117,7 +117,21 @@ def test_a_removal_that_reports_success_is_checked(tmp_path, monkeypatch, capsys
         return 0, "", ""
 
     monkeypatch.setattr(cli, "_git_write", removal_says_done)
-    _assert_pending(root, _retry(root, capsys))
+    shown = _retry(root, capsys)
+    if left == "list-unreadable":
+        _assert_pending(root, shown)
+        return
+    # #849: Git said it removed the checkout, but the folder is still there, so a person looks first: the clean-up
+    # stays pending with a reason that names the folder, and everything in the folder is kept.
+    row = _row(root)
+    assert row["cleanup_pending"] is True and (worktree / "src" / "core" / "a.py").is_file(), row
+    assert str(worktree) in row["worktree_cleanup_error"], row
+    monkeypatch.setattr(cli, "_git_write", real)
+    shutil.rmtree(worktree)  # the person removes it by hand
+    if left == "folder-and-listing":
+        _git(root, "worktree", "prune")
+    _retry(root, capsys)
+    assert _row(root)["cleanup_pending"] is False and not _listed(root, worktree)
 
 
 def test_a_deleted_folder_with_special_letters_that_git_still_lists_stays_pending(tmp_path, monkeypatch, capsys):

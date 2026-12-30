@@ -25,8 +25,11 @@
     finished. Before, a new checkout made later at the same folder and branch could be removed by the next gc or
     `lane abandon`, together with any files Git ignores there, such as `.env`. gc writes down that the removal has
     started before it removes the checkout, so this holds even when the save after the removal fails or is cut
-    short: the next gc, `lane abandon` and a `lane deliver` retry then leave whatever stands in that folder alone, and
-    say to check it by hand. When Git refuses the removal, the record is put back as it was. A `lane deliver` retry
+    short: the next gc, `lane abandon` and a `lane deliver` retry then leave whatever stands in that folder alone. gc
+    says that it may now be somebody else's, and a `lane deliver` retry also says to check it by hand; `lane abandon`
+    keeps it without a word about the folder. When Git refuses the removal, or Git cannot even be started, the record
+    is put back as it was, so the next gc can remove the checkout. When Git started but ran out of time, the record
+    keeps the mark, because Git may still be working. A `lane deliver` retry
     that finds the folder gone keeps that mark until Git's list of checkouts can be read and no longer names it.
   - A checkout whose removal the lane record already shows as done is never removed again, by gc or by running
     `lane abandon` again (with or without `--delete-branch`): whatever stands in that folder now belongs to

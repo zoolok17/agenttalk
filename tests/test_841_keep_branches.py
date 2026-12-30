@@ -867,14 +867,15 @@ def test_a_gc_removal_whose_record_was_not_saved_never_lets_a_later_step_remove_
     assert row["worktree_state"] == lanes.STATUS_DELIVERED, row  # written before the removal: started, maybe done
 
 
-@pytest.mark.parametrize("then", ["deliver", "gc"])
+@pytest.mark.parametrize("then", ["deliver", "gc", "abandon"])
 @pytest.mark.parametrize("listing", ["unavailable", "stale"])
 def test_a_missing_folder_retry_that_cannot_confirm_keeps_the_removal_started_mark(
     tmp_path, monkeypatch, capsys, listing, then
 ):
     """After gc removed the checkout and could not save its end, a deliver retry finds the folder gone, but Git's list
     of checkouts cannot be read or still names it: the clean-up is not confirmed, so the "removal started" mark stays,
-    and a new checkout made later at the same folder and branch (with an ignored `.env`) is left alone."""
+    and a new checkout made later at the same folder and branch (with an ignored `.env`) is left alone by a deliver
+    retry, by gc and by `lane abandon`."""
     root, checkout, store = _delivered_while_held(tmp_path, "missing")
     real_save = lanes.save_lanes
 
@@ -924,6 +925,58 @@ def test_a_gc_removal_git_refused_leaves_the_record_as_it_was(tmp_path, monkeypa
     item = _gc_item(capsys, root, "gitsaidno")
     assert item["worktree_removed"] is False and checkout.exists(), item
     assert lanes.load_lanes(store)["lanes"]["gitsaidno"] == before
+
+
+@pytest.mark.parametrize("ended", [lanes.STATUS_ABANDONED, lanes.STATUS_DELIVERED])
+def test_a_gc_removal_where_git_could_not_start_leaves_the_record_as_it_was(tmp_path, monkeypatch, capsys, ended):
+    """The maintainers' read of #841: when only the start of Git fails, nothing was removed, so what gc wrote down
+    before it is put back, as when Git refuses, and the next `lane gc --delete` removes the folder."""
+    if ended == lanes.STATUS_DELIVERED:
+        root, checkout, store = _delivered_while_held(tmp_path, "nostart")
+    else:
+        root, base = _repo(tmp_path)
+        checkout = Path(_assign_worktree(root, base, "nostart")["worktree_path"])
+        _abandon_with_the_worktree_kept(root, "nostart")
+        store = Store(root)
+    before = lanes.load_lanes(store)["lanes"]["nostart"]
+    assert before["status"] == ended and before["worktree_state"] == lanes.STATUS_CLEANUP_PENDING, before
+    assert checkout.exists()
+    real_popen = subprocess.Popen
+
+    def cannot_start(cmd, *args, **kwargs):  # only Git's removal cannot start; every look still runs
+        if "remove" in cmd:
+            raise FileNotFoundError("injected: git could not be started")
+        return real_popen(cmd, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "Popen", cannot_start)
+        item = _gc_item(capsys, root, "nostart")
+    assert item["worktree_removed"] is False and "failed to start" in item["remove_error"], item
+    assert checkout.exists() and lanes.load_lanes(store)["lanes"]["nostart"] == before
+    item = _gc_item(capsys, root, "nostart")
+    assert item["worktree_removed"] is True and not checkout.exists(), item
+
+
+def test_a_gc_removal_that_ran_out_of_time_keeps_the_removal_started_mark(tmp_path, monkeypatch, capsys):
+    """The other half: Git was started and then ran out of time, so it may still be working; the mark stays, and the
+    next gc leaves the folder alone."""
+    root, checkout, store = _delivered_while_held(tmp_path, "slowgit")
+    real_write = cli._git_write
+
+    def too_slow(root_arg, argv, **kwargs):
+        if argv[:2] != ["worktree", "remove"]:
+            return real_write(root_arg, argv, **kwargs)
+        try:
+            raise subprocess.TimeoutExpired("git worktree remove", 1)
+        except subprocess.TimeoutExpired as timed_out:
+            raise cli.GitWriteError("mutating git timed out") from timed_out
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cli, "_git_write", too_slow)
+        assert _gc_item(capsys, root, "slowgit")["worktree_removed"] is False
+    assert lanes.load_lanes(store)["lanes"]["slowgit"]["worktree_state"] == lanes.STATUS_DELIVERED
+    item = _gc_item(capsys, root, "slowgit")
+    assert "removal is already recorded" in item["worktree_reason"] and checkout.exists(), item
 
 
 def test_a_missing_delivery_mark_names_only_the_recovery(tmp_path, capsys):

@@ -454,8 +454,7 @@ def test_842_addendum_the_failed_assign_undo_keeps_a_new_ignored_file(tmp_path, 
 # ------------------------------------------------------------------------ the maintainers' read at f9a484c4 (repairs)
 
 
-def test_848_a_failed_save_of_a_forced_reassign_names_the_earlier_assignment(tmp_path, monkeypatch, capsys):
-    """Repair 1: the earlier assignment is still recorded, so the text never says that the lane is not recorded."""
+def _forced_reassign_whose_save_fails(tmp_path, monkeypatch, capsys) -> tuple[Path, dict, str]:
     root, base = _repo(tmp_path)
     assert _run_raw(_786_assign_args(root, base, "race"), root) == 0
     earlier = lanes.load_lanes(Store(root))["lanes"]["race"]  # still active; its checkout and branch are cleared
@@ -463,11 +462,29 @@ def test_848_a_failed_save_of_a_forced_reassign_names_the_earlier_assignment(tmp
     assert _git_rc(root, "branch", "-D", "lane/race").returncode == 0
     _failing_save(monkeypatch)
     assert _run_raw([*_786_assign_args(root, base, "race"), "--force"], root) == 2
-    error = capsys.readouterr().err
+    captured = capsys.readouterr()
     monkeypatch.undo()
+    return root, earlier, captured.out + captured.err
+
+
+def test_848_a_failed_save_of_a_forced_reassign_names_the_earlier_assignment(tmp_path, monkeypatch, capsys):
+    """Repair 1: the earlier assignment is still recorded, so the text never says that the lane is not recorded."""
+    root, earlier, error = _forced_reassign_whose_save_fails(tmp_path, monkeypatch, capsys)
     assert "the replacement was not saved. Check `lane status` for the earlier assignment" in error, error
     assert "lane race is not recorded" not in error, error
     assert lanes.load_lanes(Store(root))["lanes"]["race"] == earlier
+
+
+def test_848_the_whole_output_of_a_failed_forced_reassign_fits_the_earlier_record(tmp_path, monkeypatch, capsys):
+    """The maintainers' read of 1b: the earlier assignment still on disk records the lane, and so its branch
+    lane/race, so the clean-up advice never says that no lane records them; it says to check earlier assignments."""
+    root, earlier, output = _forced_reassign_whose_save_fails(tmp_path, monkeypatch, capsys)
+    assert lanes.load_lanes(Store(root))["lanes"]["race"] == earlier and lanes.lane_branch("race") == "lane/race"
+    for wrong in ("no lane records", "lane race is not recorded", "not recorded by any lane"):
+        assert wrong not in output, output
+    assert "This attempt did not record the checkout or branch. Check earlier assignments before deleting either." in (
+        output
+    ), output
 
 
 def test_848_a_timed_out_add_says_when_git_cannot_say_whether_the_branch_exists(tmp_path, monkeypatch, capsys):

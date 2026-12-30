@@ -21,7 +21,8 @@ from agenttalk.store import Store
 from test_lanes import _assign_worktree, _branch, _commit, _repo, _run_raw
 
 # A command or a sentence that has a person remove the lane folder. "Remove the store folder yourself" is not one.
-ADVICE = re.compile(r"worktree remove|worktree prune|remove it yourself|remove that worktree", re.IGNORECASE)
+ADVICE = re.compile(r"worktree remove|worktree prune|remove it yourself|remove that worktree|before you remove it",
+                    re.IGNORECASE)
 STATES = ("unsaved", "unsaved+store", "unsaved+link-out", "link-in-place", "unlookable", "status", "status+store",
           "git-folder", "git-folder+store", "git-link", "git-junction", "git-unreadable")  # what `.git` is (#790)
 NOTHING_DANGEROUS = ("unsaved", "status")
@@ -35,6 +36,9 @@ ADVISED = {
     "branch-elsewhere": ("unsaved", "status"),
     "unlisted": ("unsaved", "status"),
     "damaged-path": ("unsaved", "status"),
+    "leftover-deliver": ("unsaved", "status"),  # #849: Git said removed, the folder is still there
+    "leftover-abandon": ("unsaved", "status"),
+    "leftover-status": ("unsaved", "status"),
     "deliver": (),
     "abandon": (),
     "janitor": (),
@@ -220,6 +224,17 @@ def _drive(row: str, state: str, tmp_path: Path, monkeypatch, capsys) -> str:
             part.rmdir() if part.is_dir() else part.unlink()
         record.rmdir()
         command = ["lane", "gc", "--target", target, "--json"]
+    elif row.startswith("leftover-"):
+        folder = _lane(root, base)
+        real = cli._git_write
+        with monkeypatch.context() as held:  # Git reports the removal done and leaves the folder (and its record)
+            held.setattr(cli, "_git_write",
+                         lambda r, a, **kw: (0, "", "") if a[:2] == ["worktree", "remove"] else real(r, a, **kw))
+            _run_raw(["lane", "deliver", "--id", "one", "--from", "dev"], root)
+        assert lane_mod.load_lanes(Store(root))["lanes"]["one"]["worktree_cleanup_error"].startswith(lane_mod.LEFTOVER)
+        put(folder)
+        command = {"leftover-deliver": ["lane", "deliver", "--id", "one", "--from", "dev"],
+                   "leftover-status": ["lane", "status"]}.get(row, command)
     elif row == "not-this-store":
         folder = _lane(root, base)
         outside = tmp_path / "elsewhere"

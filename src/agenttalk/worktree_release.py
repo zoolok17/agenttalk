@@ -699,16 +699,15 @@ def _activity(cfg: janitor.JanitorConfig, target: Path) -> dict | None:
     if not isinstance(lane_rows, dict) or any(not isinstance(row, dict) for row in lane_rows.values()):
         raise Refused("could not read lane records")
     for lane_id, row in lane_rows.items():
-        left = str(row.get("worktree_cleanup_error")).startswith(lanes.LEFTOVER)  # #849: kept for a person to inspect
-        if row.get("status") not in {"delivered", "abandoned"} or lanes.publication_pending(row) or left:
+        if (held := lanes.folder_kept_for_inspection(row)) or row.get("status") not in {"delivered", "abandoned"}:
             source = f"lanes.json lane {lane_id}"
             saved = (row.get("worktree_path"), row.get("worktree_toplevel_canonical"))  # #849: short or full path
             full = [Path(v.replace("{ROOT}", str(cfg.repo))) for v in saved if isinstance(v, str)]
-            if _names_checkout(row, target, cfg.repo, lane_id=lane_id, source=source, lane=True) or left and any(
+            if _names_checkout(row, target, cfg.repo, lane_id=lane_id, source=source, lane=True) or held and any(
                     p.is_absolute() and janitor._contains_worktree(p, target) for p in full):  # a folder inside it too
                 reason = ("a lane with unfinished or damaged delivery" if lanes.publication_pending(row)
-                          else "a lane that keeps this folder for inspection" if left else "an active lane")
-                advice = "; run `lane status`" if lanes.publication_pending(row) or left else ""
+                          else "a lane that keeps this folder for inspection" if held else "an active lane")
+                advice = "; run `lane status`" if held else ""
                 raise Refused(f"{reason} names this checkout ({source}){advice}")
     # Retained launch records are conservative blockers even if their process
     # appears stopped: a configured supervisor may restart it at the next tick.
@@ -1011,7 +1010,7 @@ def release(cfg: janitor.JanitorConfig, target: Path | None, origin: str = "orig
             with contextlib.suppress(Refused):  # the folders lanes keep for inspection (unreadable: each is kept)
                 rows = _read_record(cfg, state / "lanes.json").get("lanes", {})
                 paths += [Path(r["worktree_path"]) for r in (rows.values() if isinstance(rows, dict) else ())
-                          if isinstance(r, dict) and str(r.get("worktree_cleanup_error")).startswith(lanes.LEFTOVER)
+                          if isinstance(r, dict) and lanes.folder_kept_for_inspection(r)
                           and isinstance(r.get("worktree_path"), str) and Path(r["worktree_path"]) not in paths]
         failed = 0  # the report's checks that broke with an unexpected error (#909)
         for path in paths:

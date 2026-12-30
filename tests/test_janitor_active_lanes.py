@@ -1432,7 +1432,7 @@ def test_an_old_temporary_folder_inside_a_saved_leftover_known_by_its_full_path_
     sweep_a_temporary_folder_inside_a_saved_leftover(estate, monkeypatch, when, put)
 
 
-def sweep_a_temporary_folder_inside_a_saved_leftover(estate, monkeypatch, when, put):
+def sweep_a_temporary_folder_inside_a_saved_leftover(estate, monkeypatch, when, put, lane="left849"):
     repo, wt, cfg = estate
     saved = repo / "lane-checkouts" / "left849"
     temp, free = saved / "temp", checkout(repo, "free")
@@ -1465,6 +1465,58 @@ def sweep_a_temporary_folder_inside_a_saved_leftover(estate, monkeypatch, when, 
     applied = janitor.apply(cfg, report)
 
     assert (aged / "kept.txt").read_text() == "only copy" and not free.exists(), applied
-    assert f"REFUSED (kept) {aged}: " in applied and "lanes.json lane left849" in applied, applied
+    assert f"REFUSED (kept) {aged}: " in applied and f"lanes.json lane {lane}" in applied, applied
     if when == "before-the-preview":
-        assert str(aged) in preview and "lanes.json lane left849" in preview, preview
+        assert str(aged) in preview and f"lanes.json lane {lane}" in preview, preview
+
+
+def held_for_its_delivery(repo, saved):
+    """A delivered lane whose delivery is still to be published names `saved`; Git does not list that folder."""
+    _write_record(repo, "pending-lane", saved)
+
+
+@pytest.mark.parametrize("when", ["before-the-preview", "after-the-preview", "at-the-last-look"])
+def test_an_old_temporary_folder_inside_a_checkout_held_for_its_delivery_is_kept(estate, monkeypatch, when):
+    """#849: one rule for every folder a lane keeps. A lane whose delivery is still to be published holds its
+    checkout, and Git no longer lists that checkout. An old temporary folder inside it is kept, the same as one
+    inside a saved leftover, and an unrelated clean checkout is still removed."""
+    sweep_a_temporary_folder_inside_a_saved_leftover(estate, monkeypatch, when, held_for_its_delivery, lane="one")
+
+
+def test_an_old_scratch_task_folder_inside_a_saved_leftover_is_kept(estate):
+    """#849: the scratch root lies inside a lane's checkout, and the lane saved that checkout as left behind. An old
+    task folder in it is kept by the preview and the apply step, and an unrelated clean checkout is still removed."""
+    repo, wt, cfg = estate
+    saved, free = repo / "lane-checkouts" / "left849", checkout(repo, "free")
+    task = saved / "scratch" / "seat" / "task"
+    task.mkdir(parents=True)
+    (task / "only-copy.txt").write_text("only copy")
+    for path in (task / "only-copy.txt", task):
+        os.utime(path, (1_000_000_000, 1_000_000_000))  # a stale task: the sweep finds it
+    put_saved_leftover(repo, saved)
+    cfg.scratch_root = saved / "scratch"
+    report = janitor.build_report(cfg)
+    preview = janitor.format_report(report, cfg, apply=False)
+    assert any(c.path == task for c in report.candidates) and "lanes.json lane left849" in preview, preview
+
+    applied = janitor.apply(cfg, report)
+
+    assert (task / "only-copy.txt").read_text() == "only copy" and not free.exists(), applied
+    assert f"REFUSED (kept) {task}: " in applied and "lanes.json lane left849" in applied, applied
+
+
+def test_a_saved_leftover_inside_a_repository_family_folder_keeps_that_folder(estate):
+    """#849: a lane's checkout was made inside a folder whose name a repository family lists (`.probe-*`), and the
+    lane saved it as left behind. The family folder is kept whole by the preview and the apply step, with the lane
+    named, and an unrelated clean checkout is still removed."""
+    repo, wt, cfg = estate
+    holder, free = repo / ".probe-holder", checkout(repo, "free")
+    saved, _row = put_saved_leftover(repo, holder / "left849")
+    report = janitor.build_report(cfg)
+    preview = janitor.format_report(report, cfg, apply=False)
+    assert any(c.path == holder for c in report.candidates) and "lanes.json lane left849" in preview, preview
+
+    applied = janitor.apply(cfg, report)
+
+    assert (saved / "kept.txt").read_text() == "left behind" and not free.exists(), applied
+    assert f"REFUSED (kept) {holder}: " in applied and "lanes.json lane left849" in applied, applied
