@@ -6,6 +6,7 @@ Every removal here is inside tmp_path."""
 import contextlib
 import json
 import os
+import time
 
 import pytest
 
@@ -1396,3 +1397,46 @@ def test_a_parent_of_a_clean_checkout_and_a_saved_leftover_is_kept_whole(estate,
     assert f"REFUSED (kept) {parent}: " in applied and "lanes.json lane left849" in applied, applied
     if when == "before-the-preview":
         assert str(parent) in preview and "lanes.json lane left849" in preview, preview
+
+
+@pytest.mark.parametrize("when", ["before-the-preview", "after-the-preview", "at-the-last-look"])
+def test_an_old_temporary_folder_inside_a_saved_leftover_is_kept(estate, monkeypatch, when):
+    """#849: the lane's checkout lies under a custom root, and the project's temporary folder was set inside it. Once
+    the lane saved that checkout as left behind, an old temporary folder inside it (a name `scratch.tmp_families`
+    lists, older than the limit) is kept, by the preview, the apply step and the last look under the removal guard.
+    An unrelated clean checkout in the same sweep is still removed."""
+    repo, wt, cfg = estate
+    saved = repo / "lane-checkouts" / "left849"
+    temp, free = saved / "temp", checkout(repo, "free")
+    aged = temp / "pytest-of-alice"
+    aged.mkdir(parents=True)
+    (aged / "kept.txt").write_text("only copy")
+    old = time.time() - 3 * 86400
+    for path in (aged / "kept.txt", aged):
+        os.utime(path, (old, old))
+    config = json.loads((repo / ".agenttalk" / "config.json").read_text())
+    config["scratch"].update(tmp_root=str(temp), tmp_families=["pytest-of-*"])
+    (repo / ".agenttalk" / "config.json").write_text(json.dumps(config))
+    cfg = janitor.JanitorConfig.load(repo)
+    if when == "before-the-preview":
+        put_saved_leftover(repo, saved)
+    report = janitor.build_report(cfg)
+    preview = janitor.format_report(report, cfg, apply=False)
+    assert any(c.path == aged for c in report.candidates), preview
+    if when == "after-the-preview":
+        put_saved_leftover(repo, saved)
+    if when == "at-the-last-look":
+        real = worktree_release.RemovalGuard.reread
+
+        def leftover_first(self):
+            if self.targets == [aged]:
+                put_saved_leftover(repo, saved)
+            return real(self)
+
+        monkeypatch.setattr(worktree_release.RemovalGuard, "reread", leftover_first)
+    applied = janitor.apply(cfg, report)
+
+    assert (aged / "kept.txt").read_text() == "only copy" and not free.exists(), applied
+    assert f"REFUSED (kept) {aged}: " in applied and "lanes.json lane left849" in applied, applied
+    if when == "before-the-preview":
+        assert str(aged) in preview and "lanes.json lane left849" in preview, preview

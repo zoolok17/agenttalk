@@ -2431,7 +2431,7 @@ def _write_lanes(state, rows):
 def put_saved_leftover(repo, folder=None):
     """A delivered lane whose cleanup stopped at a saved leftover: its folder, with a file, and its row (#849)."""
     folder = folder or repo / ".worktrees" / _LEFTOVER_LANE
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)
     (folder / "kept.txt").write_text("left behind")
     row = {
         "lane_id": _LEFTOVER_LANE,
