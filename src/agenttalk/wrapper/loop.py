@@ -1538,7 +1538,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
     marker_written_at = 0.0
     outage_memory: dict | None = None
 
-    def _outage_state(change: str = "", *, continued: bool = False) -> dict:
+    def _outage_state(change: str = "", *, continued: bool = False, reachable: bool = False) -> dict:
         nonlocal outage_memory
         data = store.dead_letter_attempts(agent)
         if outage_memory is None:
@@ -1549,7 +1549,10 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             last = outage_memory.get("last_failure_at", outage_memory.get("connection_at"))
             if not continued and isinstance(last, (int, float)) and now_e - last > CONNECTION_OUTAGE_LIMIT_SECONDS:
                 outage_memory = {}
-            outage_memory.setdefault("connection_at", now_e)
+            if reachable:
+                outage_memory.pop("connection_at", None)
+            else:
+                outage_memory.setdefault("connection_at", now_e)
             outage_memory["last_failure_at"] = now_e
             if change == "connection":
                 outage_memory["connection_seen"] = True
@@ -1721,7 +1724,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         else:
             unsaved_waits.pop(head_id, None)
         if outcome.limit_fact in (usage_park.FACT_OUTAGE, usage_park.FACT_THROTTLED, usage_park.FACT_OVERLOADED):
-            _outage_state("failed", continued=usage_probe is not None)
+            _outage_state("failed", continued=usage_probe is not None,
+                          reachable=outcome.limit_fact != usage_park.FACT_OUTAGE)
         _park_usage_limit(record, rec, idle=True)
 
     def _usage_wait(record: dict) -> tuple[bool, dict | None]:
