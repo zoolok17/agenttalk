@@ -304,3 +304,71 @@ def test_abandon_names_the_command_for_a_folder_removed_by_hand(tmp_path, monkey
     assert _run_raw(["lane", "abandon", "--id", "one"], root) == 0
     assert "`lane abandon --id one --acknowledge-missing-worktree`" in capsys.readouterr().err
     assert _run_raw(["lane", "abandon", "--id", "one", "--acknowledge-missing-worktree"], root) == 0
+
+
+NO_PATH = "Do not remove the folder by hand. Check the saved path first"
+YOU = "<you> is your agent name, typed without < and >"
+
+
+def _left_lane(tmp_path, monkeypatch):
+    """A delivered lane whose folder stayed although Git reported it removed, and a second folder to stand in."""
+    project, elsewhere = tmp_path / "project", tmp_path / "elsewhere"
+    project.mkdir()
+    elsewhere.mkdir()
+    monkeypatch.chdir(project)
+    root, base = _repo(project)
+    folder = _lane(root, base)
+    real = cli._git_write
+    with monkeypatch.context() as held:
+        held.setattr(cli, "_git_write",
+                     lambda r, a, **kw: (0, "", "") if a[:2] == ["worktree", "remove"] else real(r, a, **kw))
+        assert _run_raw(["lane", "deliver", "--id", "one", "--from", "dev"], root) == 0
+    monkeypatch.chdir(elsewhere)
+    return root, folder
+
+
+def _said(command, root, capsys) -> str:
+    capsys.readouterr()
+    errors = io.StringIO()
+    with contextlib.redirect_stderr(errors):
+        _run_raw(["lane", *command], root)
+    return capsys.readouterr().out + errors.getvalue()
+
+
+@pytest.mark.real_git_job
+@pytest.mark.parametrize("command", [["status"], ["abandon", "--id", "one"]], ids=["status", "abandon"])
+@pytest.mark.parametrize("state", ["unsaved", "unsaved+store", "unsaved+link-out", "unlookable"])
+@pytest.mark.parametrize("short", ["relative", "missing"])
+def test_advice_looks_at_the_saved_folder_from_another_folder(short, state, command, tmp_path, monkeypatch, capsys):
+    root, folder = _left_lane(tmp_path, monkeypatch)
+    _edit_record(root, worktree_path=os.path.relpath(folder, root) if short == "relative" else None)
+    _put(folder, state, tmp_path, monkeypatch)
+    text = _said(command, root, capsys)
+    if os.name != "nt" and state == "unsaved+link-out":
+        state = "unsaved"
+    if state == "unsaved":
+        assert ADVICE.search(text) and "o not remove" not in text, text
+    else:
+        named = os.path.normcase(f"o not remove {folder} by hand")  # the saved path has its own spelling
+        assert not ADVICE.search(text) and named in os.path.normcase(text), text
+
+
+@pytest.mark.real_git_job
+@pytest.mark.parametrize("command", [["status"], ["abandon", "--id", "one"]], ids=["status", "abandon"])
+@pytest.mark.parametrize("short", ["relative", None], ids=["relative", "missing"])
+def test_no_advice_to_remove_without_a_full_path(short, command, tmp_path, monkeypatch, capsys):
+    root, folder = _left_lane(tmp_path, monkeypatch)
+    short = os.path.relpath(folder, root) if short else None
+    _edit_record(root, worktree_path=short, worktree_toplevel_canonical=None)
+    text = _said(command, root, capsys)
+    assert not ADVICE.search(text), text
+    assert NO_PATH in text, text
+
+
+@pytest.mark.real_git_job
+@pytest.mark.parametrize("command", [["deliver", "--id", "one", "--from", "dev"], ["abandon", "--id", "one"]],
+                         ids=["deliver", "abandon"])
+def test_a_printed_deliver_step_says_what_you_is(command, tmp_path, monkeypatch, capsys):
+    root, _folder = _left_lane(tmp_path, monkeypatch)
+    text = _said(command, root, capsys)
+    assert "--from <you>" in text and YOU in text, text

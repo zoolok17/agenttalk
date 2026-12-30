@@ -6315,6 +6315,8 @@ def _lane_by_hand(folder: str, advice: str) -> str:
 
 
 def _lane_leftover_advice(folder, advice: str) -> str:  # #849: `advice`, unless a look finds a store or link (#790)
+    if not (isinstance(folder, str) and lane_mod.path_is_absolute(folder)):  # a look there would prove nothing
+        return "Do not remove the folder by hand. Check the saved path first"
     found = _lane_by_hand(str(folder), "")  # "do not remove ... by hand: ..." when it found one
     return (f"{found[:1].upper()}{found[1:]}. First move it out of the folder (a link: remove only the link, not what "
             "it points at; a folder that could not be looked into: look into it yourself)") if found else advice
@@ -7277,6 +7279,11 @@ _LANE_BRANCH_DELETE_GUIDANCE = (
 
 def _lane_deliver_step(lane_id: object) -> str:  # #841 (C): every printed deliver step names the lane and the actor
     return pc.cmd("lane deliver --id {i} --from <you>", i=str(lane_id))
+
+
+def _lane_left_folder(store, lane: dict) -> str | None:  # #849: never read from the folder typed in
+    raw = lane.get("worktree_path")
+    return raw if isinstance(raw, str) and lane_mod.path_is_absolute(raw) else _lane_absolute_canonical(store, lane)
 
 
 def _lane_publication_hold(lane: dict, store=None) -> str | None:
@@ -8464,7 +8471,7 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
         sys.stderr.write(  # of a checkout (which would overwrite the reason) runs again: the person removes the folder
             f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {held}. Nothing was "
             f"removed. {_lane_leftover_advice(wt_raw, 'Inspect the folder, remove it yourself')}, then run "
-            f"`{_lane_deliver_step(lane_id)}` again.\n")
+            f"`{_lane_deliver_step(lane_id)}` again; <you> is your agent name, typed without < and >.\n")
         return artifact, True, delivered_head
     in_use = _lane_worktree_launch_use(store, read_lane)
     if in_use is not None:
@@ -9367,7 +9374,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     return 2
                 if (lane_mod.cleanup_recovery_required(lane) and not damaged_path and _lane_saved_leftover(lane)
                         and _lane_deliver_can_finish(store, lane_id, lane) is not False):  # #849: or may finish it
-                    first = (_lane_leftover_advice(lane.get("worktree_path"), "If its folder is still there, "
+                    first = (_lane_leftover_advice(_lane_left_folder(store, lane), "If its folder is still there, "
                                                    "inspect it and remove it yourself") + ", then"
                              if lane.get("cleanup_pending") is True else
                              f"Its cleanup marker (cleanup_pending in lanes.json lane {lane_id!r}) is not exactly true "
@@ -9375,7 +9382,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                              "cleanup is already done, then")
                     sys.stderr.write(f"agenttalk lane abandon: lane {lane_id!r} is delivered and only its worktree "
                                      "cleanup is pending; abandoning it would relabel a delivered lane. "
-                                     f"{first} run `{_lane_deliver_step(lane_id)}`. Nothing was changed.\n")
+                                     f"{first} run `{_lane_deliver_step(lane_id)}`; <you> is your agent name, "
+                                     "typed without < and >. Nothing was changed.\n")
                     return 2
                 if not acknowledge:
                     running = _lane_worktree_launch_use(store, lane, queued_ok=True)
@@ -9927,7 +9935,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     step = ("its delivery evidence is missing or invalid, so the delivery cannot be completed: inspect "
                             f"the folder and save anything you need, then run `lane abandon --id {key}`")
                 elif lane.get("publish_pending") is False and (saved := _lane_saved_leftover(lane)):
-                    step = (f"Last check: {saved}. " + _lane_leftover_advice(lane.get("worktree_path"), "If the "
+                    step = (f"Last check: {saved}. " + _lane_leftover_advice(_lane_left_folder(store, lane), "If the "
                             "folder still exists, inspect it and save your files, including ignored files and links, "
                             "before you remove it") + f". Then run `{deliver}`")  # #849
                 else:
