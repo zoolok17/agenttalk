@@ -1,0 +1,1 @@
+- **Stop safely when a hook entry in settings is damaged (#1402).** The installer names the affected file and entry and leaves the file unchanged so it can be repaired.
