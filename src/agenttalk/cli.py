@@ -11042,13 +11042,17 @@ def _attn_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _needs_operator_items(store: Store, for_agent: str, now) -> list[dict]:
-    """Pending operator questions from the shared reader plus the opener meta,
-    with wrapper dead-letter/config-blocked twins coalesced (reviewer-2 F6). Requires a
-    resolved for-agent (the caller guards None)."""
-    from agenttalk import attention as A
-    pending = A.operator_question_rows(store, store.valid_messages(), for_agent, now)
-    return A.needs_operator_items(pending)
+def _attention_messages_incomplete(store: Store, messages: list[Message]) -> bool:
+    """A file cleaned up during the scan is harmless unless the whole folder went away."""
+    for ident in th.unread_message_ids(messages):
+        try:
+            (store.messages_dir / f"{ident}.json").stat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        return True
+    return not store.messages_dir.is_dir()
 
 
 def _usage_limit_park_views(store: Store, roster: list[str]) -> list[dict]:
@@ -11071,7 +11075,8 @@ def _usage_limit_park_views(store: Store, roster: list[str]) -> list[dict]:
     return views
 
 
-def _collect_attention_items(store: Store, *, for_agent: str | None, roster: list[str]) -> list[dict]:
+def _collect_attention_items(store: Store, *, for_agent: str | None, roster: list[str],
+                             input_warnings: list[dict] | None = None) -> list[dict]:
     """Read every attention source, each INDEPENDENTLY FAIL-SAFE: one bad source yields a
     bounded source_error item, never blanks the queue (gate 8). Reuses PURE derivations
     (derive_threads, read_config_blocked_hold, list_dead_letters, check_gates,
@@ -11086,7 +11091,11 @@ def _collect_attention_items(store: Store, *, for_agent: str | None, roster: lis
     # warning instead, so the read-only view still surfaces the global sources (codex F4).
     if for_agent:
         try:
-            items += _needs_operator_items(store, for_agent, now)
+            messages = store.valid_messages()
+            if input_warnings is not None and _attention_messages_incomplete(store, messages):
+                input_warnings.append({"messages": "Messages could not be read; this list may be incomplete."})
+            pending = A.operator_question_rows(store, messages, for_agent, now)
+            items += A.needs_operator_items(pending)
         except Exception as e:  # noqa: BLE001 - a source read must never crash the queue
             items.append(A.source_error_item("needs_operator", str(e)))
     # config_blocked holds (per roster agent)
@@ -11316,9 +11325,10 @@ def cmd_attention(args: argparse.Namespace) -> int:
     # WARNING. Exit 2 is reserved for the disposition WRITE subcommands (they gate on an
     # authorized actor in _cmd_attention_disposition), never the read-only view.
     no_liaison = for_agent is None
-    items = _collect_attention_items(store, for_agent=for_agent, roster=roster)
+    input_warnings: list[dict] = []
+    items = _collect_attention_items(store, for_agent=for_agent, roster=roster, input_warnings=input_warnings)
     disps, problems = A.read_dispositions(store)
-    input_warnings = _attention_input_warnings(problems, no_liaison)
+    input_warnings.extend(_attention_input_warnings(problems, no_liaison))
     if getattr(args, "stats", False):
         stats = A.compute_stats(items, disps, now_iso=_attn_now_iso())
         if pending := sum(it["source"] == A.SOURCE_NEEDS_OPERATOR for it in items):
@@ -11354,7 +11364,10 @@ def cmd_attention(args: argparse.Namespace) -> int:
         print(json.dumps({**q, "items": rows, "for": for_agent}, ensure_ascii=False, indent=2))
         return 0
     _print_attention(rows, q["summary"], for_agent, q.get("warnings") or [])
-    print(f"  {q.get('operator_questions_pending', 0)} operator question(s) pending (including hidden cards)")
+    if not any("messages" in w for w in input_warnings):
+        if not rows:
+            print("  (nothing needs the operator right now)")
+        print(f"  {q.get('operator_questions_pending', 0)} operator question(s) pending (including hidden cards)")
     return 0
 
 
@@ -11383,9 +11396,6 @@ def _print_attention(rows: list[dict], summary: dict, for_agent: str | None,
     for w in warnings or []:
         for msg in (w.values() if isinstance(w, dict) else [w]):
             print(f"  ! {msg}")
-    if not rows:
-        print("  (nothing needs the operator right now)")
-        return
     for it in rows:
         prio = it.get("priority", "unknown")
         title = it.get("title") or it.get("decision") or it["item_id"]
