@@ -3985,26 +3985,14 @@ def test_install_activity_hook_reports_partial_malformed_event(
     settings = s.root / ".claude" / "settings.json"
     settings.parent.mkdir(parents=True, exist_ok=True)
     malformed = {"matcher": "*"}
-    settings.write_text(
-        json.dumps({"hooks": {"PreCompact": malformed}}),
-        encoding="utf-8",
-    )
+    original = json.dumps({"hooks": {"PreCompact": malformed}})
+    settings.write_text(original, encoding="utf-8")
 
-    assert _run(["supervise", "--install-activity-hook"], tmp_path) == 0
+    assert _run(["supervise", "--install-activity-hook"], tmp_path) == 1
 
     output = capsys.readouterr().out
-    assert f"installed: {settings} [PostToolUse]" in output
-    assert (
-        f"skipped (malformed hooks.PreCompact): {settings} [PreCompact]"
-        in output
-    )
-    assert f"installed: {settings} [SessionStart]" in output
-    assert "already:" not in output
-    data = json.loads(settings.read_text(encoding="utf-8"))
-    assert data["hooks"]["PreCompact"] == malformed
-    assert _hook_commands(settings, "SessionStart") == [
-        "agenttalk checkpoint resume --hook || agenttalk heartbeat --hook",
-    ]
+    assert f"skipped (malformed hook entry hooks.PreCompact): {settings}" in output
+    assert settings.read_text(encoding="utf-8") == original
 
 
 def test_install_activity_hook_reports_malformed_hooks_container(
@@ -4017,11 +4005,11 @@ def test_install_activity_hook_reports_malformed_hooks_container(
     original = json.dumps({"hooks": []})
     settings.write_text(original, encoding="utf-8")
 
-    assert _run(["supervise", "--install-activity-hook"], tmp_path) == 0
+    assert _run(["supervise", "--install-activity-hook"], tmp_path) == 1
 
     output = capsys.readouterr().out
     for event in ("PostToolUse", "PreCompact", "SessionStart"):
-        assert f"skipped (malformed hooks): {settings} [{event}]" in output
+        assert f"skipped (malformed hook entry hooks): {settings} [{event}]" in output
     assert "already:" not in output
     assert settings.read_text(encoding="utf-8") == original
 

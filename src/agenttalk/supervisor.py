@@ -16606,13 +16606,13 @@ def _named_settings_link_reason(p: Path) -> str | None:
 
 
 def _malformed_hook_entry(settings: dict, events: tuple[str, ...]) -> str | None:
-    hooks = settings.get("hooks")
+    hooks = settings.get("hooks", {})
     if not isinstance(hooks, dict):
-        return None
+        return "hooks"
     for event in events:
-        groups = hooks.get(event)
+        groups = hooks.get(event, [])
         if not isinstance(groups, list):
-            continue
+            return f"hooks.{event}"
         for index, group in enumerate(groups):
             if not isinstance(group, dict):
                 return f"hooks.{event}[{index}]"
