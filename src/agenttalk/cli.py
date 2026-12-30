@@ -7869,8 +7869,9 @@ def _lane_checkpoint_cleanup(store, lane_id: str, pending: dict, *,
             raise lane_mod.LaneError("lane instance changed before cleanup checkpoint")
         lane_mod.require_row_identity(lane_id, lane)  # #834: never written into once damaged
         lane["cleanup_pending"] = not success
-        lane["worktree_state"] = (
-            lane_mod.STATUS_DELIVERED if success else lane_mod.STATUS_CLEANUP_FAILED
+        lane["worktree_state"] = (  # #841: a gc's "removal started" stays until the folder is gone and unlisted
+            lane_mod.STATUS_DELIVERED if success or lane.get("worktree_state") == lane_mod.STATUS_DELIVERED
+            else lane_mod.STATUS_CLEANUP_FAILED
         )
         if error:
             lane["worktree_cleanup_error"] = error[:500]

@@ -867,6 +867,55 @@ def test_a_gc_removal_whose_record_was_not_saved_never_lets_a_later_step_remove_
     assert row["worktree_state"] == lanes.STATUS_DELIVERED, row  # written before the removal: started, maybe done
 
 
+@pytest.mark.parametrize("then", ["deliver", "gc"])
+@pytest.mark.parametrize("listing", ["unavailable", "stale"])
+def test_a_missing_folder_retry_that_cannot_confirm_keeps_the_removal_started_mark(
+    tmp_path, monkeypatch, capsys, listing, then
+):
+    """After gc removed the checkout and could not save its end, a deliver retry finds the folder gone, but Git's list
+    of checkouts cannot be read or still names it: the clean-up is not confirmed, so the "removal started" mark stays,
+    and a new checkout made later at the same folder and branch (with an ignored `.env`) is left alone."""
+    root, checkout, store = _delivered_while_held(tmp_path, "missing")
+    real_save = lanes.save_lanes
+
+    def save_until_removed(store_arg, data):
+        if not checkout.exists():
+            raise OSError("injected lane save failure")
+        return real_save(store_arg, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lanes, "save_lanes", save_until_removed)
+        _run_raw(["lane", "gc", "--delete"], root)
+    assert not checkout.exists()
+
+    real_records, real_checkpoint = cli._worktree_records, cli._lane_checkpoint_cleanup
+    stale = {"worktree": str(checkout), "branch": "refs/heads/" + lanes.lane_branch("missing")}
+
+    def unsure(root_arg):
+        return None if listing == "unavailable" else [*(real_records(root_arg) or []), stale]
+
+    def checkpoint(*args, **kwargs):  # only the look that confirms the clean-up reads the unsure list
+        with monkeypatch.context() as patch:
+            patch.setattr(cli, "_worktree_records", unsure)
+            return real_checkpoint(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cli, "_lane_checkpoint_cleanup", checkpoint)
+        capsys.readouterr()
+        _run_raw(_LATER["deliver"]("missing"), root)
+    assert "could not confirm" in capsys.readouterr().err
+    row = lanes.load_lanes(store)["lanes"]["missing"]
+
+    assert _git_rc(root, "worktree", "add", "--", str(checkout), lanes.lane_branch("missing")).returncode == 0
+    ignored = _ignored(root, checkout)
+    writes = _no_branch_delete(monkeypatch)
+    _run_raw(_LATER[then]("missing"), root)
+    assert checkout.exists() and ignored.exists(), capsys.readouterr()
+    assert not [argv for argv in writes if argv[:2] == ["worktree", "remove"]], writes
+    assert row["cleanup_pending"] is True and row["worktree_state"] == lanes.STATUS_DELIVERED, row
+    assert "could not confirm" in row["worktree_cleanup_error"], row
+
+
 def test_a_gc_removal_git_refused_leaves_the_record_as_it_was(tmp_path, monkeypatch, capsys):
     """When Git refuses the removal, what gc wrote down before it is put back, so a later gc may try again."""
     root, checkout, store = _delivered_while_held(tmp_path, "gitsaidno")
