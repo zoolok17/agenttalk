@@ -17,10 +17,12 @@
     never looked up from the folder you run gc in. When gc finds such a folder, it saves the new reason in the lane
     record, in place of the earlier clean-up error, so `lane status` and `lane abandon` give that reason too.
   - The clean-up sweep (`janitor --apply`) keeps such a folder, and what is in it, and names the lane that keeps it.
-    It also keeps a parent folder that holds such a folder beside other checkouts, whole, and any folder inside
-    such a folder, such as an old temporary folder when the project's temporary folder lies inside the checkout.
-    Before, Git no longer listed the folder, so the sweep could remove it with its ignored files before anyone looked
-    at it. `janitor --release <folder>` keeps it too and names the lane, and `janitor --release-report` lists it as
-    kept, with its lane. The sweep now reads the lane and launch records for every folder Git does not list, so any
-    record that names such a folder keeps it, and so does a record that cannot be read.
+    It also keeps a parent folder that holds such a folder beside other checkouts, whole, and any folder inside such a
+    folder, such as an old temporary folder when the project's temporary folder lies inside the checkout. This also
+    holds when the lane's record has lost its short checkout path, or keeps it as a relative path, and knows the
+    folder only by its full path. Before, Git no longer listed the folder, so the sweep could remove it with its
+    ignored files before anyone looked at it. `janitor --release <folder>` keeps it too and names the lane, and
+    `janitor --release-report` lists it as kept, with its lane. The sweep now reads the lane and launch records for
+    every folder Git does not list, so any record that names such a folder keeps it, and so does a record that cannot
+    be read.
   - Nothing to do.

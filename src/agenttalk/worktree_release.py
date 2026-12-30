@@ -702,9 +702,10 @@ def _activity(cfg: janitor.JanitorConfig, target: Path) -> dict | None:
         left = str(row.get("worktree_cleanup_error")).startswith(lanes.LEFTOVER)  # #849: kept for a person to inspect
         if row.get("status") not in {"delivered", "abandoned"} or lanes.publication_pending(row) or left:
             source = f"lanes.json lane {lane_id}"
-            inside = (left and isinstance(p := row.get("worktree_path"), str) and Path(p).is_absolute()
-                      and janitor._contains_worktree(Path(p), target))  # #849: a folder inside a leftover too
-            if inside or _names_checkout(row, target, cfg.repo, lane_id=lane_id, source=source, lane=True):
+            saved = (row.get("worktree_path"), row.get("worktree_toplevel_canonical"))  # #849: short or full path
+            full = [Path(v.replace("{ROOT}", str(cfg.repo))) for v in saved if isinstance(v, str)]
+            if _names_checkout(row, target, cfg.repo, lane_id=lane_id, source=source, lane=True) or left and any(
+                    p.is_absolute() and janitor._contains_worktree(p, target) for p in full):  # a folder inside it too
                 reason = ("a lane with unfinished or damaged delivery" if lanes.publication_pending(row)
                           else "a lane that keeps this folder for inspection" if left else "an active lane")
                 advice = "; run `lane status`" if lanes.publication_pending(row) or left else ""

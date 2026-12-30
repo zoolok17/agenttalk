@@ -1405,6 +1405,34 @@ def test_an_old_temporary_folder_inside_a_saved_leftover_is_kept(estate, monkeyp
     the lane saved that checkout as left behind, an old temporary folder inside it (a name `scratch.tmp_families`
     lists, older than the limit) is kept, by the preview, the apply step and the last look under the removal guard.
     An unrelated clean checkout in the same sweep is still removed."""
+    sweep_a_temporary_folder_inside_a_saved_leftover(estate, monkeypatch, when, put_saved_leftover)
+
+
+def put_leftover_with_only_its_full_path(short):
+    """A saved leftover whose short path is lost (`None`) or relative, with its full path saved, in the `{ROOT}`
+    form: the full path that `lane deliver` and `lane gc` read for such a lane (#841)."""
+
+    def put(repo, saved):
+        _folder, row = put_saved_leftover(repo, saved)
+        row.update(worktree_path=short, worktree_toplevel_canonical="{ROOT}/" + saved.relative_to(repo).as_posix())
+        (repo / ".agenttalk" / "state" / "lanes.json").write_text(json.dumps({"lanes": {row["lane_id"]: row}}))
+
+    return put
+
+
+@pytest.mark.parametrize("when", ["before-the-preview", "after-the-preview", "at-the-last-look"])
+@pytest.mark.parametrize("short", [None, "lane-checkouts/left849"], ids=["short-path-lost", "short-path-relative"])
+def test_an_old_temporary_folder_inside_a_saved_leftover_known_by_its_full_path_is_kept(
+    estate, monkeypatch, when, short
+):
+    """#849: the same, for a lane whose short path is lost or relative and whose full path is saved. The sweep runs
+    in the project folder, so a relative short path is read inside it, as it is for a person."""
+    monkeypatch.chdir(estate[0])
+    put = put_leftover_with_only_its_full_path(short)
+    sweep_a_temporary_folder_inside_a_saved_leftover(estate, monkeypatch, when, put)
+
+
+def sweep_a_temporary_folder_inside_a_saved_leftover(estate, monkeypatch, when, put):
     repo, wt, cfg = estate
     saved = repo / "lane-checkouts" / "left849"
     temp, free = saved / "temp", checkout(repo, "free")
@@ -1419,18 +1447,18 @@ def test_an_old_temporary_folder_inside_a_saved_leftover_is_kept(estate, monkeyp
     (repo / ".agenttalk" / "config.json").write_text(json.dumps(config))
     cfg = janitor.JanitorConfig.load(repo)
     if when == "before-the-preview":
-        put_saved_leftover(repo, saved)
+        put(repo, saved)
     report = janitor.build_report(cfg)
     preview = janitor.format_report(report, cfg, apply=False)
     assert any(c.path == aged for c in report.candidates), preview
     if when == "after-the-preview":
-        put_saved_leftover(repo, saved)
+        put(repo, saved)
     if when == "at-the-last-look":
         real = worktree_release.RemovalGuard.reread
 
         def leftover_first(self):
             if self.targets == [aged]:
-                put_saved_leftover(repo, saved)
+                put(repo, saved)
             return real(self)
 
         monkeypatch.setattr(worktree_release.RemovalGuard, "reread", leftover_first)
