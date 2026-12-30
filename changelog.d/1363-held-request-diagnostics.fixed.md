@@ -1,1 +1,0 @@
-- **The supervisor names finished dashboard requests it cannot move and explains read errors (#1363).**

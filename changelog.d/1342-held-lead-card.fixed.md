@@ -1,4 +1,0 @@
-- **The card for a held-back lead, or for the agent that talks to the person, now warns what the restart command can do.** Before, the card gave the command without that warning. (#1342)
-  - The card now puts the choice first: repair what it names, and only if you want the agent to restart, run the command.
-  - It says that as long as the agent has reported in lately (its heartbeat), only the liaison (the agent that talks to the person) can allow an immediate stop, with `--acknowledge-live-protected-kill`. Without that option the request is refused, but it stays waiting. Once the agent's last report gets old, the same request may stop the agent's program, if one still runs, and start the agent again. A recent restart or another wait can delay that. The option is left out of the command the card shows, so a person decides.
-  - In a team with only a lead and no liaison, the card also says to name a liaison and then use that agent after `--from`.

@@ -1,1 +1,0 @@
-- **Doctor now reports when it cannot read the messages folder and continues with other checks (#1365).**

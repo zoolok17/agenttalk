@@ -1,1 +1,0 @@
-- **Approving a withdrawn review now reports the withdrawal before asking for evidence (#1365).**

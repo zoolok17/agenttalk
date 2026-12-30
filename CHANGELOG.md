@@ -10,6 +10,340 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.112.0] - 2027-01-04
+
+### Added
+
+- **You can now get a notice when an agent finishes its turn and your request is still open (#1019).** Before, you
+  could be left waiting in silence. Now agenttalk checks the request after the turn. If the first check shows a reply
+  is due, agenttalk waits five seconds and checks again. It sends a notice if a reply is still due or if either check
+  is inconclusive. The notice gives the time of the first check, or says that agenttalk could not check. A message may
+  already be there, for example an ordinary reply that does not close the request. So check your messages and the
+  request before you ask again.
+  - A warning about the same answer usually takes the place of the notice, but you can get both if agenttalk
+    cannot release a lock just after saving the warning.
+  - As before, you may hear nothing after a second question under the same number, if an agent accepts a task
+    and then cannot send its answer, or if a run for a single request cannot send its finished answer.
+
+- **Activity hooks can use another Claude settings file (#1024).** Before,
+  `agenttalk supervise --install-activity-hook` and `agenttalk doctor` used only the project's
+  `.claude/settings.json`. Now both take `--settings-file PATH`, for example `.claude/settings.local.json`. The fix
+  that `doctor` prints for a named file can be pasted into bash or PowerShell. A path with a character that cannot be
+  quoted safely, such as an apostrophe or a parenthesis, is shown as `<p>` with a note, and you fill it in yourself.
+
+- **`agenttalk doctor` now says when a message file stayed half-finished (#1220, #1233).** Every send writes such a file for a moment, so doctor looks twice with a short pause and warns only about files that were there both times; otherwise it says "nothing half-finished". The warning says that a send may still be running or may have stopped, and gives one step: look at every stored message with `agenttalk tail --from-start --timeout 1` before you send again. If the folder cannot be listed at all, doctor says that this check is incomplete. The warning about an ordered message that is not found gains one sentence: it may also be a send that never finished, and doctor cannot tell which. This check only reads: it takes no lock, changes and removes nothing, and never says that an answer was lost.
+
+### Changed
+
+- **Upgrade every agent and program of a project at once, then restart the programs that run your agents (the wrappers).** A script that runs `agenttalk reset` now meets exit code 2 while there is open work. After a fresh start with 0.112.0, do not go back to an older version with the same request numbers: it can accept finished and withdrawn ones again (see the start of "Roll a runtime or release back" in `docs/OPERATIONS.md`). On Windows, run `agenttalk doctor` after the upgrade. After upgrading, preview the skill updates with `agenttalk install-skills --dry-run --force`, back up any local edits you want to keep, run `agenttalk install-skills --force`, and start a new session.
+
+- **On Windows, each agent now uses its own project's PowerShell choice to check for stuck tools. Refs #1339.**
+  A setting inherited from another project could make the agent use the wrong copy of PowerShell or miss a stuck
+  tool. If the choice is missing or unusable, `agenttalk doctor` and `agenttalk status` now explain why a stuck
+  Codex agent won't stop automatically. Follow their instructions to run `agenttalk supervise --select-pwsh`.
+
+- **The lead now says what it will make, and what you may not have seen (#1382).** When you ask for something new,
+  the lead first checks what exists already. If that already meets your need, the lead shows you how to use it and
+  stops. Otherwise, it opens with one sentence about what it will make, how big the job is and what it leaves out.
+  It names what you may have missed, such as a cost or a simpler way, in at most three short points; you have the
+  last word. It starts what it can, while required checks and approvals still apply.
+  - For work that is not trivial, builders compare a simpler way before they write code and say so when the choice
+    matters to you.
+
+### Fixed
+
+- **The work board shows each review verdict under the commit its own reviewer named (#415).** When a review
+  request named no commit and went to two reviewers, a HOLD that named no commit was shown under the commit the
+  other reviewer named, as if it had been about that commit, and the card listed that reviewer as a reviewer of it.
+  The HOLD now stands under "no commit named" (`null` in the `/api/work-board` data). It still blocks the work item
+  as before, and the work item's candidate commit still comes from the finished answers.
+
+- **The cleanup command now runs on a Mac with its default settings (#418).** On macOS the system's temporary folder is
+  reached through a link, and `agenttalk janitor` stopped before looking at anything. It now first finds the real place
+  of the temporary folder the system names, and works there. A folder you saved in the settings is checked as you wrote
+  it, so a link in it is still refused, and a link inside the temporary folder is still never followed. If `TMPDIR`,
+  `TEMP` or `TMP` names a linked folder, the system passes that name on, so it is resolved too. On Windows this also
+  applies to a temporary folder that is a junction.
+
+- **A fast PowerShell check no longer finishes before its safety net is ready (#652).** On Windows, the supervisor
+  starts the PowerShell program it is checking only after the small program that starts it is confirmed to be inside
+  the right Windows job object (a group of processes that can be stopped together). A launcher that cannot prove this
+  is refused and starts nothing. Other containment refusals remain errors; timeout and non-Windows behavior are
+  unchanged.
+
+- **The manuals now explain when backup and reset wait for each other (#739).** They share a lock, and either operation fails if it cannot take the lock within 10 seconds; a reset that times out leaves the store unchanged.
+
+- **`agenttalk lane deliver` no longer says a checkout was cleaned up while it is still there (#787).** The cleanup of a
+  delivered lane is now recorded as done only when the folder is gone and Git no longer lists it.
+  - When that cannot be confirmed, the cleanup stays pending and the message says to look with `git worktree list` in the
+    store folder. A folder you deleted by hand stays listed until you run `git worktree prune`; then deliver again.
+  - A saved folder name that is not a full path is no longer read from the folder you typed the command in. agenttalk
+    uses the full path it saved, or, for a lane saved by an old version, reads the name from the project folder.
+
+- **A folder link in the place of a lane's folder can no longer get another lane's checkout removed (#790).** Before
+  agenttalk removes a lane's checkout (its own working copy of the project), it now looks at the folder itself.
+  - When the folder is a link or a Windows junction, it is not followed and nothing is removed. Before, the checkout the
+    link pointed at was removed, together with files Git ignores, such as local settings. The message says to look at
+    where the link points, remove the link itself, and run the cleanup again.
+  - When the folder is replaced while agenttalk is checking it, nothing is removed either, and the message says to run
+    the cleanup again.
+  - A lane's folder in a cloud-synced place (for example OneDrive) counts as an ordinary folder, not as a link. It is
+    removed as before, unless agenttalk cannot safely check a folder inside it (#972).
+  - After such a refusal, a failed `lane assign` and `lane gc --delete` show only that message. They no longer add
+    advice to remove the folder with Git, which would have gone around the check. `lane deliver` now says why when its
+    cleanup is stopped.
+  - agenttalk now tells a person to remove a lane's folder by hand only after it has looked at that folder and found no
+    link in its place, no store in it (a `.agenttalk` folder, agenttalk's own data) and no link that leads out of it.
+    When it finds one, or cannot look, it says so and gives no removal command. Unsaved work alone gets the same advice
+    as before. The refusals about a store or a link now say to deal with that one thing and run the cleanup again; if
+    the folder is already gone, `lane abandon` and `lane status` name the command that closes the lane.
+  - The same holds when `.git` in the folder is not the ordinary small file that such a checkout has, for example a
+    folder (it may be a complete copy of a project, with data inside) or a link: agenttalk then does not remove the
+    checkout itself either, and gives no removal command.
+  - A limit: after a refused `lane assign`, "run the cleanup again" names no command, and when the warning about a link
+    or a store is shown, no command for the leftover branch is given either. The message
+    still names the branch setup asked for and says this cleanup did not delete it.
+  - A limit: a link that leads out of the folder counts on Windows only, as in the removal check itself. On Linux and
+    macOS Git removes such a link without following it, so the advice is still given there.
+  - A limit: the message names the first link or store found, so there may be more. It describes the folder at the
+    moment of the message.
+  - A limit: agenttalk looks at the folder just before Git removes it, and assumes that no other program swaps the
+    folder in that short moment.
+
+- **Three hints about damaged lane records now match what the command does (#793).** These records are only damaged
+  when somebody edited them by hand.
+  - A cleanup mark such as `"yes"` or `1`: `lane status` said no command could repair it, but `lane deliver` does, and
+    removes the lane's working folder. It now says so, and how to keep the folder.
+  - A delivered lane whose publication record is lost: `lane status` suggested `lane deliver`, which refuses. It now
+    suggests only `lane recover`.
+  - A saved folder path holding a character that cannot be saved: `lane deliver` could stop with an unreadable
+    encoding error. It now names the field to correct.
+  - A record stored under one lane's name but holding another's: every lane command refuses it, so `lane status`
+    now shows only the warning and no next step, and with `--json` it also gives the name the record is stored under
+    and why it is damaged (`record_key`, `identity_problem`).
+
+- **On Windows, agenttalk keeps a lane’s working copy when it cannot safely check a folder inside it (Refs #972).**
+  Previously, cleanup could skip a cloud folder and remove a message store inside it. Now cleanup stops when Windows
+  marks a folder as special and it is not a link, or says some contents may be missing from this computer.
+  Fully local folders that Windows shows as ordinary folders are checked as before.
+
+- **A waiting gateway service operation is told to wait and retry while another one is still changing the lock (#986).** Before, an operation that reached its time limit while another one was still taking or giving back the gateway's lifecycle lock could be told that the lock had no valid owner and that the lock file should be removed. Now it says to wait for any lifecycle operation to finish and then retry; the lock still keeps it out. Removing the lock file is advised only for a lock that looks abandoned or damaged, and then the message names the file and says to remove it only if no lifecycle operation is running. Error messages omit exception details and private paths except the lock file path when removal is advised. Some messages name the operating-system cause with a short fixed phrase, such as "access was refused"; others give no cause at all.
+
+- **The reminder that a replacement does not cancel the old request now also appears for broadcasts (#1036).** Before, a
+  replacement sent with `broadcast --kind task --meta supersedes=<old>` printed no reminder, and when the old request
+  had gone to several seats at once, `threads` and `check` showed no reminder either, although both requests stayed
+  open. Now the broadcast prints the same sentence as `task --supersedes`, once, and only after at least one copy is
+  stored. The copies of one broadcast count as one request, so the requester and each seat that got a copy see the
+  reminder. The sentence now gives the whole command to cancel the old request, `agenttalk --root '<project folder>'
+  rescind --from <requester> --to-request <old>`. It names the project folder and the seat that sent the old request,
+  the only seat that may cancel it, also when the lead sent the replacement. Copied as printed into bash or PowerShell,
+  it runs from any folder. A project folder name with an apostrophe, parentheses, `&`
+  or `$` is shown as `<root>` with a note. The name in that note is encoded (`\u005c` stands for `\`), so type your
+  own folder path. In `threads`, a reminder can now appear for a seat that has no
+  line of its own for the old request. Exit codes, JSON output and stored messages do not change.
+
+- **A reply hint no longer leads to a retry that is refused (#1040).** When `reply` or `send` refused an answer, its hint could name a form that was then refused as well: for a `send` linked to a review request only by `--meta in_reply_to` (for example `send --kind task-response --meta status=rejected --meta in_reply_to=<id>`), it named the task-reply form; for a request that was already withdrawn (rescinded), it named a typed answer that is then refused. Now such a `send` gets the review form, and a withdrawn request gets a hint that says that typed answer is refused and shows the plain reply that still goes through, also when `reply --to-request` was given a `--kind` that fits no work under that number.
+
+- **A new direct question can no longer hide behind an answered group question (#1132).** Before, a direct
+  question under the number of a group question that the member had already answered was published but never
+  shown as open, so nobody answered it. Now `send`, `escalate` and a wrapper operation refuse it with exit 3, publish
+  no message and say why; send it under a new request ID instead. A question that was already hidden before the update
+  stays hidden: check older follow-ups yourself, and ask again under a new number if you still need the answer.
+
+- **Plain wraps protect overlapping drafts from being offered without verification (#1134).** A plain wrap (`agenttalk wrap` without `--loop`) now refuses to start if it cannot write its small record in `.agenttalk/state/draft-proofs/`. The message names the folder; check access to it and disk space, then retry. Unverified drafts from an overlapping looping turn go to the lead.
+
+- **The clean-up report identifies an older withdrawn request when a newer request shares its number (#1163).**
+  It names the older message, so a person can tell why messages are kept without mistaking the newer request for it.
+
+- **A wake, release or end message no longer counts as the answer to a question (#1168).** Before, such a
+  signal from the member who was asked closed the question, although nobody had answered. Now it stays open
+  until a real answer comes, for one member and for a group. An older question that got only such a signal
+  is shown as open again after the update. For a question to one member, `threads` shows the asker a reply
+  waiting to be read until the asker has read the signal.
+
+- **A fresh start no longer loses open work without warning and deletes nothing. After it, agenttalk still refuses the
+  requests it refused just before (#1215).** Before, `agenttalk reset` (with or without `--archive`)
+  moved or deleted everything at once: open requests and unread messages silently dropped out of every list, and after
+  `reset --archive` a request that was already completed or withdrawn was accepted again under its old number. Now the
+  reset first lists the open work: open requests per agent, unread messages, unsent reply drafts, saved conversation
+  states and active lanes, each with who has it, and in one line together the open work of agents no longer on the team
+  (lanes used to get only a warning, and were gone after the reset). When there is any, it moves nothing and prints the
+  whole command to go on, with a short mark of the list just shown. A script meets exit code 2, the list on the error
+  output, and the option `--seen-list <mark>` in the printed command, which goes on with that list. The mark covers the
+  content of everything listed, not only its name: each file by a checksum and each lane by its whole stored record. So
+  a second question under the same number, a changed draft, or a lane assigned again under the same name counts as a
+  change even though it shows the same line; if the list has changed by then and still has open work on it, that command
+  stops again and shows the new list. When nothing is open any more, the reset goes on. The reset reads the messages
+  before it takes the publication lock. Under the lock, at the moment it would move, it checks again exactly what the
+  mark covers: the file names, the content of each listed file and the active lanes. If anything is new or changed since
+  the list was read, nothing moves and the list is read again. A reset now deletes nothing at all: a plain `reset` moves
+  the messages, `state/` (with the unsent reply drafts and the lanes) and the saved conversation states into
+  `archived/<session id>/`, as `--archive` does; `--archive` also moves the exported transcripts (`sessions/`). The
+  reset prints that folder's path. The old session needs disk space until a person removes that folder. Keep
+  `.agenttalk/archived/<session id>/` and `.agenttalk/reset-index.json` together. If a listed message is missing or
+  damaged, agenttalk refuses new requests, task responses, review results and proposal responses under that number. An
+  ordinary message can still go through. After the move, the reset compares what it moved with the list the person
+  confirmed: anything that was not on it, for example a reply draft written in the very last moment, is kept and named
+  in one line with the place where it lies now. If a folder cannot be moved before the new session is saved, the reset
+  stops and says what was moved and what was not. If only the move into the archive fails, it warns and leaves the
+  folder aside. Nothing is deleted in either case. With 24,000 messages the lock is held for less than a second. The help of
+  `agenttalk reset` now says what moves, what stays, and warns. After a reset that stopped half-way, the next reset says
+  that a reset was interrupted, names the folders that lie aside, and stops; starting an agent with `agenttalk wrap`, or going on, takes up
+  the rest.
+  Every reset also writes a small index of which archived messages belong to which request number, before it moves
+  anything, so whatever agenttalk refused just before the reset it still refuses just after it, and nothing more. If the
+  index itself does not have exactly the shape agenttalk writes (for example a number with an empty list, an entry that
+  is not a list, an id of the wrong length or shape, the same id twice, a request number that is empty or only blanks,
+  or a session name agenttalk does not make), every send that carries a request number is refused, whatever its kind,
+  and so is the next reset, because nobody can know which numbers are missing. The message names the file and says how
+  to go on: restore it, or move it out, and then agenttalk no longer knows the numbers of the archived requests. A
+  message without a request number still goes out. The protection starts with the first reset made by this version:
+  archives of earlier resets have no index, and an earlier plain `reset` deleted the messages it would need. An
+  older version does not read the index: after a step back it can accept such numbers again.
+  `agenttalk check` still answers "unknown" for a number that only the archive knows.
+
+- **Agents now keep finished answers when a busy file blocks sending (#1227).** A short delay could lose the answer.
+  - **What changes for you.** The log names the busy file, and the wrapper (the program that runs the agent)
+    retries sending the saved draft for up to five minutes. Restarting it during that wait can repeat the task. If it
+    still cannot send, it tries to record where the answer is, so `agenttalk doctor` can use that place, and it tries to
+    tell the lead who asked, what went wrong and where the text is. `agenttalk status` and `doctor`
+    count answers not confirmed as sent. The note beside a kept draft no longer says the draft was not sent: its
+    text may or may not be the text that was sent.
+  - **What you do when you get this notice.** After five busy minutes delivery could not be confirmed, and the answer
+    may already be there. Look at the request first, and send the text only when it still needs an answer.
+  - **Rare cases.** If the draft could not be renamed and the task is tried again, the first record can name a file
+    that is gone. The text is then in the `.earlier.md` file beside it, or in `.earlier-2.md` and later numbers. An
+    agent started for just that request reports the failure and leaves the request open; an agent that keeps running
+    moves on. A failure to write the agent's own status files
+    (`<agent>.heartbeat`, `<agent>.wrapper-runtime.json` or `<agent>.wrapper-session.json` in the `state` folder) now
+    gives a warning instead of losing the answer. The usual wait still applies if another program locks the message
+    store during a continuous run.
+
+- **The check of the security scan's settings now says which lines differ (#1244).** When the top of `.github/workflows/security.yml` no longer matches, the message names each changed, extra or missing line with its line number, and says that blank lines and comments at the end of a setting line count; only whole comment lines are skipped. Two tests that start a shell script now allow 120 seconds instead of 10, so a busy computer does not fail them.
+
+- **`agenttalk task` to an agent that never ran now says both ways on when it refuses, and what to check before
+  you send the task again (#1245).** Before, the refusal said "start it first, or use --force". Somebody who
+  started the agent by hand and sent the same task again was refused a second time, because only agenttalk's own
+  wrapper writes the health
+  record that the check reads. Now the first refusal names both ways in full. If agenttalk runs the agent for you
+  (`agenttalk wrap`), start it, check with `agenttalk status --json` that its health shows the named agenttalk version
+  or a later one, and then send the same task again. If the version is older, upgrade agenttalk there and restart
+  the agent; `--force` is not the way for it. If there is no health record, restart the agent so that its wrapper
+  writes a fresh one, and check again. If there is still none (the wrapper does not say why it could not save it),
+  check with `agenttalk --version`, where the wrapper runs, that it shows the named version or a later one, then
+  send the same task again with `--force`. If you start the agent by hand, check there with `agenttalk --version` that
+  it shows the named version or a later one, then send the same task again with `--force`; it waits until the agent
+  reads it. The check itself stays, because a sign of life does not say which agenttalk version an agent runs. Exit
+  codes and stored messages do not change. `agenttalk broadcast --kind task` is not changed and still names only
+  `--force`.
+
+- **Agenttalk now explains how to keep cancelled work stopped when a message file is damaged (#1287).**
+  A damaged file could be the message that cancelled a request. Before, a blocked send or retry could tell you
+  to set the file aside without first stopping old requests. Now it tells you to try a repair first. If that
+  fails, the lead must set a new reset marker (`agenttalk barrier bump`) before you set the files aside
+  (`agenttalk prune --invalid`). Use a new request id for work you still want.
+  If the repair was enough, send it again. If the warning says your answer
+  was sent, you do not need to send it again.
+
+- **The card for a held-back lead, or for the agent that talks to the person, now warns what the restart command can do.** Before, the card gave the command without that warning. (#1342)
+  - The card now puts the choice first: repair what it names, and only if you want the agent to restart, run the command.
+  - It says that as long as the agent has reported in lately (its heartbeat), only the liaison (the agent that talks to the person) can allow an immediate stop, with `--acknowledge-live-protected-kill`. Without that option the request is refused, but it stays waiting. Once the agent's last report gets old, the same request may stop the agent's program, if one still runs, and start the agent again. A recent restart or another wait can delay that. The option is left out of the command the card shows, so a person decides.
+  - In a team with only a lead and no liaison, the card also says to name a liaison and then use that agent after `--from`.
+
+- **`ack` and `doctor` say the right thing in three rare cases about the wrapper's record files (#1351).** When another
+  program held a record file for a moment, they called it damaged and said that running the command again would not help;
+  now they say it is busy, and running it again works. A number that no record file can hold (one far too big, such as
+  `1e999` or `Infinity`, or a negative one) stopped them with a Python error or was taken as healthy; now it counts as a
+  damaged file. For a really damaged file they now also say that nothing was closed on purpose, and that a good copy can
+  come from a backup made with `agenttalk backup`.
+
+- **The classic dashboard's status label now agrees with the freshness note (#1355).** Recently retained data has a
+  neutral label, and both warn when it is over a minute old. The note no longer repeats “showing data”.
+
+- **A blocked agent's notice now tells you when to restart it by hand (#1359).** Before, the notice could suggest a
+  command that would be refused or leave you waiting for a restart that would never happen. Now it shows the command
+  only when the reader may ask and a running supervisor handles restarts for that agent. For a protected lead, the
+  notice explains the choice. The request, made with
+  `--force-protected`, waits while the supervisor sees a recent report from the lead (its heartbeat), and a blocked
+  copy goes on reporting while it runs. Without a recent report, the supervisor may stop a copy that still runs and
+  start the lead again; `--acknowledge-live-protected-kill` skips that wait. A parked notice also shows
+  how to skip the message when a restart would leave it set aside. (Refs #1359)
+
+- **`agenttalk init` no longer replaces a team's settings that it may not look at (#1361).** Before, on Python 3.14, a
+  settings file or folder that the system refused to show counted as missing: `init` wrote new settings over those of an
+  existing team and reported success. Now `init` stops, also with `--force`, names the file or folder and says that
+  nothing was changed. Check your rights to it first. `agenttalk doctor` no longer advises `init` in that case.
+
+- **Assurance scan:** SECURE now stays unknown when a started security check
+  does not finish or its report cannot be read. The summary names each check.
+  For a JavaScript or TypeScript project, the summary no longer says that a check ended with an error when
+  agenttalk has none of its own yet; it says exactly that.
+
+- **The supervisor names finished dashboard requests it cannot move and explains read errors (#1363).**
+
+- **Doctor now reports when it cannot read the messages folder and continues with other checks (#1365).**
+
+- **The dashboard's header no longer says "Current" over old data.** When the dashboard could not read a project, the
+  banner said that the data was out of date while the header still said "Current" in green. The header now says "Last
+  known" while the data shown is recent, and "Stale" once the banner warns that it is out of date. (#1365)
+
+- **Installing the activity hook now fails when a settings file cannot be read.**
+  `agenttalk supervise --install-activity-hook` skipped a damaged settings file and still reported success. It now ends
+  with exit code 1 and names the file to repair (for a Claude file it also offers `--settings-file`, to use another
+  one); then run the command again. (#1365)
+
+- **Approving a withdrawn review now reports the withdrawal before asking for evidence (#1365).**
+
+- **Cleanup keeps projects in the scratch folder and leftover lanes that hold agenttalk data (#1366).** A lane folder is
+  the separate working copy an agent works in, below `.worktrees/`. When Git had lost track of such a folder,
+  `agenttalk janitor --apply` deleted it, including an agenttalk data folder (`.agenttalk`) or a settings file
+  (`.env`) inside it, without saying anything.
+  - Now such a folder is kept, and the report says why, both in the preview and with `--apply`. Look inside it, save
+    what you need, and remove it yourself when you are sure.
+  - If the scratch folder was set one level too high, cleanup could delete a project's Git history and source files.
+    When looking for old tasks, it now skips and reports each folder directly under scratch that is named
+    `.git` or `.agenttalk` or contains either name directly. This also applies to the default scratch folder.
+  - A folder setting could also put Git history or messages at risk. Preview and `--apply` now stop before listing
+    work if `scratch.root` or `scratch.tmp_root` uses `\\?\` or `\\.\`, points to a project folder, names or leads into
+    `.git`, `.agenttalk` or `.worktrees`, or cannot be checked. The message includes any system error.
+    In `.agenttalk/config.json` under `scratch`, use an ordinary path to a separate folder.
+  - agenttalk checks leftover lanes again just before deleting them. Stop programs that write into these folders
+    before cleanup, because a file they add during deletion can still be lost.
+  - The check for `.agenttalk` and `.env` skips the contents of `.git` folders.
+  - Anything named `.env` counts, also a folder (some Python projects call their environment folder that). Such a
+    leftover is now kept where it was deleted before.
+  - A limit: leftover lanes are recognised only below the project's own `.worktrees/` folder. If you once had lanes in
+    another place and that place is now the scratch folder, `--apply` can still delete a folder there that Git no longer
+    knows, with its data. Read the preview first (#1380).
+
+- **A stuck agent now leaves programs that predate their supposed parent alone. Fixes #1374.**
+  When the system reused a program number, the agent could mistake an unrelated program for its own tool and stop it.
+  The agent now skips the program and everything it started if it predates its supposed parent or either start time
+  is unknown. If a tool's own start time is unknown, the agent leaves the tool itself running. Programs that
+  started in the same second can still look related. No action is needed.
+
+- **Cleanup now keeps files Git tracks in the main project, including edits you have yet to commit (#1375).**
+  Previously, `agenttalk janitor --apply` could delete a file named `.review-notes.md` or an old folder of source
+  files if you used `src` as the scratch folder.
+  Preview and `--apply` now say why they keep the file or a whole folder containing tracked work.
+  This includes scratch and temporary folders inside the project. Entries under `.worktrees/` have separate checks.
+  Files added with `git add` count even before the first commit. If Git cannot list the files, the command keeps
+  the affected items and marks them as not checked. Fix the Git problem and try again.
+
+- **The command for sending a saved answer by hand now closes the task it answers (#1377).** `agenttalk reply-refusal
+  show` printed a command that sent the text as a plain message, so the task stayed open. For a task it now sends a
+  task response with status `done`; change the status when the work is not finished. It also shows first how to check
+  whether the request still needs an answer.
+
+- **One failed check of an agent's heartbeat file no longer triggers a restart (#1379).**
+  Before, a busy or damaged file could make the supervisor stop a healthy agent.
+  Now the supervisor waits for repeated failures over the agent's usual time limit
+  unless it can confirm that the program running the agent has stopped.
+  It shows when the wait is likely to end and whether a restart request is waiting.
+  A successful check, a new copy of the agent or a long pause between checks resets the clock.
+  A request to restart a protected agent stays pending during the wait unless you
+  explicitly agreed to stop a running copy. A missing file still counts as a missed check-in.
+
 ## [0.111.0] - 2026-12-31
 
 ### Changed
