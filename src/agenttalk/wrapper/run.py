@@ -1501,8 +1501,8 @@ def classify_bus_execution(
             (
                 f"bus_write_failed_unknown; command={_compact_text(command_text)}; "
                 f"exit_status={exit_code if exit_code is not None else 'failed'}; "
-                f"error={_compact_text(output)}; remediation=inspect the bus command "
-                "output and retry with a corrected durable write"
+                f"error={_compact_text(output)}; remediation=your answer may not have gone out; check first "
+                "whether it is stored, and send it again only if it is not"
             ),
         ),
         "refusal": _cli_refusal(verb, one is True and cli_code == 2, text),

@@ -219,9 +219,29 @@ acceptance attestation parity (#797) and old malformed close records (#798) rema
 separate work. The stricter `janitor --release` flag and full-content checks above
 retain their existing sparse-checkout limits.
 
+Look first. This command removes nothing:
+
 ```
 agenttalk janitor                          # report only (default)
+```
+
+The preview names at most 15 candidates for deletion, files included. If it says "and N more", some
+names are missing. Only working folders Git still lists get the checks for `.agenttalk` and the chance
+to save changes as a commit. An unlisted folder can be deleted with its messages and work
+([#1366](https://github.com/zoolok17/agenttalk/issues/1366)). Do not use `--apply` while anything it could remove might contain work or messages
+you need.
+
+Then, to clean up with the configured age window:
+
+```
 agenttalk janitor --apply                  # clean up
+```
+
+Or, to use seven days for the scratch root, first run `agenttalk janitor --keep-days 7`. This can show
+folders the first preview missed. The same 15-item limit applies. Check the folders again. Run the following
+command only if everything it could remove is safe to delete.
+
+```
 agenttalk janitor --apply --keep-days 7    # override the scratch-root staleness window
 ```
 
@@ -238,7 +258,7 @@ ones it checked (a folder that held none is compared too, so a checkout register
 report keeps it). From then to the end of that folder's delete it holds the lock that every lane
 writer takes, and makes its last read of the records, with a claim on any lane that names a
 checkout only now. A lane command run during a large delete therefore waits for it (it gives up
-after 10 seconds). The preview lists every kept checkout, even past the 15 it lists by age. Each `REFUSED (kept)` line for a checkout in use ends with what to do next: leave it until what uses it has finished (or the record that names it is retired), then run the sweep again. The list of checkouts compared at the delete is read as bytes with NUL boundaries, so non-ASCII names are handled; a list that cannot be read reliably keeps the candidate as FAILED (not checked). When Git cannot list the registered checkouts at the delete, the candidate is kept and reported as FAILED (a failed listing is never read as "none registered"), so when Git cannot list them at all the sweep keeps every candidate that is not a link, each reported as FAILED with what to do: fix Git for that repository, then run the sweep again. Such candidates are listed under their own heading, which says not to remove them by hand: a folder whose checkout status could not be established may hold a live checkout. The same holds when the report's own strict listing failed: its list then comes from the older reader, which cannot be trusted for names with an accent or a line-separator character, so the sweep keeps every candidate that is not a link, as not checked, in whichever direction a checkout and a candidate contain each other, and the preview says so. Limits: a record is evidence that something may be using the checkout, not
+after 10 seconds). The preview lists every kept checkout, even past the 15 it lists by age. Each `REFUSED (kept)` line for a checkout in use ends with what to do next: leave it until what uses it has finished (or the record that names it is retired), then run the sweep again. The list of checkouts compared at the delete is read as bytes with NUL boundaries, so non-ASCII names are handled; a list that cannot be read reliably keeps the candidate as FAILED (not checked). When Git cannot list the registered checkouts at the delete, a candidate that is not a link is kept and reported as FAILED (a failed listing is never read as "none registered"). Such candidates are listed under their own heading, which says not to remove them by hand: a folder whose checkout status could not be established may hold a live checkout. When the report's own list could not be had, nothing is removed, links included (see below). Limits: a record is evidence that something may be using the checkout, not
 proof that a process is; a checkout registered in the instant after the last comparison is not
 seen; `janitor --release` takes its lock only when a lane named the checkout at the first look,
 so a lane record written after its last read is not seen there (follow-up); a checkout that Git does not list is not looked up; and a folder that
@@ -282,7 +302,7 @@ In order:
    Worktrees with ignored content are kept unless every ignored file is inside
    a known cache directory: `__pycache__`, `.pytest_cache`, `.ruff_cache`, or
    `*.egg-info`. This shared list lives in `janitor.IGNORED_CACHE_DIR_PATTERNS`.
-   A `.env` file or `.agenttalk` directory anywhere inside a worktree keeps it,
+   A `.env` file or `.agenttalk` directory anywhere inside a worktree Git still lists keeps it,
    even inside a cache or when not ignored by Git. The report gives the keep
    reason, and no WIP commit is made there. An unreadable contents check also
    keeps the worktree. Cache names are an explicit cleanup policy: do not put
@@ -412,14 +432,21 @@ In order:
    A refused scan or any `FAILED` item returns a non-zero exit code, including
    a failure reported during apply. Expected keeps (such as ignored work) are
    reported as `REFUSED (kept)` and are not removal failures.
-   Look at each `FAILED` path, then remove it yourself. The command is
-   idempotent: re-running after fixing permissions removes what's left.
+   Look at each `FAILED` path and do what the report says next to it: where it
+   says not to remove something by hand, do not. The command is idempotent:
+   re-running after fixing permissions removes what's left.
 
-The janitor never touches: the main checkout's `.agenttalk/` (the bus), its tracked files, a
+**Git does not protect a file from this command.** A file or folder at the top of the main project whose
+name matches a family (for example `.review-notes.md`) can be deleted even when Git tracks it, together
+with changes you have not committed. Before you use `--apply`, rename such a file so that it no longer matches
+a cleanup pattern, or commit it, so that you can get it back.
+
+The janitor never touches: the main checkout's `.agenttalk/` (the bus), a
 configured `"foreign"` folder under the temp root (`scratch.foreign` in
 config - reported and kept, never removed), or the target behind a
 symlink/junction candidate. Outside `.worktrees/` (where every directory
-is in scope), it never removes something that doesn't match an
+is in scope) and the scratch root (where old task folders can qualify without
+matching a name family), it never removes something that doesn't match an
 allow-listed name family.
 
 `agenttalk doctor` warns when registered worktrees or scratch-family

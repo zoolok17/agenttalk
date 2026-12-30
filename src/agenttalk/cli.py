@@ -2215,6 +2215,8 @@ def cmd_threads(args: argparse.Namespace) -> int:
             bcast = f"  responded={len(t.responded)}/{len(t.audience)}"
             if t.pending:
                 bcast += f" pending=[{pc.line(', '.join(t.pending))}]"
+            if t.waiting_on_sender:
+                bcast += f" waiting-on-you=[{pc.line(', '.join(t.waiting_on_sender))}]"
         extra = ""
         if t.state == "closed-superseded":
             extra = f"  rescinded-by={pc.line(str(t.rescinded_by))}"
@@ -2991,6 +2993,9 @@ def cmd_composing(args: argparse.Namespace) -> int:
                 f"in-flight reply, not the peer's.\n")
             return 2
         derived = row.peer
+        if row.waiting_on_sender:  # a group review: a reviewer who waits, by default the longest (#1349)
+            derived = next((who for who in row.waiting_on_sender if who == args.recipient),
+                           next(m.sender for m in store.valid_messages() if m.id == row.last_msg_id))
         if args.recipient and args.recipient != derived:
             sys.stderr.write(
                 f"agenttalk composing: --to {args.recipient!r} disagrees "
@@ -3111,6 +3116,31 @@ def cmd_progress(args: argparse.Namespace) -> int:
     return 0
 
 
+def _failed_request_hint(store: Store, args: argparse.Namespace, sender: str) -> str:
+    """#1360: how to close a request `rescind` cannot find because it failed; "" unless that is certain."""
+    closer, commands = store.operator_facing() or store.sole_lead(), []
+    wanted, messages = (sender, args.to_request), store.valid_messages()
+    live = {(m.sender, (m.meta or {}).get("request_id")) for m in messages if m.kind in OPENER_KINDS}
+    for entry in store.list_dead_letters() if closer and wanted not in live else []:
+        with contextlib.suppress(Exception):  # one unreadable dead letter must not turn the refusal into an error
+            agent, kept = entry["agent"], entry["message_id"]
+            orig, problem = _requeue_payload(store, store.read_dead_letter_payload(agent, kept) or b"")
+            if (not problem and (orig["from"], orig["meta"].get("request_id")) == wanted
+                    and orig["kind"] in OPENER_KINDS and args.to_id in (None, orig["id"])
+                    and store._read_requeue_state(agent, kept) is None  # not sent again
+                    and _recorded_dead_letter_resolution(store, agent=agent, msg_id=kept) is None):  # not closed
+                commands.append("\n  " + _cmd_here(args, "agenttalk dead-letter resolve --agent {a} --id {i} "
+                                                    "--reason withdrawn --from {f}", a=agent, i=kept, f=closer))
+    who = "Close it with" if closer == sender else f"Only {closer} can close it; ask {closer} to run"
+    if "not a ready command" in "".join(commands):  # an odd path gives a pattern, not a command to run as it is
+        who = ("To close it" if closer == sender else f"Only {closer} can close it; ask {closer} to") + (
+            " use this pattern; replace the placeholders safely")
+    return (f"\nThis request, or a copy of it, lies among the failed messages (the dead letters). {who}:"
+            f"{''.join(commands)}\nSuch a command closes only the failed copy it names. Another copy of the request "
+            f"may still be open: {_cmd_here(args, 'agenttalk threads --for {a}', a=sender)}"
+            " shows it, if its message file can be read.") if commands else ""
+
+
 def cmd_rescind(args: argparse.Namespace) -> int:
     """Mark one of your own tracked requests as no-longer-current (#12).
 
@@ -3130,7 +3160,11 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     try:
         openers = validate_rescind(store, sender, rid, target_msg_id=args.to_id)
     except ValueError as e:
-        sys.stderr.write(f"agenttalk rescind: {e}\n")
+        try:
+            hint = _failed_request_hint(store, args, sender)
+        except Exception:  # noqa: BLE001 - the extra advice never replaces the refusal
+            hint = ""
+        sys.stderr.write(f"agenttalk rescind: {e}{hint}\n")
         return 2
     # Idempotent audit semantics: rescinding an already-superseded thread
     # still writes the message (the transcript is the provenance), but the
@@ -5819,17 +5853,32 @@ def _cleanup_failed_provision(
         if not created_path.is_absolute():
             created_path = Path(store.root).absolute() / created_path
     branch_steps = [
-        "git -C {repo} rev-parse --verify {branch}",
+        "git -C {repo} rev-parse --verify refs/heads/{branch}",
         "git -C {repo} branch -D -- {branch}",
         "git -C {repo} branch -d -- {branch}",
     ]
 
-    def branch_advice(commands):
+    def branch_advice(commands, *, timeout=False):
         tip, force_delete, delete = commands[-3:]
+        (contains,), _ = pc.cmds(
+            ["git -C {repo} branch --contains {base}"], repo=str(store.root), base=base_sha,
+            shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS, source="comes from this failed lane setup",
+        )
+        base_note = (
+            f"; <base> is {pc.shown(base_sha, pc.PATH_SHOWN_MAX_CHARACTERS)}"
+            if "<base>" in contains else ""
+        )
         return (
             f"run `{tip}`; only if it succeeds and prints exactly {pc.line(base_sha)}, "
             + f"run `{force_delete}`; otherwise use `{delete}`; "
-            + f"the base commit {pc.line(base_sha)} remains reachable by its id"
+            + ("if branch -d refuses, keep or merge the branch, or assign a new lane id; " if timeout else "")
+            + f"the base commit {pc.line(base_sha)} stays available by its id until Git's clean-up; "
+            + f"after deleting the lane branch, run `{contains}`; only a successful check can confirm holders; "
+            + "a listed branch name holds the commit, but a detached HEAD line does not; "
+            + "tags and remote-tracking branches can also hold it; if the check succeeds and no branch name is listed, "
+            + "create a branch or tag at the commit to keep it; "
+            + "for <branch>, put in the whole short name, with the prefix only once"
+            + base_note
         )
 
     if add_timed_out:
@@ -5880,7 +5929,7 @@ def _cleanup_failed_provision(
             + f"no record may contain {pc.line('branch ' + lane_mod.lane_ref(lane_id))}; "
             + "only a successful listing can confirm this; "
             + f"if `{listing}` no longer lists this checkout and no checkout uses the lane branch, "
-            + branch_advice(commands)
+            + branch_advice(commands, timeout=True)
             + (f"; {command_note}" if command_note else "")
         )
     notes: list[str] = []
@@ -6676,8 +6725,9 @@ def _lane_unknown(detail: str) -> str:
 
 def _lane_kept_text(reason: str) -> str:
     """A cleanup reason as printed to the person: always says that the worktree was not removed."""
+    dot = reason.strip().endswith(".")
     reason = reason.strip().rstrip(".")
-    return reason if "was not removed" in reason else f"{reason}; the worktree was not removed"
+    return reason if "was not removed" in reason else f"{reason}{'. The' if dot else '; the'} worktree was not removed"
 
 
 def _lane_path_present(path: Path) -> bool:
@@ -7153,6 +7203,14 @@ def _lane_branch_delete_safe(root, lane_id: str, target: str) -> tuple[bool, str
     return True, "branch tip is ancestor of target"
 
 
+def _lane_publication_hold(lane: dict) -> str | None:
+    if not lane_mod.publication_pending(lane):
+        return None
+    return ("the lane's delivery is unfinished or its publication marker is damaged. Run `lane status`, then "
+            "`lane recover --id <lane> --reason <why>`, then `lane deliver` or `lane abandon`. "
+            "If `recover` refuses, run `lane deliver`.")
+
+
 def _lane_branch_gc_allowed(lane: dict | None) -> tuple[bool, str]:
     if lane is None:
         return False, "no lane record; branch deletion needs manual review"
@@ -7166,6 +7224,8 @@ def _lane_branch_gc_allowed(lane: dict | None) -> tuple[bool, str]:
         lane_mod.STATUS_CLEANUP_PENDING,
     }
     if lane.get("status") in removable_states or lane.get("worktree_state") in removable_states:
+        if (reason := _lane_publication_hold(lane)) is not None:
+            return False, reason
         return True, "lane is retired or cleanup-pending"
     return False, "lane is still active or not in a cleanup state"
 
@@ -7195,6 +7255,8 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
     }
     if lane is not None and status not in removable_states and wt_state not in removable_states:
         return False, "lane is not delivered, abandoned, or cleanup-pending"
+    if lane is not None and (reason := _lane_publication_hold(lane)) is not None:
+        return False, reason
     in_use = _lane_worktree_launch_use(store, probe)
     if in_use is not None:
         return False, in_use
@@ -12400,6 +12462,8 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
             meta["audience_role"] = target
         meta["audience_resolved"] = ",".join(recipients)
         meta["batch_total"] = str(len(recipients))
+        if args.kind == "review-request":
+            meta["owed_by"] = "each"
         if args.kind == "question":
             meta["broadcast_policy_version"] = 1
             meta["membership_snapshot"] = list(recipients)
@@ -13904,13 +13968,17 @@ def cmd_sync(args: argparse.Namespace) -> int:
         other = t.opener_sender
         if other == agent and not t.is_broadcast:
             other = t.peer
+        elif t.waiting_on_sender:  # the row's message is that of the reviewer who has waited longest (#1349)
+            other = next(m.sender for m in group if m.id == t.last_msg_id)
         elif other == agent:
             asked = {m.recipient for m in group if m.sender == agent and m.kind in OPENER_KINDS}
             other = next((m.sender for m in reversed(group) if m.recipient == agent and m.sender in asked), None)
         anchor = th.pair_anchor(group, agent, t.request_id, other) if other else None
         if anchor is None:
-            return pc.cmd("agenttalk reply --to-request {r}", r=t.request_id, lookup=_THREAD_LOOKUP)
-        return pc.cmd("agenttalk reply --to-id {m}", m=anchor.id, lookup=_THREAD_LOOKUP)
+            return pc.cmd("agenttalk reply --to-request {r} --from {f} --file <answer-file>",
+                          r=t.request_id, f=agent, lookup=_THREAD_LOOKUP)
+        return pc.cmd("agenttalk reply --to-id {m} --from {f} --file <answer-file>",
+                      m=anchor.id, f=agent, lookup=_THREAD_LOOKUP)
 
     def _hint(t) -> str:
         opener = next((m for m in by_rid.get(t.request_id, []) if m.kind == t.opener_kind
@@ -14506,7 +14574,8 @@ def cmd_backup(args: argparse.Namespace) -> int:
     print(f"  hash:       {result.manifest_hash}")
     print(f"  files:      {result.file_count} ({result.total_bytes} bytes)")
     print(f"  mode:       {recovery_mod.mode_summary(result)}")
-    print(f"  left out:   {result.items_left_out} Codex sign-in and secret item(s); a linked folder is one")
+    if result.items_left_out:
+        print(f"  left out:   {result.items_left_out} Codex sign-in and secret item(s); a linked folder is one")
     print(f"  sequence:   {result.sequence_at_snapshot}")
     print(f"  fence:      {result.fence_seconds:.3f}s")
     return 0
@@ -16084,13 +16153,17 @@ def cmd_request_restart(args: argparse.Namespace) -> int:
     if agent in store.protected_agents() and not args.force_protected and not clear_budget:
         # #1342: the supervisor refuses such a request on every poll, so it is never stored
         live = bool(getattr(args, "acknowledge_live_protected_kill", False))
-        kept = (" --acknowledge-live-protected-kill" if live else "") + (" --reason {reason}" if args.reason else "")
+        word = _shell_word(args.reason) if args.reason else None  # quoted for PowerShell and bash alike
+        kept = (" --acknowledge-live-protected-kill" if live else "") + (f" --reason {word}" if word else "")
         again = pc.cmd("agenttalk request-restart --for {a} --from {f} --force-protected" + kept,
-                       a=agent, f=requested_by, **({"reason": args.reason} if args.reason else {}))
+                       a=agent, f=requested_by)
+        unsaid = "" if word or not args.reason else (
+            "Your reason is not in this command, because it cannot be pasted safely; add it yourself with --reason "
+            "(plain English letters, digits, spaces and . _ - : are safe). ")
         sys.stderr.write(f"agenttalk request-restart: {pc.line(agent)} is protected (a lead or the operator-facing "
                          f"agent), and the supervisor restarts it only with --force-protected; nothing was queued. "
                          + ("" if live else "While it still runs, the operator-facing agent also adds "
-                            "--acknowledge-live-protected-kill. ") + f"Run: {again}\n")
+                            "--acknowledge-live-protected-kill. ") + unsaid + f"Run: {again}\n")
         return 2
     rid = "rr-" + uuid.uuid4().hex[:12]
     marker = {
@@ -16406,6 +16479,8 @@ def _dead_letter_notifier(store, agent: str):
                 else:
                     body += ("do not run the ack command it suggests, that would skip it: "
                              + pc.cmd("agenttalk recv --for {a} --limit 1", a=ag))
+                body += ("  If that file is gone, the message has been put aside since. This lists what was put aside: "
+                         + pc.cmd("agenttalk dead-letter list --agent {a}", a=ag))
                 body += ("  Do not send it again: repair what makes it fail, and if a later notice says "
                          "DEAD-LETTERED, follow that one.")
             store.send(sender=agent, recipient=target, kind="question",
@@ -20412,9 +20487,12 @@ class _OneReceiver(argparse.Action):
         if first is not self.default:   # parsing comes first, so nothing has been sent yet
             group = "--to-group NAME" if "--to-group" in parser._option_string_actions else (
                 "agenttalk broadcast --to-group NAME")
+            advice = self.advice or (
+                f"To reach several agents, use a group ({group}) or run one command for each receiver.")
+            if "--to-group" in advice:  # a group has to be made before it can be used (#1363)
+                advice += " Make a group first with: agenttalk roster set-group NAME AGENT,AGENT"
             parser.error(f"--to was given twice ({pc.meta_text(first, source=pc.SUPPLIED_SOURCE)} and "
-                         f"{pc.meta_text(values, source=pc.SUPPLIED_SOURCE)}); nothing was sent. " + (self.advice or (
-                             f"To reach several agents, use a group ({group}) or run one command for each receiver.")))
+                         f"{pc.meta_text(values, source=pc.SUPPLIED_SOURCE)}); nothing was sent. " + advice)
         setattr(namespace, self.dest, values)
 
 
@@ -22000,7 +22078,7 @@ def build_parser() -> argparse.ArgumentParser:
     pbc.add_argument("--kind", default="message",
                      choices=["message", "note", "question", "task", "review-request"],
                      help="Broadcast kind (default: message). Use `question` "
-                          "when you want everyone to respond.")
+                          "when you want everyone to respond; review requests are owed by each recipient.")
     pbc.add_argument("--subject", help="One-line summary.")
     pbc.add_argument(
         "--response-policy",

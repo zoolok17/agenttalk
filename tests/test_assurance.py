@@ -889,7 +889,8 @@ def test_fake_tools_map_findings_raw_logs_and_errors(tmp_path: Path) -> None:
     bandit = _fake_tool(
         tmp_path / "fake_bandit.py",
         "import json, sys\n"
-        "print(json.dumps({'findings':[{'rule_id':'B999','severity':'high','path':'src/samplepkg/__init__.py','line':1,'message':'bad'}]}))\n"
+        "print(json.dumps({'results':[{'test_id':'B999','issue_severity':'high',"
+        "'filename':'src/samplepkg/__init__.py','line_number':1,'issue_text':'bad'}], 'errors':[]}))\n"
         "sys.exit(1)\n",
     )
     gitleaks = _fake_tool(

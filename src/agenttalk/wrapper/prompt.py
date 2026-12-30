@@ -305,6 +305,12 @@ _DEFAULT_RULES = (
     "Loop-exit (kind=release / kind=end) is the WRAPPER's job, NOT yours: do not try "
     "to exit, stand down, or run a transcript - just handle this message."
 )
+# #1350, #1357: every turn ends its rules with these, also after a caller's own rules
+_EVERY_TURN_RULES = (
+    "\n\nWhen you send an answer, wait until the command prints the number of the stored message. Do not end your "
+    "turn before that. If it did not print that number: Your answer may not have gone out. Check first whether it is "
+    "stored, and send it again only if it is not."
+)
 
 
 def operator_question_state(store, seat: str | None, record: dict) -> str | None:
@@ -415,7 +421,7 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
     never guessed here. ``reply_invocation`` (#822) is the written-out form
     for a strict permission mode (:func:`strict_reply_invocation`).
     """
-    rules = _DEFAULT_RULES if rules is None else rules
+    rules = (_DEFAULT_RULES if rules is None else rules) + _EVERY_TURN_RULES
     out: list[str] = []
     if rejoin:
         out += ["== REJOIN CONTEXT ==", rejoin, ""]
@@ -717,7 +723,7 @@ def assemble_cadence_prompt(snapshot: dict, items: list, *,
     ``reply_shell`` and ``reply_invocation`` - see :func:`assemble_turn_prompt`'s
     own docstring; identical contract, same default, same reason for the name.
     """
-    rules = _CADENCE_RULES if rules is None else rules
+    rules = (_CADENCE_RULES if rules is None else rules) + _EVERY_TURN_RULES
     out: list[str] = ["== PROACTIVE CADENCE SWEEP (no inbound message) =="]
     out.append("== ACTIONABLE ITEMS (act on these, then stop) ==")
     out.append("```json")

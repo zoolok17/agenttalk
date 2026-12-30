@@ -134,7 +134,9 @@ def test_wrapper_notice_printed_answer_command_works(tmp_path, capsys, notice, s
             for line in prompt.splitlines()
             if "-m agenttalk " in line and "-m 'your answer here'" in line
         )
-    args = shlex.split(command)
+    answer = tmp_path / "answer.md"  # a person fills in one thing in a sync hint: the answer's file (#1363)
+    answer.write_text("seen", encoding="utf-8")
+    args = [str(answer) if arg == "<answer-file>" else arg for arg in shlex.split(command)]
     if "--from" not in args:
         index = 2 if args[0] == "relay" else 1  # a sync hint already names its sender
         args[index:index] = ["--from", "lead"]

@@ -111,7 +111,7 @@ def test_every_caller_uses_the_one_rule(tmp_path, monkeypatch, caller):
             store.send(sender="lead", recipient="alpha", kind="review-request", body="read", meta={"request_id": rid})
         store.send(sender="lead", recipient="alpha", kind="rescind", body="stop", meta={"request_id": "tk-b"})
         opener = store.valid_messages()[0]
-        monkeypatch.setattr(work_tags, "normalize", lambda _store, _sender, _recipient, _kind, meta: meta)
+        monkeypatch.setattr(work_tags, "normalize", lambda _store, _sender, _recipient, _kind, meta, **_: meta)
     monkeypatch.setattr(work_tags, "answer_request", lambda meta, anchor: "tk-b")
     if caller == "guard":
         assert _guard(history, answer) == ["tk-b"]

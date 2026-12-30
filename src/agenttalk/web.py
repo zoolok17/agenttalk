@@ -1300,7 +1300,9 @@ def _derive_root_thread_sets(
             continue
         requester = opener.sender if opener is not None else None
         chosen: tuple[str, Thread] | None = next(
-            ((a, t) for a, t in open_pairs if a == requester and t.is_broadcast and t.opener_kind == "task"), None,
+            ((a, t) for a, t in open_pairs
+             if a == requester and t.is_broadcast and t.opener_kind in ("task", "review-request")),
+            None,
         )
         for a, t in open_pairs:  # rule 2: the ball-holder's own view
             if chosen is None and getattr(t, "next_owner", None) == a:
@@ -3109,6 +3111,8 @@ def build_attention(desc: RootDescriptor,
     store = desc.store
     now = datetime.now(timezone.utc)
     try:
+        if not store.initialized():  # nothing to count and nothing to list: one error, not a number (#1363)
+            raise FileNotFoundError(f"agenttalk not initialized in {store.root}")
         cfg = _safe_load_config(store)
         roster = cfg.get("agents", []) or []
         try:

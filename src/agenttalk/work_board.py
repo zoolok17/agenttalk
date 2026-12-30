@@ -14,6 +14,7 @@ internal fault on one item makes that item Unknown and the rest of the board red
 """
 
 import json
+import re
 
 from agenttalk import gates, work_tags
 from agenttalk.threads import _classify_event
@@ -26,6 +27,20 @@ FAULT = "reducer could not evaluate this item"
 _TAGS = ("work_item", "stage", "work_cycle", "work_round", "external_deliverable")
 _DISPATCH_ONLY = {"supersedes", "assignee_model_vendors", "assignee_model_vendor"}
 _POLICY = ("work_repo", "work_branch", "work_target", "no_gates_reason")
+
+
+def _display_check_key(key, position):
+    if re.fullmatch(r"[a-z0-9-]{1,24}", key):
+        return key
+    if not key:
+        rule = "is empty"
+    elif len(key) > 24:
+        rule = "is longer than 24 characters"
+    elif re.search(r"[A-Z]", key):
+        rule = "has an uppercase letter"
+    else:
+        rule = "contains another character"
+    return f"check key at position {position} {rule}"
 
 
 def _tag(meta, key):
@@ -476,7 +491,9 @@ def _evaluate_item(slug, reqs, orphans, facts):
     policy = _policy(slug, valid, cur, current, facts) if current is not None else {
         "conflict": None, "problem": ("check policy missing", []), "label": None}
     item["checks"] = policy["label"]
-    item["check_keys"] = policy.get("keys")
+    keys = policy.get("keys")
+    item["check_keys"] = ([_display_check_key(key, position) for position, key in enumerate(keys, 1)]
+                          if keys is not None else None)
     item["repo_binding"] = policy.get("binding")
     if policy["conflict"]:
         conflicts.append(policy["conflict"])

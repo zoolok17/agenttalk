@@ -127,7 +127,7 @@ def test_locked_reply_guard_finds_anchor_only_answer(tmp_path, capsys, monkeypat
     )
     _seed_reask(store, opener)
     before = [m.id for m in store.valid_messages()]
-    monkeypatch.setattr(work_tags, "normalize", lambda store, sender, recipient, kind, meta: meta)
+    monkeypatch.setattr(work_tags, "normalize", lambda store, sender, recipient, kind, meta, **_: meta)
     with pytest.raises(tagged_reask.TaggedReaskRefused, match="ambiguous tagged re-ask"):
         store.send(
             sender="alpha",

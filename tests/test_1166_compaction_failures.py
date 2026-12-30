@@ -90,7 +90,8 @@ def test_broken_warning_still_claims_the_interval(ready_store, monkeypatch):
         cli._maybe_auto_compact(store, now_epoch=now)
         cli._maybe_auto_compact(store, now_epoch=now + 1)
     assert calls == [1]
-    assert now <= (store.state_dir / "compact.json").stat().st_mtime <= time.time()
+    # Windows can give a file a time that is a fraction of a microsecond later than time.time().
+    assert now <= (store.state_dir / "compact.json").stat().st_mtime <= time.time() + 0.001
 
 
 def test_refused_rename_never_leaves_archive_copy_across_intervals(ready_store, monkeypatch, capsys):

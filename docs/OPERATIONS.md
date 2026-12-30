@@ -2,7 +2,7 @@
 
 For the person who installs agenttalk, keeps a team running, pays for model
 service and recovers the machine when something fails. This is a collection of
-operating procedures for agenttalk 0.110.0, primarily on Windows.
+operating procedures for agenttalk 0.111.0, primarily on Windows.
 
 ## In plain words
 
@@ -19,7 +19,7 @@ If agenttalk is already installed, start with this check in your operator shell:
 agenttalk --version
 ```
 
-For this guide's release, the expected output is `agenttalk 0.110.0`. If the command is
+For this guide's release, the expected output is `agenttalk 0.111.0`. If the command is
 missing or reports another version, use the explicit Python path below; do not
 assume the first command found on `PATH` is the team's runtime.
 
@@ -94,14 +94,14 @@ tool interpreter; they are not model-service credentials:
 
 ```powershell
 $Project = '<checkout>'
-$ToolPy = '<runtime-root>\v0.110.0\Scripts\python.exe'
+$ToolPy = '<runtime-root>\v0.111.0\Scripts\python.exe'
 ```
 
 In bash or zsh:
 
 ```bash
 Project='<checkout>'
-ToolPy='<runtime-root>/v0.110.0/bin/python'
+ToolPy='<runtime-root>/v0.111.0/bin/python'
 ```
 
 In this guide, the full form of an operating command is:
@@ -136,7 +136,7 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    restrictions. These example values select this guide's release:
 
    ```powershell
-   $Version = '0.110.0'
+   $Version = '0.111.0'
    $Source = '<source-checkout>'
    $BuildTree = '<scratch>\agenttalk-release-source'
    $Builder = '<scratch>\agenttalk-wheel-builder'
@@ -148,7 +148,7 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    In bash or zsh:
 
    ```bash
-   Version='0.110.0'
+   Version='0.111.0'
    Source='<source-checkout>'
    BuildTree='<scratch>/agenttalk-release-source'
    Builder='<scratch>/agenttalk-wheel-builder'
@@ -464,6 +464,12 @@ everything stopped and ask.
 Follow this one path to its end. Set `$Project`, `$ToolPy` and, with a
 supervisor, the values named in "Switch the team's tool runtime".
 
+**Going back from 0.111.0? Do this first, while the agents still run.** With 0.111.0, for each sender, run
+`& $ToolPy -I -m agenttalk --root $Project threads --for <sender>` (bash or zsh: `"$ToolPy"` for
+`& $ToolPy`), and finish the open group reviews, shown for example as `responded=1/2`. 0.110.0 tracks only
+the first reviewer of such a review: that one approval or rejection closes it, even if nobody else has
+answered.
+
 1. Stop everything: steps 1 to 5 of "Switch the team's tool runtime". If there is a
    gateway, note what `gateway status` shows, then run `gateway stop`. Disable only
    tasks that exist.
@@ -477,7 +483,7 @@ supervisor, the values named in "Switch the team's tool runtime".
    step 13 at the latest: step 1 above put the kill switch back, and the agents do not
    start while it is there. Bring back any stopped gateway and check both readiness
    fields before restarting the team.
-   **Going back one version** (0.110.0 to 0.109.0, or 0.109.0 to 0.108.0): in every case tried, the older
+   **Going back one version** (0.111.0 to 0.110.0, 0.110.0 to 0.109.0, or 0.109.0 to 0.108.0): in every case tried, the older
    version could go on with the project. The safe way back is still the copy made before the upgrade;
    what was written since then is lost. Going back also brings back the faults that the newer one repairs.
    From 0.110.0, first get an answer to each question to which only a question, proposal, task or
@@ -1275,7 +1281,7 @@ also use `$ToolPy`, the full path of the Python that runs your agenttalk. In a n
 shell, set these again:
 
 ```powershell
-$ToolPy = '<runtime-root>\v0.110.0\Scripts\python.exe'
+$ToolPy = '<runtime-root>\v0.111.0\Scripts\python.exe'
 $SupervisorTask = '<your-task-name>'
 $GatewayTask = '<task_name-from-gateway-status>'
 ```
@@ -1284,7 +1290,7 @@ In bash or zsh (the two task names are for Windows):
 
 ```bash
 Project='<checkout>'
-ToolPy='<runtime-root>/v0.110.0/bin/python'
+ToolPy='<runtime-root>/v0.111.0/bin/python'
 ```
 
 1. Pause dispatch. Stop the supervisor, the wrappers and other bus writers. Skip the
@@ -2007,13 +2013,16 @@ background “free space” job.
    Scratch age uses the newest nested file, not just the directory timestamp.
    Read `FAILED to list` and keep/refusal reasons too: incomplete discovery is not
    proof that nothing remains. A shared scratch root can include other seats' work.
-3. Review every candidate and the roots shown. Commit or save wanted work yourself.
+3. Review every candidate and the roots shown. The report names at most 15 things it would remove,
+   files included. If it says "and N more", some names are missing. An unlisted working folder can be
+   deleted with its messages and work ([#1366](https://github.com/zoolok17/agenttalk/issues/1366)). Do not run `--apply` while anything it could
+   remove might contain messages or work that you need. Commit or save wanted work yourself.
    Stop other processes from changing or beginning to use those trees before
    allowing deletion. Do not widen name families simply to silence leftovers.
 4. If approved, run `janitor --apply` in that quiet window. A dirty worktree selected
    for removal may have tracked **and untracked** changes WIP-committed to its own
    branch. Default-branch and detached dirty worktrees are refused; commit failures
-   keep the work. Protected bus/secret contents and unknown ignored files cause
+   keep the work. Protected bus/secret contents and unknown ignored files in a worktree Git still lists cause
    keeps. Known cache directories are disposable, so never store evidence there.
    A registered checkout that an active or pending lane, a launch or supervisor record,
    or a held lane session still names is kept too, by the same activity rules as

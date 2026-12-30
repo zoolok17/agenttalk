@@ -10,6 +10,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.111.0] - 2026-12-31
+
+### Changed
+
+- **Upgrade every agent and program of a project at once, then restart the programs that run your agents (the wrappers).** Until all are upgraded, send one review request per reviewer. Before you go back to 0.110.0, finish the open group reviews, while the agents still run (see the start of "Roll a runtime or release back" in `docs/OPERATIONS.md`). After upgrading, preview the skill updates with `agenttalk install-skills --dry-run --force`, back up any local edits you want to keep, run `agenttalk install-skills --force`, and start a new session.
+
+- **Sending an answer to a task or a review reads the message history once less (#1105).** In a made-up store of
+  13,000 messages on one Windows machine, such an answer took 2.4 to 4.1 s less (12.8 s instead of 16.9 s in the last
+  series; medians of three runs). This helps projects with many messages; do not expect a difference in a small one.
+  A failed read of the history still stops an answer. A one-time read error that would have hit the
+  removed read can no longer stop an answer, because that read is not made.
+
+- **Agents are told to wait until their answer is stored, and what to do when it may not have gone out (#1350, #1357).** Every turn's rules, for a message and for the lead's routine sweep, and also when a caller gives its own rules, now end with: "When you send an answer, wait until the command prints the number of the stored message. Do not end your turn before that." If the command did not print that number, they say: "Your answer may not have gone out. Check first whether it is stored, and send it again only if it is not." The wrapper's record of a failed answer uses the same words, in place of "retry with a corrected durable write". No command is named for the check yet: none of today's commands is allowed in a turn and also tells a stored answer from a missing one. Only the words changed: when a turn is run again is the same as before.
+
+### Fixed
+
+- **Janitor now also keeps a checkout when its lane's publication mark is empty or damaged (#428).** Before, it could take
+  such a lane for a finished one. A missing mark or an explicit false still allows finished lanes to be cleaned up.
+  Lane GC now asks you to run `lane status`, then `lane recover`, then `lane deliver` or `lane abandon` (#894).
+
+- **A Python path with `..` now starts the Python that agenttalk checked (#500).** On Linux and macOS, an
+  `AGENTTALK_PY` path with `..` after a linked folder could previously start a different Python or load the wrong
+  environment. Agenttalk now resolves the path through the last `..` while keeping later links, so Python can find its
+  environment. This concerns the check on agents' answers, which starts the
+  Python that `AGENTTALK_PY` names. Windows is unchanged, and no setup changes are needed.
+
+- **A backup stops when the project's session number changes while its files are copied (#748).** The backup
+  publishes nothing and asks you to run it again. A reset during the later checks can leave you with a complete copy
+  from before the reset. The session number is in the settings file, and a reset changes it; other
+  changes to the settings do not stop it. A settings file that is damaged or has no session number can still be backed
+  up if nobody changes it meanwhile; if somebody does, or it cannot be opened (the message then names it), the backup
+  stops. A reset run by an older agenttalk that has deleted files but not yet written the new session number can still
+  go unnoticed.
+
+- **When `agenttalk lane assign` fails and leaves a branch behind, its instructions now check the actual branch (#800).**
+  They explain how to protect a base that nothing else refers to, and what to do when Git refuses the deletion.
+
+- **`agenttalk --root <folder> doctor` now prints its report when agenttalk may not look into a team folder above (#837).**
+  When the folder has no project of its own, a refused look into such a team folder used to end the command, and the
+  error was all you saw. Now doctor says which folder it could not look into and prints its whole report. Without
+  `--root`, in a folder below such a team folder, the command still stops with the permission error.
+
+- **Lane cleanup keeps a checkout and branch while delivery is unfinished or its publication marker is damaged.** It asks you to run `lane status`, then `lane recover`, then `lane deliver` or `lane abandon`. Finished deliveries and older lanes without a marker are cleaned up as before. (#894)
+
+- **A refused list of checks now says what is wrong with it (#1027).** This is about the checks you ask for in a review
+  or task for a delivery outside the project (`required_gates`, and `no_gates_reason` when you ask for none). Before,
+  every malformed list got the same vague message. Now the refusal names the rule and the position in the list, without
+  showing the value. An empty list, and a list together with a reason for having none, each get a clearer message too.
+
+- **The work board no longer shows a bad check key's text (#1063).** Before, a check key that broke the naming rule
+  (for example a file path or a pasted secret) was shown on the board as written. Now the board names it only by its
+  position and the rule it breaks, and it still counts toward the item's required checks.
+
+- **Check now names a damaged message containing an unusually long number.** It reports the file as unreadable in both text and JSON, without changing the store. (#1218)
+
+- **Group review requests** sent with `agenttalk broadcast` now wait for every reviewer (#1349). This holds for requests sent with this version; one that was sent before the update still works as before: only the first reviewer it went to is tracked, and that reviewer's approval or rejection closes it, even if nobody else has answered. Upgrade all agents together, or continue sending one request per reviewer until then. Before you go back to an older version, finish the open group reviews: 0.110.0 tracks only the first reviewer of each, whose approval or rejection closes the review even if nobody else has answered. A group review assembled by hand with several `send` commands, without the new marker, keeps the previous behavior: only the first member owes it; use `agenttalk broadcast` to ask every member. When one reviewer asks for more information, the sender's list of requests (`agenttalk threads`) shows that the next step is the sender's and names that reviewer, until the sender answers, also after the others have approved. The reply command that `agenttalk sync` suggests answers the reviewer who has waited longest.
+
+- **The assurance scan now says when scanner results could not be read (#1356).** Projects without Python can now see
+  blocking findings from security tools for the first time. If your project would otherwise use bandit, pip-audit, semgrep, gitleaks or osv-scanner, switching that tool off now lists it as not checked. If required, it counts toward `required_skipped`. Before, the report left it out. A scanner's own errors remain visible as an incomplete
+  result, and the summary says when ruff, mypy or pyright reports problems that the scan does not read.
+
+- **A failed request still cannot be withdrawn (#1360).** The refusal of `agenttalk rescind` can now show how to
+  close the failed copy, among the failed messages (the dead letters). If it shows `agenttalk dead-letter resolve`,
+  the person named by `--from` can close that copy. Otherwise check `agenttalk dead-letter list` and who can close it.
+  - The command closes only the failed copy it names. Another copy of the request may still be open;
+    `agenttalk threads --for <you>` shows it, if its message file can be read. When agenttalk finds such a copy, it
+    adds nothing.
+  - For a project path that cannot be written into a ready command (an apostrophe, for example), it prints a pattern
+    and asks you to replace the placeholders.
+
+- **Smaller points in what agenttalk prints (#1363).** The notice about a message an agent keeps failing at now says what to run once that message was put aside. The dashboard no longer says that something needs you in a folder that is not a project. A refused restart shows the whole command, with your reason in it, or says in plain words why the reason is left out. The scan's "run by hand" command works in PowerShell when the path has a space. `doctor` names three waiting questions and says how many more there are. The advice to use a group shows how to make one. The printed command that answers a question says who answers and where your text goes. A backup that left nothing out no longer says "left out: 0".
+
 ## [0.110.0] - 2026-12-27
 
 ### Added

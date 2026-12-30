@@ -8,7 +8,9 @@ through its own link (a `.pth` file inside it) and run the wrapper's own code fr
 """
 from __future__ import annotations
 
+import errno
 import os
+import posixpath
 import subprocess
 import sys
 import venv
@@ -146,7 +148,185 @@ def test_windows_keeps_the_resolved_path(tmp_path: Path) -> None:
     assert interpreter_path.launch_path(exe, windows=True) == str(exe.resolve())
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows path handling probe")
+@pytest.mark.parametrize("name", ["python.exe", r"bin\..\python.exe", r"bin/./python.exe",
+                                  r"C:\\missing\\..\\python.exe"])
+def test_windows_path_forms_keep_path_resolve(name) -> None:
+    assert interpreter_path.launch_path(name, windows=True) == str(Path(name).resolve())
+
+
 def test_the_wrapper_uses_the_shared_helper(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(interpreter_path, "launch_path", lambda *a, **k: "SENTINEL")
     monkeypatch.setattr(wrapper_run, "launch_path", interpreter_path.launch_path)
     assert wrapper_run._agenttalk_py() == "SENTINEL"
+
+
+def _make_directory_link(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        unavailable = {errno.EPERM, errno.EACCES, errno.ENOSYS, errno.EOPNOTSUPP}
+        if exc.errno in unavailable or getattr(exc, "winerror", None) == 1314:
+            pytest.skip(f"directory symlinks unavailable: {exc}")
+        raise
+
+
+def _dotdot_through_a_link(tmp_path: Path) -> tuple[Path, Path]:
+    if not POSIX:
+        pytest.skip("Windows uses its unchanged resolved-path branch")
+    real = tmp_path / "elsewhere" / "real" / "python"
+    shortened = tmp_path / "opt" / "current" / "python"
+    (real.parent / "bin").mkdir(parents=True)
+    shortened.parent.mkdir(parents=True)
+    for path, words in ((real, "right"), (shortened, "wrong")):
+        path.write_text(f"#!/bin/sh\necho {words}\n", encoding="utf-8")
+        path.chmod(0o755)
+    _make_directory_link(shortened.parent / "bin", real.parent / "bin")
+    return real, shortened
+
+
+def test_dotdot_after_link_pins_and_runs_the_checked_file(tmp_path: Path, monkeypatch) -> None:
+    real, shortened = _dotdot_through_a_link(tmp_path)
+    named = f"{shortened.parent}/bin/../python"
+    monkeypatch.setenv("AGENTTALK_PY", named)
+    from agenttalk.wrapper.obligations import DetectionCommitGate
+
+    handed = DetectionCommitGate._pinned_executable()
+    assert handed == str(real) and os.path.samefile(handed, real)
+    assert subprocess.run([handed], capture_output=True, text=True, timeout=30, check=True).stdout.strip() == "right"
+
+
+def test_relative_dotdot_after_link_survives_a_cwd_change(tmp_path: Path, monkeypatch) -> None:
+    real, shortened = _dotdot_through_a_link(tmp_path)
+    monkeypatch.chdir(shortened.parent)
+    handed = interpreter_path.launch_path("bin/../python", windows=False)
+    assert handed == str(real)
+    assert os.path.isabs(handed) and os.path.samefile(handed, real)
+    monkeypatch.chdir(tmp_path)
+    assert subprocess.run([handed], capture_output=True, text=True, timeout=30, check=True).stdout.strip() == "right"
+
+
+def test_absolute_dotdot_path_does_not_need_cwd(monkeypatch) -> None:
+    def missing():
+        raise FileNotFoundError("working folder is gone")
+
+    with monkeypatch.context() as m:
+        m.setattr(interpreter_path.os, "path", posixpath)
+        m.setattr(interpreter_path.os, "getcwd", missing)
+        assert interpreter_path.launch_path("/opt/current/bin/../python", windows=False) == "/opt/current/python"
+
+
+def test_relative_dotdot_path_needs_cwd(monkeypatch) -> None:
+    def missing():
+        raise FileNotFoundError("working folder is gone")
+
+    with monkeypatch.context() as m:
+        m.setattr(interpreter_path.os, "path", posixpath)
+        m.setattr(interpreter_path.os, "getcwd", missing)
+        with pytest.raises(FileNotFoundError):
+            interpreter_path.launch_path("bin/../python", windows=False)
+
+
+def test_relative_dotdot_path_resolves_parent(monkeypatch) -> None:
+    with monkeypatch.context() as m:
+        m.setattr(interpreter_path.os, "path", posixpath)
+        m.setattr(interpreter_path.os, "getcwd", lambda: "/work/probe")
+        assert interpreter_path.launch_path("bin/../python", windows=False) == "/work/probe/python"
+
+
+def test_dotdot_preserves_the_following_directory_link(monkeypatch) -> None:
+    seen = []
+
+    def realpath(path):
+        seen.append(path)
+        return "/resolved"
+
+    with monkeypatch.context() as m:
+        m.setattr(interpreter_path.os, "path", posixpath)
+        m.setattr(posixpath, "realpath", realpath)
+        assert interpreter_path.launch_path("/venv/lib/../bin/python", windows=False) == "/resolved/bin/python"
+    assert seen == ["/venv/lib/.."]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="real virtual environment regression requires Linux")
+def test_linked_bin_after_dotdot_keeps_both_python_generations_in_the_venv(tmp_path) -> None:
+    import json
+
+    home = tmp_path / "venv"
+    try:
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(home)],
+                       check=True, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        pytest.skip(f"cannot create a real virtual environment: {exc}")
+    moved_bin = tmp_path / "moved-bin"
+    (home / "bin").rename(moved_bin)
+    _make_directory_link(home / "bin", moved_bin)
+    named = str(home / "lib") + "/../bin/python"
+    handed = interpreter_path.launch_path(named, windows=False)
+    code = ("import json, subprocess, sys; "
+            "child = subprocess.check_output([sys.executable, '-c', 'import sys; print(sys.prefix)'], text=True); "
+            "print(json.dumps([sys.prefix, child.strip()]))")
+    result = subprocess.run([handed, "-c", code], check=True, capture_output=True, text=True, timeout=30)
+    assert json.loads(result.stdout) == [str(home), str(home)]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="real virtual environment regression requires Linux")
+def test_linked_parent_dotdot_keeps_both_python_generations_in_the_right_venv(tmp_path) -> None:
+    import json
+
+    real = tmp_path / "elsewhere" / "real"
+    other = tmp_path / "opt" / "current"
+    for home in (real, other):
+        try:
+            subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(home)],
+                           check=True, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            pytest.skip(f"cannot create real virtual environments: {exc}")
+    (real / "bin" / "sub").mkdir()
+    _make_directory_link(other / "sub", real / "bin" / "sub")
+    named = str(other / "sub") + "/../python"
+    handed = interpreter_path.launch_path(named, windows=False)
+    code = ("import json, subprocess, sys; "
+            "child = subprocess.check_output([sys.executable, '-c', 'import sys; print(sys.prefix)'], text=True); "
+            "print(json.dumps([sys.prefix, child.strip()]))")
+    result = subprocess.run([handed, "-c", code], check=True, capture_output=True, text=True, timeout=30)
+    assert json.loads(result.stdout) == [str(real), str(real)]
+
+
+@pytest.mark.parametrize("name", ["", "python", "bin/./python", "bin//python/", "..hidden/python", "//opt//python"])
+def test_paths_without_dotdot_keep_original_abspath_behavior(monkeypatch, name) -> None:
+    with monkeypatch.context() as m:
+        m.setattr(interpreter_path.os, "path", posixpath)
+        m.setattr(interpreter_path.os, "getcwd", lambda: "/work/probe")
+        assert interpreter_path.launch_path(name, windows=False) == posixpath.abspath(name)
+
+
+@pytest.mark.parametrize("error", [errno.EPERM, errno.EACCES, errno.ENOSYS, errno.EOPNOTSUPP])
+def test_link_helper_skips_known_capability_errors(tmp_path, monkeypatch, error) -> None:
+    def denied(*args, **kwargs):
+        raise OSError(error, "link capability unavailable")
+
+    monkeypatch.setattr(Path, "symlink_to", denied)
+    with pytest.raises(pytest.skip.Exception, match="directory symlinks unavailable"):
+        _make_directory_link(tmp_path / "link", tmp_path / "target")
+
+
+def test_link_helper_does_not_hide_other_errors(tmp_path, monkeypatch) -> None:
+    def broken(*args, **kwargs):
+        raise FileNotFoundError(errno.ENOENT, "target setup error")
+
+    monkeypatch.setattr(Path, "symlink_to", broken)
+    with pytest.raises((FileNotFoundError, pytest.skip.Exception)) as caught:
+        _make_directory_link(tmp_path / "link", tmp_path / "target")
+    assert isinstance(caught.value, FileNotFoundError), caught.value
+
+
+def test_link_helper_skips_windows_missing_symlink_privilege(tmp_path, monkeypatch) -> None:
+    def denied(*args, **kwargs):
+        error = OSError(errno.EINVAL, "privilege not held")
+        error.winerror = 1314
+        raise error
+
+    monkeypatch.setattr(Path, "symlink_to", denied)
+    with pytest.raises(pytest.skip.Exception, match="privilege not held"):
+        _make_directory_link(tmp_path / "link", tmp_path / "target")

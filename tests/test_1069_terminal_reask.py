@@ -183,7 +183,7 @@ def test_store_reply_guard_refuses_legacy_ambiguity(tmp_path, capsys, monkeypatc
     _ok(answer(capsys, store, field))
     _seed_reask(store, _openers(store, RID)[0])
     before = [m.id for m in store.valid_messages()]
-    monkeypatch.setattr(work_tags, "normalize", lambda store, sender, recipient, kind, meta: meta)
+    monkeypatch.setattr(work_tags, "normalize", lambda store, sender, recipient, kind, meta, **_: meta)
     with pytest.raises(tagged_reask.TaggedReaskRefused, match="ambiguous tagged re-ask"):
         store.send(
             sender="alpha",
