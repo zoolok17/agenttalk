@@ -1612,9 +1612,11 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         bounded number of times. Never exactly-once: a crash between the send and its
         record can repeat one notice."""
         key = rec.get("notice_key")
-        outage = usage_park.park_kind(rec) == usage_park.KIND_OUTAGE
+        kind = usage_park.park_kind(rec)
+        outage = kind in (usage_park.KIND_OUTAGE, usage_park.KIND_THROTTLED, usage_park.KIND_OVERLOADED)
         outage_state = _outage_state() if outage else {}
-        if outage and (_safe_int(outage_state.get("tries")) < 3 or outage_state.get("notice_routed")):
+        if outage and (kind == usage_park.KIND_OUTAGE and _safe_int(outage_state.get("tries")) < 3
+                       or outage_state.get("notice_routed")):
             return
         if outage and _safe_int(outage_state.get("notice_tries")) >= usage_park.NOTICE_MAX_TRIES:
             return
@@ -1643,12 +1645,16 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             routed = bool(on_escalate(info))
         except Exception:  # noqa: BLE001 - a notification must never crash the loop
             routed = False
-        store.mark_usage_notice(agent, record.get("id"), routed=routed,
-                                next_at_epoch=None if routed else now_e + usage_park.NOTICE_RETRY_SECONDS)
-        rec.update(notice_routed=routed, notice_next_at=None if routed else now_e + usage_park.NOTICE_RETRY_SECONDS)
-        rec["notice_tries"] = _safe_int(rec.get("notice_tries")) + 1
         if outage:
             _outage_state("routed" if routed else "unrouted")
+        try:
+            store.mark_usage_notice(agent, record.get("id"), routed=routed,
+                                    next_at_epoch=None if routed else now_e + usage_park.NOTICE_RETRY_SECONDS)
+        except OSError:
+            if not outage:
+                raise
+        rec.update(notice_routed=routed, notice_next_at=None if routed else now_e + usage_park.NOTICE_RETRY_SECONDS)
+        rec["notice_tries"] = _safe_int(rec.get("notice_tries")) + 1
 
     def _park_usage_limit(record: dict, rec: dict, *, idle: bool) -> None:
         """Hold a head parked on a usage limit, or cooling down because the provider is overloaded
@@ -1714,8 +1720,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             unsaved_waits[head_id] = rec
         else:
             unsaved_waits.pop(head_id, None)
-        if outcome.limit_fact == usage_park.FACT_OUTAGE:
-            _outage_state("failed")
+        if outcome.limit_fact in (usage_park.FACT_OUTAGE, usage_park.FACT_THROTTLED, usage_park.FACT_OVERLOADED):
+            _outage_state("failed", continued=usage_probe is not None)
         _park_usage_limit(record, rec, idle=True)
 
     def _usage_wait(record: dict) -> tuple[bool, dict | None]:
@@ -2279,7 +2285,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     started = _outage_state("connection", continued=usage_probe is not None)["connection_at"]
                     if _now_epoch() >= started + CONNECTION_OUTAGE_LIMIT_SECONDS:
                         outcome = replace(outcome, failure_class=CLASS_AMBIGUOUS, limit_fact=None)
-                if (outcome.limit_fact != usage_park.FACT_OUTAGE and outcome.limit_detail != "connection"
+                if (outcome.limit_fact not in (usage_park.FACT_OUTAGE, usage_park.FACT_THROTTLED,
+                                               usage_park.FACT_OVERLOADED, usage_park.FACT_USAGE_LIMIT)
+                        and outcome.limit_detail != "connection"
                         and _outage_state()):
                     _outage_state("clear")
                 action_infra = (

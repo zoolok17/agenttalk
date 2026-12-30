@@ -235,7 +235,7 @@ def test_usage_limit_proof_takes_priority_over_a_500(tmp_path):
     assert saved.get("wake_epoch") == T0 + 1830
 
 
-def test_a_later_throttle_does_not_become_a_provider_outage(tmp_path):
+def test_a_later_throttle_keeps_its_kind_and_shares_outage_memory(tmp_path):
     store = _store(tmp_path)
     question = _question(store)
     model = OutageModel(tmp_path, Steps(T0), 500, 0, "limit")
@@ -243,8 +243,8 @@ def test_a_later_throttle_does_not_become_a_provider_outage(tmp_path):
 
     serve(store, model, model.clock, "wrapper-1", polls=1)
 
-    assert (store.attempt_record(SEAT, question.id) or {}).get("park_kind") != "outage"
-    assert not store.dead_letter_attempts(SEAT).get("provider_outage")
+    assert (store.attempt_record(SEAT, question.id) or {}).get("park_kind") == "throttled"
+    assert store.dead_letter_attempts(SEAT).get("provider_outage")
 
 
 def test_unrouted_outage_notice_is_retried_after_restart(tmp_path, monkeypatch):
