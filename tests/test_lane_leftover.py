@@ -282,6 +282,28 @@ def test_an_abandon_retry_repeats_the_saved_reason_and_calls_nothing(tmp_path, m
     assert PREFIX in capsys.readouterr().err
 
 
+def test_a_plain_abandon_retry_goes_on_once_the_folder_is_gone(tmp_path, monkeypatch, capsys):
+    """#849: once the person has removed the leftover folder, a plain `lane abandon` retry (no acknowledgement flag)
+    looks again and goes on to the checkout check, which now gives its own reason; the saved "still there" reason is
+    neither repeated nor kept."""
+    root, base = _repo(tmp_path)
+    wt = Path(_assign_worktree(root, base, "a1")["worktree_path"])
+    store = Store(root)
+    with monkeypatch.context() as patch:
+        git_leaves(patch)
+        assert _run_raw(["lane", "abandon", "--id", "a1"], root) == 0
+    assert view(store, "a1")["worktree_cleanup_error"].startswith(PREFIX)
+    shutil.rmtree(wt)
+    capsys.readouterr()
+
+    assert _run_raw(["lane", "abandon", "--id", "a1"], root) == 0
+
+    row = view(store, "a1")
+    assert row["worktree_state"] == lanes.STATUS_CLEANUP_PENDING, row
+    assert not str(row["worktree_cleanup_error"]).startswith(PREFIX), row
+    assert PREFIX not in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------- 6. the printed steps, run literally
 
 
