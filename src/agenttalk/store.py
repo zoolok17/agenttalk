@@ -8054,14 +8054,14 @@ class Store:
             json.dumps(snapshot, indent=2, ensure_ascii=False),
         )
 
-    def read_health_raw(self, agent: str) -> dict | None:
+    def read_health_raw(self, agent: str, *, read_errors: list[str] | None = None) -> dict | None:
         """Return the raw health marker, or None if absent/corrupt/unreadable."""
         p = self.health_path(agent)
         try:
-            if not p.exists():
-                return None
             raw = p.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeDecodeError):  # bytes that are not text are a damaged marker too (#1207)
+        except (OSError, UnicodeDecodeError) as exc:
+            if read_errors is not None and isinstance(exc, OSError) and not isinstance(exc, FileNotFoundError):
+                read_errors.append("health_unreadable")
             return None
         if not raw:
             return None
@@ -8074,7 +8074,8 @@ class Store:
     def read_health(self, agent: str, *, now_epoch: float | None = None,
                     heartbeat: datetime | None = None,
                     ttl_seconds: float = _health.DEFAULT_TTL_SECONDS,
-                    heartbeat_skew_seconds: float = _health.DEFAULT_HEARTBEAT_SKEW_SECONDS
+                    heartbeat_skew_seconds: float = _health.DEFAULT_HEARTBEAT_SKEW_SECONDS,
+                    read_errors: list[str] | None = None,
                     ) -> dict:
         """Return a degrade-safe advisory health view.
 
@@ -8082,7 +8083,7 @@ class Store:
         ``state=unknown`` with a local warning. This never raises and never
         derives liveness authority.
         """
-        raw = self.read_health_raw(agent)
+        raw = self.read_health_raw(agent, **({"read_errors": read_errors} if read_errors is not None else {}))
         return _health.normalize(
             raw,
             agent=agent,
