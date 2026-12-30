@@ -1365,3 +1365,34 @@ def test_the_plain_sweep_keeps_a_folder_a_lane_saved_as_left_behind_and_names_th
     assert (folder / "kept.txt").read_text() == "left behind", applied
     for text in (preview, applied):
         assert str(folder) in text and "lanes.json lane left849" in text, text
+
+
+@pytest.mark.parametrize("when", ["before-the-preview", "after-the-preview", "at-the-last-look"])
+def test_a_parent_of_a_clean_checkout_and_a_saved_leftover_is_kept_whole(estate, monkeypatch, when):
+    """#849: one candidate holds a clean registered checkout and, beside it, a lane's saved leftover that Git no longer
+    lists. Checking the clean checkout alone would let the whole parent go; the candidate itself is checked too, by the
+    preview, by the apply step's own check and at the last look under the removal guard."""
+    repo, wt, cfg = estate
+    clean = checkout(repo, "group", "clean")
+    parent, saved = repo / ".worktrees" / "group", repo / ".worktrees" / "group" / "saved"
+    if when == "before-the-preview":
+        put_saved_leftover(repo, saved)
+    report = janitor.build_report(cfg)
+    preview = janitor.format_report(report, cfg, apply=False)
+    if when == "after-the-preview":
+        put_saved_leftover(repo, saved)
+    if when == "at-the-last-look":
+        real = worktree_release.RemovalGuard.reread
+
+        def leftover_first(self):
+            if not saved.exists():
+                put_saved_leftover(repo, saved)
+            return real(self)
+
+        monkeypatch.setattr(worktree_release.RemovalGuard, "reread", leftover_first)
+    applied = janitor.apply(cfg, report)
+
+    assert (saved / "kept.txt").read_text() == "left behind" and clean.exists(), applied
+    assert f"REFUSED (kept) {parent}: " in applied and "lanes.json lane left849" in applied, applied
+    if when == "before-the-preview":
+        assert str(parent) in preview and "lanes.json lane left849" in preview, preview

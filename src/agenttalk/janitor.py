@@ -816,7 +816,7 @@ def build_report(cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | No
     ]
     in_use, checked, failed_candidates, fence_stops = {}, {}, {}, {}
     for c in candidates if known else []:
-        targets = [] if c.link else (_checkouts_under(c, registered, cfg) or [c.path])  # #849: a lane's leftover
+        targets = [] if c.link else list(dict.fromkeys([*_checkouts_under(c, registered, cfg), c.path]))  # #849
         for w in targets:  # each checkout on its own, once (#909): an ordinary keep cannot hide another one's error
             if w not in checked:
                 checked[w] = _in_use_reason(cfg, [w])
@@ -1331,7 +1331,7 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                     # remove? The same rules a release applies, with the lanes' occupancy claims kept until the
                     # candidate is done (#858). All of them are resolved first, so a parent of several checkouts is
                     # kept whole when any one is in use or cannot be checked.
-                    in_use = [w for w in worktrees if not _same_worktree(w, cfg.repo)] or ([] if c.link else [c.path])
+                    in_use = [w for w in worktrees if not _same_worktree(w, cfg.repo)] + ([] if c.link else [c.path])
                     if in_use and not keep:
                         try:
                             guard = worktree_release.RemovalGuard(cfg, in_use, closed_window=True)

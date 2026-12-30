@@ -2428,9 +2428,9 @@ def _write_lanes(state, rows):
     (state / "lanes.json").write_text(json.dumps({"lanes": {**rows, **_SAVED_LEFTOVER}}))
 
 
-def put_saved_leftover(repo):
+def put_saved_leftover(repo, folder=None):
     """A delivered lane whose cleanup stopped at a saved leftover: its folder, with a file, and its row (#849)."""
-    folder = repo / ".worktrees" / _LEFTOVER_LANE
+    folder = folder or repo / ".worktrees" / _LEFTOVER_LANE
     folder.mkdir(parents=True)
     (folder / "kept.txt").write_text("left behind")
     row = {
