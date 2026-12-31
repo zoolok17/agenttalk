@@ -465,3 +465,24 @@ def test_a_plain_reset_without_a_session_id_still_keeps_everything(tmp_path: Pat
 
     (copy,) = _copies(store, asked)  # #1215: kept under a new name for the session
     assert copy.startswith("archived/") and not _asides(store)
+
+
+@pytest.mark.parametrize("aside", [None, "state", "checkpoints"], ids=["control", "state-aside", "checkpoints-aside"])
+def test_a_reset_that_finishes_a_stopped_one_leaves_old_request_numbers_usable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, aside: str | None,
+) -> None:
+    store, asked = _team(tmp_path)
+    old = store.load_config()["session_id"]
+    if aside:  # one folder cannot be renamed, and the one renamed just before it cannot go back
+        stuck, mode = {"state": ("checkpoints", []), "checkpoints": ("sessions", ["--archive"])}[aside]
+        with monkeypatch.context() as patch:
+            _refuse_renames(patch, lambda source, target: source.name == stuck
+                            or (source.name.startswith(f"{aside}.reset-") and target.name == aside))
+            assert _run(tmp_path, "reset", *mode) == 2
+        assert [name.split(".")[0] for name in _asides(store)] == [aside]
+
+    assert _run(tmp_path, "reset") == 0
+
+    store.send(sender="alpha", recipient="beta", kind="question", body="again", meta={"request_id": "q-1"})
+    index = json.loads((store.dir / "reset-index.json").read_text(encoding="utf-8"))
+    assert [session for session, rids in index.items() if "q-1" in rids] == [old] and index[old]["q-1"] == [asked]

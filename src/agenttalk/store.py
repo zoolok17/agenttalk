@@ -2175,8 +2175,11 @@ class Store:
             raise FileNotFoundError(
                 f"agenttalk not initialized in {self.root}. Nothing to reset."
             )
+        live = self.load_config().get("session_id")
         self._finish_stopped_reset_locked(keep=archive)
         cfg = self.load_config()  # validates session_id format
+        if cfg.get("session_id") != live:  # #1215: finishing a stopped reset archived what was read before the lock
+            msgs = None
         old_session_id = cfg.get("session_id") or _new_session_id()
         validate_session_id(old_session_id)  # it becomes part of folder names: fail closed against traversal
         archive_path = self.dir / "archived" / old_session_id
