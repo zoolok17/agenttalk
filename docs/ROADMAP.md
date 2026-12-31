@@ -48,7 +48,7 @@ Rows whose work merged in that time are gone from the tables below.
 
 **Also in 0.112.0:**
 
-- A fresh start deletes nothing and lists the open work first. After it, agenttalk still refuses the requests it refused just before ([#1215](https://github.com/zoolok17/agenttalk/issues/1215)).
+- A fresh start deletes nothing and lists the open work first. After it, agenttalk still recognises finished and withdrawn requests by their number ([#1215](https://github.com/zoolok17/agenttalk/issues/1215)).
 - If a file is busy, the wrapper retries sending the saved draft for up to five minutes. Restarting it during that wait can repeat the task. If delivery stays uncertain, it tries to tell the lead where to find the draft ([#1227](https://github.com/zoolok17/agenttalk/issues/1227)).
 - You can get a notice when an agent's turn ends and the request is still open ([#1019](https://github.com/zoolok17/agenttalk/issues/1019), first part).
 - A `wake`, `release` or `end` message is no answer to a question ([#1168](https://github.com/zoolok17/agenttalk/issues/1168)). A new direct question that would be hidden behind an answered group question is refused; check older follow-ups yourself ([#1132](https://github.com/zoolok17/agenttalk/issues/1132)).
