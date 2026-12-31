@@ -343,23 +343,29 @@ one full run per mode with two workers; local prechecks keep one full run per mo
 The listed groups A, C, D and E are fixed in `checks.pytest.windows_groups` and pinned in the
 gate code. Their files are:
 
-- A: `tests/test_acceptance.py`, `tests/test_attention_liaison_handover.py`, `tests/test_cli.py`,
-  `tests/test_console2_browser.py`, `tests/test_coordination.py`, `tests/test_ovh_gateway_service.py`,
-  `tests/test_owed_action_detection.py`, `tests/test_stop_retries_off_golden.py`, `tests/test_work_board_facts.py`,
-  `tests/test_worktree_release.py`, `tests/test_wrapper_lock_contention.py`.
-- C: `tests/test_acceptance_policy.py`, `tests/test_acceptance_staging.py`, `tests/test_close.py`,
-  `tests/test_comprehension_scan_pipeline.py`, `tests/test_dead_letter.py`, `tests/test_dev_gate.py`,
-  `tests/test_first_team_wizard.py`, `tests/test_git_job_fault_runner.py`, `tests/test_janitor.py`,
-  `tests/test_knowledge.py`, `tests/test_ovh_gateway_binding.py`.
-- D: `tests/test_console2_web.py`, `tests/test_experiment_record.py`, `tests/test_gateway_port_guard.py`,
+- A: `tests/test_1122_question_senders.py`, `tests/test_894_pending_gc.py`, `tests/test_acceptance.py`,
+  `tests/test_attention_liaison_handover.py`, `tests/test_cli.py`, `tests/test_console2_browser.py`,
+  `tests/test_coordination.py`, `tests/test_dev_gate_parts.py`, `tests/test_ovh_gateway_service.py`,
+  `tests/test_owed_action_detection.py`, `tests/test_project_setup_wizard.py`,
+  `tests/test_stop_retries_off_golden.py`, `tests/test_work_board_facts.py`, `tests/test_worktree_release.py`,
+  `tests/test_wrapper_lock_contention.py`.
+- C: `tests/test_1069_untagged_parity.py`, `tests/test_1104_rescinded_resend.py`,
+  `tests/test_1260_provider_outage.py`, `tests/test_1311_1312_moves.py`, `tests/test_428_pending_janitor.py`,
+  `tests/test_790_by_hand_advice.py`, `tests/test_acceptance_policy.py`, `tests/test_acceptance_staging.py`,
+  `tests/test_close.py`, `tests/test_comprehension_scan_pipeline.py`, `tests/test_dead_letter.py`,
+  `tests/test_dev_gate.py`, `tests/test_first_team_wizard.py`, `tests/test_git_job_fault_runner.py`,
+  `tests/test_janitor.py`, `tests/test_knowledge.py`, `tests/test_ovh_gateway_binding.py`.
+- D: `tests/test_1258_held_file_table.py`, `tests/test_1310_blocked_answer.py`, `tests/test_console2_web.py`,
+  `tests/test_dev_gate_groups.py`, `tests/test_experiment_record.py`, `tests/test_gateway_port_guard.py`,
   `tests/test_janitor_active_lanes.py`, `tests/test_json_depth_seat_files.py`, `tests/test_lane_checkout_paths.py`,
   `tests/test_lane_record_identity.py`, `tests/test_python_clock_independence.py`, `tests/test_store_fence.py`,
   `tests/test_supervisor.py`, `tests/test_task_done_draft_1015.py`, `tests/test_web.py`.
-- E: `tests/test_cli_body.py`, `tests/test_coverage_producer.py`, `tests/test_dev_gate_experiment.py`,
+- E: `tests/test_154_remainder.py`, `tests/test_879_safety.py`, `tests/test_cli_body.py`,
+  `tests/test_coverage_producer.py`, `tests/test_dev_gate_experiment.py`,
   `tests/test_git_job_scheduled_task_check.py`, `tests/test_hidden_index_real.py`,
   `tests/test_lane_cross_store_cleanup.py`, `tests/test_lane_occupancy.py`, `tests/test_lanes.py`,
-  `tests/test_ovh_gateway_front.py`, `tests/test_ovh_gateway_report.py`, `tests/test_supervisor_spawn_seam.py`,
-  `tests/test_wrapper_loop.py`.
+  `tests/test_ovh_gateway_front.py`, `tests/test_ovh_gateway_report.py`, `tests/test_project_setup_wizard_new.py`,
+  `tests/test_supervisor_spawn_seam.py`, `tests/test_wrapper_loop.py`.
 
 Group B selects `tests` with one `--ignore` for every listed file, so it holds every other
 test file. New test files land in B automatically. A missing or renamed listed file blocks
@@ -379,6 +385,8 @@ In the full matrix each Windows leg runs as ten jobs: `source-a`, `source-b`, `s
 ceiling and 9,000-second group limit. #1070 selected 46 files from maximum per-file times over
 80 mode runs; the largest pessimistic job estimate is 89.6 minutes including 4.2 minutes of
 setup, and the projected machine-time increase is 1.9%. These are estimates, not bounds.
+On 2026-12-31, 16 more slow files moved out of B, which had grown to 8,265 of its 9,000 seconds as new test files
+landed in it; the largest group is now estimated at 5,333 seconds.
 A source part runs its source group; a wheel part builds and checks the wheel and runs its group.
 
 A part's artifact carries `ci_leg` and `part`, and the CI artifact is named
