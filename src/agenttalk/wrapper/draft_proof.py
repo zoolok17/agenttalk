@@ -125,6 +125,7 @@ def notify_pending(store, agent: str) -> None:
             if not match or match.group(2) == "pending":
                 continue
             nonce = match.group(1)
+            _notice_cursors[key] = moved
             recipient = validate_agent_name(bytes.fromhex(match.group(2)).decode("utf-8"))
             intent = store.read_operation_intent(agent, nonce)
             if intent and intent.get("state") == "published":
@@ -134,7 +135,6 @@ def notify_pending(store, agent: str) -> None:
             identity = store._operation_intent_identity(operation="terminal", kind="question", recipient=recipient,
                                                         meta=meta)
             digest = store._operation_digest_for_intent(identity, body)
-            _notice_cursors[key] = moved
             with contextlib.suppress(Exception):  # leave a failed notice for a later retry
                 store.send_operation(sender=agent, recipient=recipient, kind="question", subject="damaged draft proof",
                                      body=body, meta=meta, operation_nonce=nonce, operation_digest=digest,

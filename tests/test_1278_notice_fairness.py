@@ -78,3 +78,29 @@ def test_all_notices_go_out_once(tmp_path, monkeypatch):
     notices = [m for m in store.messages_for("lead") if m.subject == "damaged draft proof"]
     assert {m.meta["request_id"] for m in notices} == {"proof-" + nonce for nonce in nonces}
     assert len(notices) == 3
+
+
+@pytest.mark.parametrize("failure", ["odd_recipient", "intent_read"])
+def test_preparation_failure_does_not_starve_later_notices(tmp_path, monkeypatch, failure):
+    store, nonces = make_store(tmp_path)
+    folder = draft_proof._path(store, "worker").parent
+    if failure == "odd_recipient":
+        first = folder / f"worker.corrupt-{nonces[0]}.pending.bad"
+        first.rename(folder / f"worker.corrupt-{nonces[0]}.abc.bad")
+    else:
+        read = store.read_operation_intent
+
+        def fail_first(agent, nonce):
+            if nonce == nonces[0]:
+                raise OSError("invented intent read failure")
+            return read(agent, nonce)
+
+        monkeypatch.setattr(store, "read_operation_intent", fail_first)
+    monkeypatch.setattr(draft_proof, "time", SimpleNamespace(monotonic=lambda: 0.0))
+    draft_proof.notify_pending(store, "worker")
+    assert not [m for m in store.messages_for("lead") if m.subject == "damaged draft proof"]
+    draft_proof.notify_pending(store, "worker")
+    draft_proof.notify_pending(store, "worker")
+    notices = [m for m in store.messages_for("lead") if m.subject == "damaged draft proof"]
+    assert {m.meta["request_id"] for m in notices} == {"proof-" + nonce for nonce in nonces[1:]}
+    assert len(notices) == 2
