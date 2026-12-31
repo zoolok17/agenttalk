@@ -20212,7 +20212,7 @@ def cmd_supervise(args: argparse.Namespace) -> int:
         print(f"install-activity-hook: {scope}; the per-hook results above are authoritative. "
               "Now set activity_hook=true for the instrumented agents in "
               "supervisor.json to enable stuck-recovery.")
-        unread = ("skipped (unreadable", "skipped (malformed settings root")
+        unread = ("skipped (unreadable", "skipped (malformed settings root", "skipped (malformed hook entry")
         damaged = [path for path, events in res.items() if any(s.startswith(unread) for s in events.values())]
         for path in damaged:
             # --settings-file names a Claude file, so it is no way round a damaged Codex file

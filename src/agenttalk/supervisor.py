@@ -16624,6 +16624,23 @@ def _named_settings_link_reason(p: Path) -> str | None:
     return None
 
 
+def _malformed_hook_entry(settings: dict, events: tuple[str, ...]) -> str | None:
+    hooks = settings.get("hooks", {})
+    if not isinstance(hooks, dict):
+        return "hooks"
+    for event in events:
+        groups = hooks.get(event, [])
+        if not isinstance(groups, list):
+            return f"hooks.{event}"
+        for index, group in enumerate(groups):
+            if not isinstance(group, dict):
+                return f"hooks.{event}[{index}]"
+            items = group.get("hooks", [])
+            if not isinstance(items, list) or any(not isinstance(item, dict) for item in items):
+                return f"hooks.{event}[{index}].hooks"
+    return None
+
+
 def install_activity_hook(store: Store, *, claude: bool = True,
                           codex: bool = False,
                           interactive_for: str | None = None,
@@ -16665,6 +16682,8 @@ def install_activity_hook(store: Store, *, claude: bool = True,
                 claude_events,
                 "skipped (malformed settings root)",
             )
+        elif malformed := _malformed_hook_entry(settings, claude_events):
+            out[str(p)] = dict.fromkeys(claude_events, f"skipped (malformed hook entry {malformed})")
         else:
             # An explicit liaison binding is authoritative. Neutral installs
             # resolve once from the original file and retain only active
@@ -16713,6 +16732,8 @@ def install_activity_hook(store: Store, *, claude: bool = True,
             out[str(p)] = {
                 "PostToolUse": "skipped (malformed settings root)",
             }
+        elif malformed := _malformed_hook_entry(cfg, ("PostToolUse",)):
+            out[str(p)] = {"PostToolUse": f"skipped (malformed hook entry {malformed})"}
         else:
             status = _merge_post_tool_use_hook(
                 cfg,
