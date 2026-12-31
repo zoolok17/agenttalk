@@ -426,3 +426,21 @@ def test_842_six_4_a_checkout_with_no_commit_yet_is_kept_as_unreadable(cfg):
     text = janitor.apply(cfg, janitor.build_report(cfg))
 
     assert fresh.is_dir() and "the branch could not be read" in text, text
+
+
+def test_842_a_held_commit_stays_reachable_when_a_branch_name_is_not_utf_8(cfg):
+    wt = cfg.repo / ".worktrees" / "loose"
+    _git(cfg.repo, "worktree", "add", "-q", "--detach", str(wt))
+    _git(cfg.repo, "pack-refs", "--all")
+    refs = cfg.repo / ".git" / "packed-refs"  # written as bytes: Windows has no file name for the byte E9
+    head = _show(wt, "rev-parse", "HEAD").stdout.strip().encode("ascii")
+    held = [line for line in refs.read_bytes().splitlines() if not line.startswith(b"#")]
+    refs.write_bytes(b"\n".join(sorted([*held, head + b" refs/heads/caf\xe9"], key=lambda r: r.split()[1])) + b"\n")
+    listed = subprocess.run(["git", "-C", str(wt), "for-each-ref", "--contains", "HEAD"], capture_output=True,
+                            check=False)
+    if b"caf\xe9" not in listed.stdout:
+        pytest.skip("this Git cannot store a branch name that is not UTF-8")
+
+    text = janitor.apply(cfg, janitor.build_report(cfg))
+
+    assert not wt.exists(), text

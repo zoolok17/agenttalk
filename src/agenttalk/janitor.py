@@ -349,7 +349,7 @@ def _run_git(repo: Path, *args: str) -> str:
 
 def get_registered_worktrees(repo: Path) -> list[Path]:
     """The old best-effort reader, kept only as the text reader that the strict one replaced: it returns `[]` when git
-    is unresolvable or fails, and it reads Git's text with the console's encoding. Nothing in the janitor or doctor
+    is unresolvable or fails, and it reads Git's text as UTF-8. Nothing in the janitor or doctor
     decides, counts or warns on it any more (#901): they go by `_strict_listing`, which tells a failure from "none".
     Under a store fence, Git's registration files are fenced first (`_fence_registrations`); when that refuses or
     fails, Git is not asked and the answer is `[]`, as for a failed listing."""
@@ -536,12 +536,12 @@ def worktree_head_reachable(path: Path) -> bool:
     not be completed - fail closed: a detached HEAD whose reachability
     this janitor cannot confirm is exactly the case that must be
     protected, not assumed safe. Only meaningful for a DETACHED worktree
-    (`worktree_branch` returning `None` or the literal string `"HEAD"` -
-    git's own `rev-parse --abbrev-ref HEAD` prints "HEAD" for a detached
-    checkout, not an empty string) - a worktree checked out onto a real
-    branch is trivially reachable via that branch itself."""
+    (`worktree_branch` returning the literal string `"HEAD"` - git's own
+    `rev-parse --abbrev-ref HEAD` prints "HEAD" for a detached checkout;
+    `None` means that the look failed) - a worktree checked out onto a
+    real branch is trivially reachable via that branch itself."""
     rc, out, _err = _run_git_checked(
-        path, "for-each-ref", "--contains", "HEAD",
+        path, "for-each-ref", "--contains", "HEAD", "--format=%(objectname)", "--count=1",  # never a name
         "refs/heads", "refs/tags", "refs/remotes",
     )
     if rc != 0:
@@ -1417,7 +1417,8 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                             break
                         if (branch in _NEVER_AUTO_COMMIT_BRANCHES_SENTINELS
                                 and not worktree_head_reachable(w)):
-                            keep = "detached worktree with unreachable HEAD (would be lost on prune)"
+                            keep = ("detached worktree: no branch or tag is known to hold its commit "
+                                    "(it could be lost on prune)")
                             break
                     if keep:
                         lines.append(f"  REFUSED (kept) {c.path}: {keep}")
@@ -1665,8 +1666,8 @@ def _parse_worktree_list_z(out) -> list[Path]:
 
 def _registered_worktrees_listed(repo: Path) -> list[Path]:
     """Git's list of registered worktrees, or `_UseCheckFailed` when it could not be had or read reliably.
-    The text reader (`get_registered_worktrees`) answers `[]` for a failed listing and reads text with the console's
-    encoding; a list that reads either as "none registered" would hide a checkout. This one reads bytes with NUL
+    The text reader (`get_registered_worktrees`) answers `[]` for a failed listing and reads text as
+    UTF-8; a list that reads either as "none registered" would hide a checkout. This one reads bytes with NUL
     boundaries (`-z`), and every caller, the first list and the later ones, goes by it. Its reason is one line:
     Git's own words are cut and any control character is written out. Under a fence, Git's own registration files
     are fenced first (`_fence_registrations`): Git's listing looks at every path they name."""
