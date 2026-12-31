@@ -1,5 +1,6 @@
 """Archived messages remain evidence for unsent draft decisions."""
 
+import json
 import os
 
 import pytest
@@ -152,6 +153,8 @@ def test_notify_reads_archive_once(draft_store, monkeypatch):
     monkeypatch.setattr(os, "scandir", counted)
     assert unsent_drafts.notify(store, "builder", draft, digest, "ignored")
     assert len(visits) == 1
+    state = json.loads(draft.with_suffix(".unsent.json").read_text(encoding="utf-8"))
+    assert state["contents"][digest]["state"] == "notified"
 
 
 def test_message_moved_before_live_scan_is_found_in_archive(draft_store, monkeypatch):
@@ -182,6 +185,23 @@ def test_missing_publication_order_does_not_hide_archived_answer(draft_store, mo
     store.compacted_dir.mkdir(parents=True, exist_ok=True)
     path = store.messages_dir / f"{answer.id}.json"
     path.rename(store.compacted_dir / path.name)
+    monkeypatch.setattr(store, "_read_message_publication_order", lambda: None)
+    assert unsent_drafts.eligible_task(store, "builder", draft) is None
+
+
+def test_missing_publication_order_and_damaged_archived_answer_hold_draft(draft_store, monkeypatch):
+    store, _, draft = draft_store
+    answer = store.send(
+        sender="builder",
+        recipient="lead",
+        kind="task-response",
+        body="done",
+        meta={"request_id": "task-1", "status": "done"},
+    )
+    store.compacted_dir.mkdir(parents=True, exist_ok=True)
+    path = store.messages_dir / f"{answer.id}.json"
+    archived = path.rename(store.compacted_dir / path.name)
+    archived.write_text("broken", encoding="utf-8")
     monkeypatch.setattr(store, "_read_message_publication_order", lambda: None)
     assert unsent_drafts.eligible_task(store, "builder", draft) is None
 
