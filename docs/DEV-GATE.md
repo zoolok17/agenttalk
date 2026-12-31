@@ -512,7 +512,7 @@ is 7,200 seconds on Linux and macOS. On Windows the limit is `windows_timeout_se
 chooses the limit.
 
 Only the three PR jobs that also check the package get extra time. Windows A has 195 minutes,
-macOS has 120 and Linux has 180 because it also runs the static checks.
+macOS has 180, and Linux has 180 because it also runs the static checks.
 We allowed 30 extra minutes for setup and package checks on Windows and macOS.
 Linux keeps the full 90 extra minutes from the old wheel job to cover its six static checks.
 The other CI job ceilings in `.github/workflows/tests.yml` follow from these limits:
@@ -523,12 +523,16 @@ The other CI job ceilings in `.github/workflows/tests.yml` follow from these lim
   interrupted. Before the split (#378) one job ran every group of both modes and needed the hosted
   maximum of 360 minutes; 18 such jobs stopped at the previous
   330-minute ceiling with no failing test (see `windows_timeout_reason`).
-- **Each Linux and macOS part: 90 minutes** (#378, #1064, #1070): a Linux job with both modes took up to
+- **Each macOS part: 150 minutes**: 120 minutes for the suite's own 7,200-second limit, plus a 30-minute
+  allowance for setup, the wheel and saving evidence. Until 31 December 2026 it was 90 minutes. In run
+  52940938389 the finished parts took 51 to 85 minutes. Python 3.10 in wheel mode was stopped at 90
+  minutes: 477 of its 520 test files had started, and it left no results.
+- **Each Linux part: 90 minutes** (#378, #1064, #1070): a Linux job with both modes took up to
   86 minutes, and Python 3.10 was stopped at 90 minutes on #1058. On 23 November 2026, eight
   macOS jobs were stopped at the earlier 90-minute limit without a failing test. After that one
   macOS job per leg ran both modes and took 90 to 115 minutes against a 120-minute ceiling (3.12
-  was stopped at it in 3 of 5 master runs); split into parts, the longest mode took 58 minutes.
-  These ceilings come from observed job times, not from the test limit: a Linux part runs one suite
+  was stopped at it in 3 of 5 master runs); split into parts, the longest mode took 58 minutes at first.
+  The Linux ceiling comes from observed job times, not from the test limit: a Linux part runs one suite
   with its own 7,200-second limit, so the job
   ceiling can stop a run before a test limit is reached, and then the evidence file may not be
   written.

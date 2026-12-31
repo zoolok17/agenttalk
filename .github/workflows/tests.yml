@@ -82,8 +82,9 @@ jobs:
           if pr and not reduced:
               versions = ["3.10", "3.11", "3.12", "3.13", "3.14"]
           runners = {"linux": "ubuntu-latest", "windows": "windows-latest", "macos": "macos-latest"}
+          minutes = {"linux": 90, "windows": 165, "macos": 150}
           parts = [
-              dict(id=name, runner=runners[name], part=part, timeout_minutes=165 if name == "windows" else 90)
+              dict(id=name, runner=runners[name], part=part, timeout_minutes=minutes[name])
               for name in ci["oses"] for part in plan["checks"]["pytest"][name + "_parts"]
           ]
           if once:
@@ -212,7 +213,10 @@ jobs:
     # In the full matrix (#1064), each macOS leg runs as two jobs, source and
     # wheel, the parts declared in checks.pytest.macos_parts, each with the whole suite in its mode. One job for both
     # modes took 90 to 115 minutes against a 120-minute ceiling and 3.12 was stopped at it in 3 of 5 master runs; one
-    # mode took 30 to 58 minutes in 9 master runs (11 days of runs, 28 November to 9 December 2026).
+    # mode took 30 to 58 minutes in 9 master runs (11 days of runs, 28 November to 9 December 2026). In run
+    # 52940938389 (31 December) one mode took 51 to 85 minutes, and macos/3.10/wheel was stopped at 90 with 477 of its
+    # 520 test files started and no results. So a macOS part has 150 minutes: the suite's own 7200s limit plus 30 for
+    # setup, the wheel and the evidence.
     timeout-minutes: ${{ matrix.os.timeout_minutes }}
     strategy:
       fail-fast: false

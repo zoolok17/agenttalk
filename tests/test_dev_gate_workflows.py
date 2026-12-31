@@ -168,12 +168,12 @@ def test_ci_matrix_uses_base_declaration_and_preserves_every_part_and_timeout(tm
     assert matrix["python-version"] == (["3.14"] if pr else ["3.10", "3.11", "3.12", "3.13", "3.14"])
     expected = [
         {"id": system, "runner": runner + "-latest", "part": part, "timeout_minutes": minutes}
-        for system, runner, minutes in (("linux", "ubuntu", 90), ("windows", "windows", 165), ("macos", "macos", 90))
+        for system, runner, minutes in (("linux", "ubuntu", 90), ("windows", "windows", 165), ("macos", "macos", 150))
         for part in manifest["checks"]["pytest"][system + "_parts"]
         if not once or part.startswith("source")
     ]
     if once:
-        for index, minutes in ((0, 180), (1, 195), (6, 120)):
+        for index, minutes in ((0, 180), (1, 195), (6, 180)):
             expected[index].update(package=True, timeout_minutes=minutes)
     assert matrix["os"] == expected
     assert len(matrix["os"]) * len(matrix["python-version"]) == (7 if once else 14 if pr else 70)
@@ -181,6 +181,7 @@ def test_ci_matrix_uses_base_declaration_and_preserves_every_part_and_timeout(tm
     windows_pytest_minutes = manifest["checks"]["pytest"]["windows_timeout_seconds"] / 60
     assert windows_pytest_minutes == 150 == 165 - 15
     assert "a part's 165-minute ceiling is that limit" in workflow
+    assert manifest["checks"]["pytest"]["timeout_seconds"] / 60 == 120 == 150 - 30  # a macOS part: suite + 30 minutes
     assert "name: Report Windows group times" in workflow
     assert 'leg.get("pytest_group_times_ms", {})' in workflow
 
