@@ -266,7 +266,7 @@ def test_one_shot_connection_failure_returns_without_outage_record(tmp_path, gat
 
 
 @pytest.mark.parametrize("gate", [False, True])
-def test_usage_wait_does_not_lose_connection_deadline_or_wake_early(tmp_path, gate):
+def test_usage_wait_restarts_connection_deadline_without_waking_early(tmp_path, gate):
     store = _store(tmp_path)
     msg = store.send(sender="alpha", recipient=SEAT, kind="task", body="work", meta={"request_id": "rq-mixed"})
     clock = Steps(T0, step=60)
@@ -313,7 +313,9 @@ def test_usage_wait_does_not_lose_connection_deadline_or_wake_early(tmp_path, ga
         if elapsed == 0:
             assert (store.attempt_record(SEAT, msg.id) or {}).get("park_detail") == "connection"
     assert starts == [0, 900, 10831]
-    assert store.cursor(SEAT) >= msg.id
+    assert store.cursor(SEAT) == ""
+    assert (store.attempt_record(SEAT, msg.id) or {}).get("park_detail") == "connection"
+    assert store.dead_letter_attempts(SEAT)["provider_outage"]["connection_at"] == T0 + 10831
 
 
 @pytest.mark.parametrize("gate", [False, True])
