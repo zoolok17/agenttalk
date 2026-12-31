@@ -1,0 +1,1 @@
+- **Keep damaged proof notices moving when one notice fails or is slow (#1278).** A later notice can now go out while an earlier one waits for another try.
