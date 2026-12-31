@@ -174,20 +174,65 @@ def test_842_zteam_3_worktrees_itself_is_kept_when_it_also_holds_a_clean_checkou
     assert ".worktrees itself is never removed whole" in text, text
 
 
-@pytest.mark.parametrize("line", ["M", "MM", "XY file.txt", "?? "])
-def test_842_point_2_a_successful_status_line_in_the_wrong_form_refuses_the_save(cfg, monkeypatch, line):
-    """Fix round 1: only `XY <path>` lines are understood; any other successful answer could hide a staged version."""
+@pytest.mark.parametrize("answer", ["M\n", "MM\n", "XY file.txt\n", "?? \n", "?? file\0MM other\n", "?? wip.txt",
+                                    "   both-blank.txt\n", "?? a.txt\n\nMM b.txt\n", "!! ignored.txt\n",
+                                    "?M odd.txt\n"])
+def test_842_point_2_a_successful_status_line_in_the_wrong_form_refuses_the_save(cfg, monkeypatch, answer):
+    """Fix rounds 1 and 2: only newline-ended `XY <path>` lines that this status can give are understood (no NUL, no
+    empty line, no unterminated last line); any other successful answer could hide a staged version."""
     wt = _checkout(cfg.repo, cfg.repo / ".worktrees" / "odd", "odd")
-    real, asked = janitor._run_git_checked, []
-
-    def answer(repo, *args, **kwargs):
-        asked.append(args)
-        return (0, line + "\n", "") if list(args) == index_safety.STATUS_ARGS else real(repo, *args, **kwargs)
-
-    monkeypatch.setattr(janitor, "_run_git_checked", answer)
+    asked = _fake_status_once(monkeypatch, answer)
     result = janitor.wip_commit_dirty_worktree(wt, default_branches=cfg.default_branches)
     assert result.refused is True and "not in the expected form" in result.message, result.message
     assert ("add", "-A") not in asked, asked
+
+
+def test_842_point_2_a_rename_line_is_in_the_expected_form(cfg, monkeypatch):
+    """The control: `R  old -> new` is what a staged rename looks like, and the save goes on."""
+    wt = _checkout(cfg.repo, cfg.repo / ".worktrees" / "renamed", "renamed")
+    asked = _fake_status_once(monkeypatch, "R  old.txt -> new.txt\n?? wip.txt\n")
+    result = janitor.wip_commit_dirty_worktree(wt, default_branches=cfg.default_branches)
+    assert result.refused is False and ("add", "-A") in asked, result.message
+
+
+def _fake_status_once(monkeypatch, answer: str) -> list:
+    """The first status the save asks gets `answer` (a successful one); every other Git call is real."""
+    real, asked = janitor._run_git_checked, []
+
+    def run(repo, *args, **kwargs):
+        asked.append(args)
+        if list(args) == index_safety.STATUS_ARGS and asked.count(args) == 1:
+            return 0, answer, ""
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(janitor, "_run_git_checked", run)
+    return asked
+
+
+@pytest.mark.parametrize("state", ["TM", "TD"])
+def test_842_point_2_a_staged_type_change_with_other_changes_is_never_overwritten(cfg, state):
+    """Fix round 2: a tracked symbolic link replaced by a regular file and staged (T), then changed again. The link is
+    made in Git's index only (mode 120000), so no Windows privilege is needed to make one on disk."""
+    wt = cfg.repo / ".worktrees" / "typed"
+    _git(cfg.repo, "worktree", "add", "-qb", "typed", str(wt))
+    blob = subprocess.run(["git", "-C", str(wt), "hash-object", "-w", "--stdin"], input="tracked.txt",
+                          capture_output=True, text=True, check=True).stdout.strip()
+    _git(wt, "update-index", "--add", "--cacheinfo", f"120000,{blob},link")
+    _git(wt, "commit", "-qm", "a link")
+    (wt / "link").write_text("v1\n", encoding="utf-8")
+    _git(wt, "rm", "-q", "--cached", "link")
+    _git(wt, "add", "link")  # a regular file now: the staged type change
+    if state.endswith("M"):
+        (wt / "link").write_text("v2\n", encoding="utf-8")
+    else:
+        (wt / "link").unlink()
+    assert _show(wt, "status", "--porcelain").stdout.startswith(f"{state} link"), _show(wt, "status", "--porcelain")
+
+    result = janitor.wip_commit_dirty_worktree(wt, default_branches=["master"])
+
+    assert _show(wt, "show", ":link").stdout == "v1\n", result.message  # the staged version is still in the index
+    assert "wip:" not in _show(wt, "log", "-1", "--format=%s").stdout
+    assert result.refused is True and STAGED in result.message, result.message
 
 
 # --- #856: the work-in-progress save reads Git's answers as UTF-8 ---------------------------------------------------
