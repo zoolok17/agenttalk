@@ -16168,7 +16168,15 @@ def init(store: Store, *, force: bool = False, python_exe: str | None = None,
         _require_source_checkout(store, python_exe or sys.executable)
     out: dict[str, str] = {}
     config_path = store.dir / "supervisor.json"
-    if config_path.exists():
+    try:
+        config_path.stat()
+        config_exists = True
+    except (FileNotFoundError, NotADirectoryError):
+        config_exists = False
+    except OSError as exc:
+        raise OSError(f"cannot inspect {exc.filename or config_path}; "
+                      "the system returned an error; nothing was changed; check rights first") from exc
+    if config_exists:
         out[str(config_path)] = "exists"
     else:
         config_path.parent.mkdir(parents=True, exist_ok=True)
