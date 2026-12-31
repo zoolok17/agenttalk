@@ -23,6 +23,7 @@ _NOTICE_BATCH_SECONDS = 2.0  # quick notices go out together; after a slow one t
 _SHA256_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 _turn_lock = threading.RLock()
 _turns = {}
+_notice_cursors = {}
 
 
 def _path(store, agent: str) -> Path:
@@ -113,6 +114,11 @@ def notify_pending(store, agent: str) -> None:
                 if _absent(target):
                     moved.rename(target)
             pending = _listed(folder, ".bad")
+        key = (folder, agent)
+        previous = _notice_cursors.get(key)
+        if previous in pending:
+            offset = pending.index(previous) + 1
+            pending = pending[offset:] + pending[:offset]
         started = time.monotonic()
         for moved in pending:
             match = pattern.fullmatch(moved.name)
@@ -128,9 +134,11 @@ def notify_pending(store, agent: str) -> None:
             identity = store._operation_intent_identity(operation="terminal", kind="question", recipient=recipient,
                                                         meta=meta)
             digest = store._operation_digest_for_intent(identity, body)
-            store.send_operation(sender=agent, recipient=recipient, kind="question", subject="damaged draft proof",
-                                 body=body, meta=meta, operation_nonce=nonce, operation_digest=digest,
-                                 _single_wait=True)  # a notice (#171): a long wait here would age the heartbeat
+            _notice_cursors[key] = moved
+            with contextlib.suppress(Exception):  # leave a failed notice for a later retry
+                store.send_operation(sender=agent, recipient=recipient, kind="question", subject="damaged draft proof",
+                                     body=body, meta=meta, operation_nonce=nonce, operation_digest=digest,
+                                     _single_wait=True)  # a notice (#171): a long wait here would age the heartbeat
             if time.monotonic() - started > _NOTICE_BATCH_SECONDS:
                 return  # nothing renews the heartbeat between notices, so slow waits must not add up (#171)
     except Exception:  # noqa: BLE001 - a failed notice must not stop the wrapper
