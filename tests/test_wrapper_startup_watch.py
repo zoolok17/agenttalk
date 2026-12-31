@@ -63,7 +63,8 @@ def test_startup(tmp_path, monkeypatch, capsys, mode):
     store.init(["alpha", "beta"])
     store.set_role("alpha", "lead")
     store.send(sender="alpha", recipient="beta", kind="question", body="test?", meta={"request_id": "question"})
-    monkeypatch.setattr(run, "STARTUP_SECONDS", 1)
+    startup_seconds = 1 if mode in ("blocked", "silent") else 4
+    monkeypatch.setattr(run, "STARTUP_SECONDS", startup_seconds)
     monkeypatch.setattr(run, "STARTUP_REFRESH", .1)
     monkeypatch.setattr("agenttalk.wrapper_runtime.process_start_token", lambda pid: None)
     launches, reports, results = [], [], []
@@ -120,7 +121,7 @@ def test_startup(tmp_path, monkeypatch, capsys, mode):
                 assert ("still sending" if mode == "blocked" else "finished sending") in text
             assert thread.is_alive() and len(launches) == 1
         else:
-            time.sleep(3)
+            time.sleep(startup_seconds + 2)
             assert not reports
         (tmp_path / "read").touch()
         (tmp_path / "answer").touch()
