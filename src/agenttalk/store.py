@@ -2182,6 +2182,8 @@ class Store:
             msgs = None
         old_session_id = cfg.get("session_id") or _new_session_id()
         validate_session_id(old_session_id)  # it becomes part of folder names: fail closed against traversal
+        if not cfg.get("session_id"):  # #1215: a made-up number is saved first, so that a stopped reset finds it again
+            _atomic_write_text(self.config_path, json.dumps({**cfg, "session_id": old_session_id}, indent=2))
         archive_path = self.dir / "archived" / old_session_id
         archive_path.mkdir(parents=True, exist_ok=True)  # #1215: before anything changes; a file in the way stops here
         index = self.dir / "reset-index.json"
@@ -2219,6 +2221,8 @@ class Store:
 
         index, msgs, names = self._reset_index(), sorted(msgs, key=lambda m: m.id), {}
         owner = {m.id: rid for rid, group in grouped_history(msgs).items() if _reset_request_key(rid) for m in group}
+        read = {m.id for m in msgs}  # #1215: what an earlier try listed and cannot be read now stays listed
+        names = {r: old for r, ids in index.get(session_id, {}).items() if (old := [i for i in ids if i not in read])}
         for m in msgs:  # a note linked only by in_reply_to belongs to the request of what it answers
             if owner.setdefault(m.id, owner.get(str(m.meta.get("in_reply_to")))):
                 names.setdefault(owner[m.id], []).append(m.id)
@@ -2325,6 +2329,8 @@ class Store:
         unsaved = [(path, folder, tag) for path, folder, tag, of in self._reset_asides() if of == session_id]
         if unsaved:                     # cut short or refused before the new session was saved: go on, delete nothing
             keep_folders = keep or any(tag == "keep" for _, _, tag in unsaved)
+            with contextlib.suppress(PreparedMessageRefused):  # a damaged list refuses numbered sends by itself
+                self._write_reset_index(session_id, self.valid_messages())  # #1215: also what was sent since the stop
             self._reset_set_aside(session_id, keep=keep_folders)
             for path, folder, tag, of in self._reset_asides():      # all marked "keep", also if this run is cut short
                 if of == session_id and tag == "drop":
