@@ -187,14 +187,16 @@ def notify(store, agent: str, draft: Path, digest: str, reason: str) -> bool:
             row = data["contents"].get(digest)
             if row is None:
                 return False
-            if eligible_task(store, agent, draft) is None:
-                _, problems = store.validated_messages_with_problems()
+            history = []
+            if eligible_task(store, agent, draft, history) is None:
+                _, problems, _ = history[0] if history else (*store.validated_messages_with_problems(), {})
                 return _fallback_notice(store, agent, draft, digest, "unresolved") if problems else False
             recipient = store.operator_facing() or store.sole_lead()
             if not recipient or recipient == agent:
                 return False
             messages, problems = store.validated_messages_with_problems()
-            if problems:
+            messages += history[0][0]
+            if any((p["id"], p["reason"]) not in history[0][2].get("found", ()) for p in problems):
                 return _fallback_notice(store, agent, draft, digest, "unresolved")
             existing = next(
                 (
@@ -216,6 +218,7 @@ def notify(store, agent: str, draft: Path, digest: str, reason: str) -> bool:
                 if not _notify_stray_reply_draft(store, agent=agent, draft=draft, digest=digest, reason=reason):
                     return False
                 messages, problems = store.validated_messages_with_problems()
+                problems = [p for p in problems if (p["id"], p["reason"]) not in history[0][2].get("found", ())]
                 if problems:
                     return _fallback_notice(store, agent, draft, digest, "unresolved", sent=True)
                 existing = next(
@@ -255,12 +258,13 @@ def notify_unknown(store, agent: str, draft: Path) -> bool:
     try:
         with store._exclusive_lock(store.state_dir / f"{agent}.unsent-drafts.lock", what="unsent draft state"):
             digest = reply_transport._draft_hash(draft) or "unknown"
-            if digest != "unknown" and _terminal_answer(store, agent, draft):
+            history = store.validated_messages_with_problems(archived=True, task_id=draft.stem)
+            if digest != "unknown" and _terminal_answer(store, agent, draft, history):
                 reply_transport.write_superseded_note(draft, at=_now_iso(), digest=digest)
                 return True
-            if _known_closed(store, agent, draft):
+            if _known_closed(store, agent, draft, history):
                 return True
-            messages, problems = store.validated_messages_with_problems()
+            messages, problems = history
             if problems:
                 return _fallback_notice(store, agent, draft, digest, "unresolved")
             if any(
@@ -307,8 +311,8 @@ def offer(store, agent: str, draft: Path, digest: str, attempt: str, *, owner_id
         return False
 
 
-def _terminal_answer(store, agent: str, draft: Path) -> bool:
-    messages, problems = store.validated_messages_with_problems()
+def _terminal_answer(store, agent: str, draft: Path, history=None) -> bool:
+    messages, problems = history or store.validated_messages_with_problems(archived=True, task_id=draft.stem)
     if problems:
         return False
     task = next((m for m in messages if m.id == draft.stem and m.kind == "task" and m.recipient == agent), None)
@@ -328,9 +332,9 @@ def _terminal_answer(store, agent: str, draft: Path) -> bool:
     )
 
 
-def _known_closed(store, agent: str, draft: Path) -> bool:
+def _known_closed(store, agent: str, draft: Path, history=None) -> bool:
     """Suppress a notice only when current validated evidence proves closure."""
-    messages, problems = store.validated_messages_with_problems()
+    messages, problems = history or store.validated_messages_with_problems(archived=True, task_id=draft.stem)
     if problems:
         return False
     task = next((m for m in messages if m.id == draft.stem and m.kind == "task" and m.recipient == agent), None)
@@ -382,12 +386,14 @@ def finish(store, agent: str, draft: Path, digest: str, attempt: str, *, deliver
                 row.pop("owner", None)
                 _atomic_write_text(draft.with_suffix(".unsent.json"), json.dumps(data, sort_keys=True))
                 return None
-            if _terminal_answer(store, agent, draft):
+            history = []
+            eligible = eligible_task(store, agent, draft, history) if clean and delivered else None
+            if _terminal_answer(store, agent, draft, history[0][:2] if history else None):
                 state = "resolved"
             elif clean and delivered:
                 row["state"] = "shown"
                 _atomic_write_text(draft.with_suffix(".unsent.json"), json.dumps(data, sort_keys=True))
-                state = "ignored" if eligible_task(store, agent, draft) is not None else "discovered"
+                state = "ignored" if eligible is not None else "discovered"
             else:
                 state = "discovered"
             row["state"] = state
@@ -474,7 +480,7 @@ class ReminderScan:
         return warnings, candidates
 
 
-def eligible_task(store, agent: str, draft: Path):
+def eligible_task(store, agent: str, draft: Path, captured=None):
     """Return the exact currently owed task, or None when evidence is uncertain."""
     try:
         directory = reply_transport.reply_draft_dir(store, agent)
@@ -489,7 +495,10 @@ def eligible_task(store, agent: str, draft: Path):
             return None
         if not draft_proof.offerable(store, agent, draft, hashlib.sha256(raw).hexdigest()):
             return None  # #1076: only bytes a turn that ended well wrote are offered; all else goes to the lead
-        messages, problems = store.validated_messages_with_problems()
+        archive = {}
+        messages, problems = store.validated_messages_with_problems(archived=True, task_id=draft.stem, archive=archive)
+        if captured is not None:
+            captured.append((messages, problems, archive))
         if problems:
             return None
         task = next((m for m in messages if m.id == draft.stem), None)
@@ -508,7 +517,7 @@ def eligible_task(store, agent: str, draft: Path):
                 and m.meta.get("broadcast_id") == broadcast_id
                 and m.meta.get("request_id") == rid
             ]
-            if not copies or task.id != min(m.id for m in copies):
+            if archive.get("old") or not copies or task.id != min(m.id for m in copies):
                 return None
         closure = store.state_dir / f"{agent}.threadstate.json"
         try:

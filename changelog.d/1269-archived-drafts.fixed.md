@@ -1,0 +1,1 @@
+- **Saved answers can be offered after message cleanup, including when an earlier task to the same person under the same request is archived (#1269).** An older archived task no longer prevents that person's later saved answer from being offered while the request is still open.
