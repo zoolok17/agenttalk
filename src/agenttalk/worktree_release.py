@@ -699,12 +699,15 @@ def _activity(cfg: janitor.JanitorConfig, target: Path) -> dict | None:
     if not isinstance(lane_rows, dict) or any(not isinstance(row, dict) for row in lane_rows.values()):
         raise Refused("could not read lane records")
     for lane_id, row in lane_rows.items():
-        if row.get("status") not in {"delivered", "abandoned"} or lanes.publication_pending(row):
+        if (held := lanes.folder_kept_for_inspection(row)) or row.get("status") not in {"delivered", "abandoned"}:
             source = f"lanes.json lane {lane_id}"
-            if _names_checkout(row, target, cfg.repo, lane_id=lane_id, source=source, lane=True):
+            saved = (row.get("worktree_path"), row.get("worktree_toplevel_canonical"))  # #849: short or full path
+            full = [Path(v.replace("{ROOT}", str(cfg.repo))) for v in saved if isinstance(v, str)]
+            if _names_checkout(row, target, cfg.repo, lane_id=lane_id, source=source, lane=True) or held and any(
+                    p.is_absolute() and janitor._contains_worktree(p, target) for p in full):  # a folder inside it too
                 reason = ("a lane with unfinished or damaged delivery" if lanes.publication_pending(row)
-                          else "an active lane")
-                advice = "; run `lane status`" if lanes.publication_pending(row) else ""
+                          else "a lane that keeps this folder for inspection" if held else "an active lane")
+                advice = "; run `lane status`" if held else ""
                 raise Refused(f"{reason} names this checkout ({source}){advice}")
     # Retained launch records are conservative blockers even if their process
     # appears stopped: a configured supervisor may restart it at the next tick.
@@ -951,6 +954,7 @@ def _check_worktree(cfg: janitor.JanitorConfig, target: Path, default: str) -> t
     paths = list(records)
     matching = next((p for p in paths if janitor._same_worktree(target, p)), None)
     if matching is None:
+        _activity(cfg, target)  # #849: a lane that keeps this folder for inspection says so first
         raise Refused("path is not a worktree registered to this repository")
     if janitor._same_worktree(target, paths[0]) or janitor._same_worktree(target, cfg.repo):
         raise Refused("the main/current repository is never released")
@@ -1002,6 +1006,12 @@ def release(cfg: janitor.JanitorConfig, target: Path | None, origin: str = "orig
         default = _fresh_default(cfg.repo, origin)
         _unchanged(ids)
         paths = [Path(target).absolute()] if target is not None else list(_registered(cfg.repo))
+        if target is None and (state := cfg.repo / ".agenttalk" / "state").exists():  # #849: Git does not list
+            with contextlib.suppress(Refused):  # the folders lanes keep for inspection (unreadable: each is kept)
+                rows = _read_record(cfg, state / "lanes.json").get("lanes", {})
+                paths += [Path(r["worktree_path"]) for r in (rows.values() if isinstance(rows, dict) else ())
+                          if isinstance(r, dict) and lanes.folder_kept_for_inspection(r)
+                          and isinstance(r.get("worktree_path"), str) and Path(r["worktree_path"]) not in paths]
         failed = 0  # the report's checks that broke with an unexpected error (#909)
         for path in paths:
             try:

@@ -1329,6 +1329,13 @@ def _step(store, capsys, *argv):
     return code, capsys.readouterr()
 
 
+def _printed_deliver(text, lane_id):
+    """#841 (C): the one printed `lane deliver` step is complete; it is run as printed, with only `<you>` filled in."""
+    steps = set(re.findall(r"`(lane deliver [^`]*)`", text))
+    assert steps == {f"lane deliver --id {lane_id} --from <you>"}, text
+    return steps.pop().replace("<you>", "dev").split()[1:]
+
+
 def test_release_advice_for_a_pending_delivery_with_a_committed_final_runs_step_by_step(tmp_path, monkeypatch, capsys):
     """Every printed step is taken in order, and each does what the advice says."""
     store, lane_id, worktree = _a_pending_delivery_with_a_blank_snapshot(tmp_path, monkeypatch, final=True)
@@ -1336,9 +1343,9 @@ def test_release_advice_for_a_pending_delivery_with_a_committed_final_runs_step_
     assert f"`lane recover --id {lane_id} --reason <why>` first" in advice
     # 1. recover: "names `lane deliver` when a committed final exists"
     code, out = _step(store, capsys, "recover", "--id", lane_id, "--reason", "follow the release advice")
-    assert code == 3 and "run `lane deliver`" in out.err
-    # 2. what it names: the delivery finishes, and its cleanup removes the checkout
-    code, out = _step(store, capsys, "deliver", "--id", lane_id, "--from", "dev")
+    assert code == 3 and "to complete its publication marker" in out.err
+    # 2. what it names, run as printed: the delivery finishes, and its cleanup removes the checkout
+    code, out = _step(store, capsys, *_printed_deliver(out.err, lane_id))
     assert code == 0 and f"delivered lane {lane_id}" in out.out
     row = lanes.load_lanes(store)["lanes"][lane_id]
     assert row["publish_pending"] is False and row["cleanup_pending"] is False and not worktree.exists()
@@ -4054,10 +4061,10 @@ def test_status_names_only_a_step_that_runs_for_a_finished_publication_with_clea
     assert cli.main(["--root", str(store.root), "lane", "status"]) == 0
     shown = capsys.readouterr().out
     line = next(item for item in shown.splitlines() if lane_id in item and "cleanup_pending" in item)
-    assert "lane recover" not in line and "run `lane deliver` to retry the cleanup" in line
+    assert "lane recover" not in line and "to retry the cleanup" in line
     assert cli.main(["--root", str(store.root), "lane", "recover", "--id", lane_id, "--reason", "probe"]) == 2
     capsys.readouterr()  # the old advice cannot run
-    assert cli.main(["--root", str(store.root), "lane", "deliver", "--id", lane_id, "--from", "dev"]) == 0
+    assert cli.main(["--root", str(store.root), "lane", *_printed_deliver(line, lane_id)]) == 0
     assert lanes.load_lanes(store)["lanes"][lane_id]["cleanup_pending"] is False
 
 
@@ -4111,8 +4118,8 @@ def test_status_gives_repair_guidance_not_lane_deliver_for_a_corrupt_cleanup_mar
     else:
         save_marker(True)
         (line,) = listed()
-        assert "run `lane deliver` to retry the cleanup" in line and "cleanup_pending - " in line
-        assert cli.main(["--root", str(store.root), "lane", "deliver", "--id", lane_id, "--from", "dev"]) == 0
+        assert "to retry the cleanup" in line and "cleanup_pending - " in line
+        assert cli.main(["--root", str(store.root), "lane", *_printed_deliver(line, lane_id)]) == 0
         capsys.readouterr()
         assert lanes.load_lanes(store)["lanes"][lane_id]["cleanup_pending"] is False
         assert listed() == []
@@ -4124,7 +4131,8 @@ def test_status_still_names_deliver_or_recover_for_an_unfinished_publication(tmp
     capsys.readouterr()
     assert cli.main(["--root", str(store.root), "lane", "status"]) == 0
     line = next(item for item in capsys.readouterr().out.splitlines() if lane_id in item and "final_pending" in item)
-    assert "(run `lane deliver` or `lane recover`)" in line
+    assert f"(run `lane deliver --id {lane_id} --from <you>` or `lane recover`)" in line
+    assert cli.main(["--root", str(store.root), "lane", *_printed_deliver(line, lane_id)]) == 0
 
 
 # ------------------------------------------ round 9: one shared damage check before every printed step (the audit)
@@ -4227,8 +4235,9 @@ def test_recover_does_not_send_anyone_to_deliver_for_a_final_that_cannot_be_loca
     store2, lane_id2, *_rest = _committed_unpublished_delivery(tmp_path / "b", monkeypatch)
     capsys.readouterr()
     assert cli.main(["--root", str(store2.root), "lane", "recover", "--id", lane_id2, "--reason", "probe"]) == 3
-    assert "run `lane deliver` to complete its publication marker" in capsys.readouterr().err
-    assert cli.main(["--root", str(store2.root), "lane", "deliver", "--id", lane_id2, "--from", "dev"]) == 0
+    err = capsys.readouterr().err
+    assert "to complete its publication marker" in err
+    assert cli.main(["--root", str(store2.root), "lane", *_printed_deliver(err, lane_id2)]) == 0
 
 
 def test_reset_points_at_the_step_status_prints_not_at_commands_that_may_not_run(tmp_path, monkeypatch, capsys):
@@ -4348,8 +4357,8 @@ def test_status_names_no_deliver_or_recover_step_for_a_final_that_cannot_be_loca
         monkeypatch.chdir(tmp_path / name)
         control, control_id, *_rest = _committed_unpublished_delivery(tmp_path / name, monkeypatch, **kwargs)
         line = _recovery_line(control, capsys, control_id)
-        assert "run `lane deliver` or `lane recover`" in line and "cannot complete" not in line
-        assert cli.main(["--root", str(control.root), "lane", "deliver", "--id", control_id, "--from", "dev"]) == 0
+        assert "` or `lane recover`" in line and "cannot complete" not in line
+        assert cli.main(["--root", str(control.root), "lane", *_printed_deliver(line, control_id)]) == 0
 
 
 @pytest.mark.parametrize("field", ["worktree_path", "worktree_toplevel_canonical"])
@@ -4799,7 +4808,7 @@ def test_gc_does_not_remove_an_active_lanes_checkout_found_in_a_retired_lanes_fo
     assert _git_rc(other, "checkout", "--detach", base).returncode == 0
     assert _git_rc(root, "worktree", "move", str(other), str(first)).returncode == 0
     _point_lane_at(store, "other", first)
-    _update_row(store, "first", status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED)
+    _update_row(store, "first", status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING)
     capsys.readouterr()
 
     assert cli.main(["--root", str(root), "lane", "gc", "--delete", "--target", "HEAD", "--json"]) == 0
@@ -4934,7 +4943,7 @@ def _unplaced_owner_case(tmp_path, monkeypatch, command, spelling):
             assert _git_rc(root, "worktree", "remove", str(mine)).returncode == 0
             assert _git_rc(other, "checkout", "--detach", base).returncode == 0
             assert _git_rc(root, "worktree", "move", str(other), str(mine)).returncode == 0
-            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED)
+            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING)
             victim = mine
             argv = ["lane", "gc", "--delete", "--target", "HEAD", "--json"]
     if spelling == "relative":
@@ -5042,7 +5051,7 @@ def test_no_removal_takes_a_detached_checkout_that_no_record_shares_while_it_hol
         if command == "abandon":
             argv = ["lane", "abandon", "--id", selected]
         else:
-            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED)
+            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING)
             argv = ["lane", "gc", "--delete", "--target", "HEAD", "--json"]
     work = checkout / ("src/core/a.py" if dirt == "tracked" else "notes-not-saved.txt")
     work.write_text("work that was never committed\n", encoding="utf-8")
@@ -5191,7 +5200,7 @@ def _retained_claim_case(tmp_path, monkeypatch, command):
             assert _git_rc(other, "checkout", "--detach", base).returncode == 0
             assert _git_rc(root, "worktree", "move", str(other), str(mine)).returncode == 0
             _point_lane_at(store, "other", mine)
-            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED)
+            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING)
             victim = mine
             argv = ["lane", "gc", "--delete", "--target", "HEAD", "--json"]
     _reassign_without_a_checkout(store.root, base)
@@ -5229,19 +5238,19 @@ def test_a_lanes_own_retained_claim_does_not_stop_its_own_checkout_from_being_re
     assert not first.exists()
 
 
-def test_gc_removes_the_checkout_of_a_retired_lane_whose_row_names_no_folder(tmp_path, capsys):
-    """The control for the lane's own managed folder: gc finds it through Git's list, inside this store's folder."""
+def test_gc_keeps_the_checkout_of_a_retired_lane_whose_row_names_no_folder(tmp_path, capsys):
+    """#841 round 2: gc finds the folder through Git's list, but a row naming no folder cannot prove it's the lane's."""
     from test_lanes import _assign_worktree, _repo
 
     root, base = _repo(tmp_path)
     first = Path(_assign_worktree(root, base, "first")["worktree_path"])
-    _update_row(Store(root), "first", status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED,
+    _update_row(Store(root), "first", status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING,
                 worktree_path=None, worktree_toplevel_canonical=None)
     capsys.readouterr()
 
     assert cli.main(["--root", str(root), "lane", "gc", "--delete", "--target", "HEAD", "--json"]) == 0
 
-    assert not first.exists()
+    assert first.exists()
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -5279,7 +5288,7 @@ def test_a_removal_never_deletes_a_store_made_inside_the_checkout(
         if command == "abandon":
             argv = ["lane", "abandon", "--id", selected]
         else:
-            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED)
+            _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING)
             argv = ["lane", "gc", "--delete", "--target", "HEAD", "--json"]
     kept = None
     if where != "none":
@@ -5347,7 +5356,7 @@ def _checkout_and_command(tmp_path, monkeypatch, command):
     checkout = Path(_assign_worktree(root, base, selected)["worktree_path"])
     if command == "abandon":
         return store, selected, checkout, ["lane", "abandon", "--id", selected]
-    _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_ABANDONED)
+    _update_row(store, selected, status=lanes.STATUS_ABANDONED, worktree_state=lanes.STATUS_CLEANUP_PENDING)
     return store, selected, checkout, ["lane", "gc", "--delete", "--target", "HEAD", "--json"]
 
 
@@ -5367,7 +5376,8 @@ def _checkout_and_command(tmp_path, monkeypatch, command):
 def test_a_removal_never_follows_a_directory_link_out_of_the_checkout(tmp_path, monkeypatch, capsys, command, kind):
     """A link or junction named like a store folder, and on Windows any directory link that leads out of the checkout,
     stops the removal (the checkout and what it leads to stay). The controls: a link that leads to a folder inside the
-    checkout, and no link at all, are removed as before."""
+    checkout is not refused as a link (an ignored one is kept by the ignored-files rule, #842), and no link at all is
+    removed as before."""
     store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
     independent = tmp_path.parent / f"{tmp_path.name}-independent"
     Store(independent).init(["lead"])  # a real, separate store
@@ -5393,9 +5403,14 @@ def test_a_removal_never_follows_a_directory_link_out_of_the_checkout(tmp_path, 
     said = shown.err + shown.out
     if command == "deliver":  # the delivery cleanup keeps its reason in the row (`lane status` shows it)
         said = lanes.load_lanes(store)["lanes"][selected].get("worktree_cleanup_error", "") or said
-    if kind in ("none", "link-inside"):
+    if kind == "none":
         assert not (checkout / ".git").exists()  # removed, as before
         assert "directory link" not in said
+    elif kind == "link-inside":
+        # The link rule lets a link that stays inside the checkout pass. The link lives in an ignored folder, so the
+        # ignored-files rule (#842) keeps the checkout and says so: that is not a link refusal.
+        assert "directory link" not in said
+        assert not (checkout / ".git").exists() or _IGNORED in said
     else:
         _assert_untouched(checkout)
         assert "holds a directory link" in said
@@ -6137,11 +6152,35 @@ def _prepared_copy_with_a_swap_ready(tmp_path, monkeypatch, seam):
     return store, lane_id, pending, own, victim, moved, state, artifact
 
 
+def _add_saved_leftover(store):
+    """#849 condition 5: beside the lane under test, a delivered lane whose cleanup stopped at a saved leftover (Git
+    said it removed the checkout, but its folder is still there). Returns the check that it was left as it is."""
+    folder = store.root / ".worktrees" / "left849"
+    folder.mkdir(parents=True)
+    (folder / "kept.txt").write_text("left behind", encoding="utf-8")
+    data = lanes.load_lanes(store)
+    data["lanes"]["left849"] = row = {
+        "lane_id": "left849",
+        "status": lanes.STATUS_DELIVERED,
+        "publish_pending": False,
+        "cleanup_pending": True,
+        "worktree_state": lanes.STATUS_CLEANUP_FAILED,
+        "worktree_path": str(folder),
+        "worktree_cleanup_error": f"Git reported the checkout removed, but its folder is still there: {folder}",
+    }
+    lanes.save_lanes(store, data)
+    return lambda: (folder / "kept.txt").exists() and lanes.load_lanes(store)["lanes"]["left849"] == row
+
+
+@pytest.mark.parametrize("leftover", [False, True], ids=["no-leftover", "saved-leftover"])
 @pytest.mark.parametrize("seam", ["inside-the-delete-call", "after-the-last-folder-check"])
-def test_a_swapped_prepared_folder_cannot_redirect_the_delete_of_a_committed_retry(tmp_path, monkeypatch, capsys, seam):
+def test_a_swapped_prepared_folder_cannot_redirect_the_delete_of_a_committed_retry(
+    tmp_path, monkeypatch, capsys, seam, leftover
+):
     store, lane_id, _pending, own, victim, moved, state, artifact = _prepared_copy_with_a_swap_ready(
         tmp_path, monkeypatch, seam
     )
+    kept = _add_saved_leftover(store) if leftover else (lambda: True)
     signed = artifact.read_bytes()
     capsys.readouterr()
 
@@ -6149,7 +6188,7 @@ def test_a_swapped_prepared_folder_cannot_redirect_the_delete_of_a_committed_ret
 
     assert state["calls"] >= 1, "the swap seam never ran"
     assert victim.read_text(encoding="utf-8") == "not part of any delivery\n"
-    assert artifact.read_bytes() == signed
+    assert artifact.read_bytes() == signed and kept()
     if seam == "after-the-last-folder-check":
         # the link is found when the folders are opened: nothing is deleted and the existing message says so
         assert state["swapped"] and (moved / own.name).exists()
@@ -6162,17 +6201,19 @@ def test_a_swapped_prepared_folder_cannot_redirect_the_delete_of_a_committed_ret
         assert state["swapped"] and not (moved / own.name).exists()
 
 
+@pytest.mark.parametrize("leftover", [False, True], ids=["no-leftover", "saved-leftover"])
 @pytest.mark.parametrize("seam", ["inside-the-delete-call", "after-the-last-folder-check"])
-def test_a_swapped_prepared_folder_cannot_redirect_the_direct_removal(tmp_path, monkeypatch, capsys, seam):
+def test_a_swapped_prepared_folder_cannot_redirect_the_direct_removal(tmp_path, monkeypatch, capsys, seam, leftover):
     """The other callers (rollback, a failed save, a competing delivery, a refused final check) ask the same remover."""
     store, _lane_id, pending, own, victim, moved, state, _artifact = _prepared_copy_with_a_swap_ready(
         tmp_path, monkeypatch, seam
     )
+    kept = _add_saved_leftover(store) if leftover else (lambda: True)
     capsys.readouterr()
 
     cli._lane_remove_prepared(store, pending)
 
-    assert state["calls"] >= 1
+    assert state["calls"] >= 1 and kept()
     assert victim.read_text(encoding="utf-8") == "not part of any delivery\n"
     if seam == "after-the-last-folder-check":
         assert "left in place" in capsys.readouterr().err
@@ -6440,10 +6481,10 @@ def test_a_cleanup_marker_that_deliver_reads_as_yes_is_not_called_unrepairable(t
 
     line = _status_line(store, capsys, lane_id)
     assert "cleanup_marker_corrupt" in line and "no command repairs this" not in line
-    assert "run `lane deliver` to remove the checkout" in line
+    assert "to remove the checkout" in line
     assert "first set cleanup_pending to `false`" in line and f"lanes.json lane {lane_id!r}" in line
     assert worktree.exists()
-    assert cli.main(deliver) == 0  # the named step does what it says
+    assert cli.main(["--root", str(store.root), "lane", *_printed_deliver(line, lane_id)]) == 0  # run as printed
     assert not worktree.exists()
     assert lanes.load_lanes(store)["lanes"][lane_id]["cleanup_pending"] is False
 
@@ -6557,3 +6598,543 @@ def test_852_a_fresh_delivery_whose_row_names_its_own_checkout_with_root_is_publ
     row = lanes.load_lanes(store)["lanes"]["lane852"]
     assert row["status"] == lanes.STATUS_DELIVERED and row["publish_pending"] is False
     assert not checkout.exists()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# #842 + #856 (B, plan round 7): a lane removal refuses a checkout that holds what Git does not track: files Git ignores
+# (`git status` never lists them, and Git's `worktree remove` deletes them with the checkout) and another checkout
+# inside it. One rule with `worktree release` and the janitor; the refusal sits in #790's removal guard that every lane
+# removal ends in. Rebuilt from the reviewed red tests d1aceada, acac4771 and 4101dfab on #849.
+# ---------------------------------------------------------------------------------------------------------------------
+
+_IGNORED = "that Git would delete with it"  # B's refusal: "the checkout holds 2 ignored items that Git would delete..."
+_MOVE = "Move or delete them, then run the command again"
+_INNER = "another checkout"  # point 1: "the checkout holds another checkout at `build/lane-2`, ..."
+
+
+def _ignore_in_every_checkout(checkout: Path, *patterns: str) -> None:
+    """Ignore patterns every checkout of the repository shares (`info/exclude`), changing no tracked file."""
+    from test_lanes import _git
+
+    common = Path(_git(checkout, "rev-parse", "--git-common-dir").strip())
+    exclude = (common if common.is_absolute() else checkout / common) / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    with exclude.open("a", encoding="utf-8") as handle:
+        handle.write("".join(f"{pattern}\n" for pattern in patterns))
+
+
+def _removal_text(store, selected, command, shown) -> str:
+    said = shown.err + shown.out
+    if command == "deliver":  # the delivery keeps its reason in the row too
+        said += lanes.load_lanes(store)["lanes"][selected].get("worktree_cleanup_error", "") or ""
+    return said
+
+
+def _gc_item(shown, selected) -> dict:
+    return next(row for row in json.loads(shown.out)["items"] if row["lane_id"] == selected)
+
+
+_IGNORED_PLANTS = {
+    "file": "settings.local",                              # ignored by the shared exclude file
+    "in-ignored-folder": ".worktrees/old-run/build.txt",   # inside a folder the repository's .gitignore ignores
+}
+
+
+@pytest.mark.parametrize("command", ["abandon", "deliver", "gc"])
+@pytest.mark.parametrize("plant", sorted(_IGNORED_PLANTS))
+def test_842_a_lane_removal_refuses_a_checkout_that_holds_an_ignored_file(tmp_path, monkeypatch, capsys, command,
+                                                                          plant):
+    store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    _ignore_in_every_checkout(checkout, "*.local")
+    kept = checkout / _IGNORED_PLANTS[plant]
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text("only copy\n", encoding="utf-8")
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert kept.read_text(encoding="utf-8") == "only copy\n"
+    said = _removal_text(store, selected, command, shown)
+    named = _IGNORED_PLANTS[plant].split("/")[0]  # point 3: an ignored folder is named as the folder (`.worktrees/`)
+    assert re.search(r"holds 1 ignored item\b", said) and _IGNORED in said and named in said, said
+    assert _MOVE in said
+    if command == "gc":
+        item = _gc_item(shown, selected)
+        assert item["worktree_remove_safe"] is False and _IGNORED in item["worktree_reason"]
+        assert item["reason"] == item["worktree_reason"], item  # six, point 6: the same words, no removal advice
+    if command == "deliver":  # said now, not only saved for `lane status`; the delivery itself stays finished
+        assert _IGNORED in shown.err
+        row = lanes.load_lanes(store)["lanes"][selected]
+        assert row["status"] == lanes.STATUS_DELIVERED and row["cleanup_pending"] is True
+
+
+@pytest.mark.parametrize("command", ["abandon", "deliver", "gc"])
+def test_842_a_lane_removal_still_removes_a_checkout_with_no_ignored_files(tmp_path, monkeypatch, capsys, command):
+    """The control: the same set-up and the same ignore rules, nothing ignored in the checkout."""
+    store, _selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    _ignore_in_every_checkout(checkout, "*.local")
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    assert not checkout.exists()
+
+
+@pytest.mark.parametrize("command", ["abandon", "gc"])
+def test_842_a_file_hidden_by_a_rule_that_ignores_everything_is_still_refused(tmp_path, monkeypatch, capsys, command):
+    """A committed .gitignore of `*` hides every new file from `git status`; the ignored listing still names it."""
+    from test_lanes import _commit
+
+    store, _selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    _commit(checkout, ".gitignore", "*\n!.gitignore\n")
+    kept = checkout / "anything.txt"
+    kept.write_text("only copy\n", encoding="utf-8")
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert kept.read_text(encoding="utf-8") == "only copy\n"
+    assert _IGNORED in shown.err + shown.out and "anything.txt" in shown.err + shown.out
+
+
+@pytest.mark.parametrize("command", ["abandon", "deliver", "gc"])
+@pytest.mark.parametrize("held", [".env", "settings.local"])
+def test_842_a_file_hidden_inside_a_nested_git_folder_is_kept(tmp_path, monkeypatch, capsys, command, held):
+    """Git lists nothing inside a folder named `.git`, so neither `git status` nor the ignored listing sees what it
+    holds, a `.env` or an ordinary file. Any `.git` below the checkout's own keeps the checkout, named (point 1)."""
+    store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    kept = checkout / ".worktrees" / "inner" / ".git" / held
+    kept.parent.mkdir(parents=True)
+    kept.write_text("only copy", encoding="utf-8")
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert kept.read_text(encoding="utf-8") == "only copy"
+    said = _removal_text(store, selected, command, shown)
+    assert _INNER in said and ".worktrees/inner" in said.replace("\\", "/"), said
+    if command == "gc":
+        item = _gc_item(shown, selected)
+        assert item["worktree_remove_safe"] is False and _INNER in item["worktree_reason"]
+
+
+@pytest.mark.parametrize("symbol", ["\U0001f642", "\u00e9t\u00e9"])
+def test_856_an_ignored_file_with_a_name_outside_the_code_page_is_kept_and_named(tmp_path, monkeypatch, capsys,
+                                                                                  symbol):
+    """Git writes names in UTF-8; a listing read with a Windows code page garbles them (or cannot be read at all)."""
+    from agenttalk import janitor
+
+    store, _selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, "abandon")
+    _ignore_in_every_checkout(checkout, "*.local")
+    kept = checkout / f"memo-{symbol}.local"
+    kept.write_text("only copy", encoding="utf-8")
+    real_run = janitor.subprocess.run
+
+    def as_the_code_page_reads(*args, **kwargs):
+        if kwargs.get("text") and not kwargs.get("encoding"):
+            kwargs["encoding"] = "cp1252"
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(janitor.subprocess, "run", as_the_code_page_reads)
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert kept.read_text(encoding="utf-8") == "only copy"
+    assert kept.name in shown.err + shown.out
+
+
+@pytest.mark.parametrize("command", ["abandon", "deliver", "gc"])
+def test_842_a_checkout_whose_ignored_files_cannot_be_listed_is_kept(tmp_path, monkeypatch, capsys, command):
+    from agenttalk import janitor
+
+    store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    real = janitor._run_git_checked
+
+    def listing_fails(repo, *args, **kwargs):
+        if args and args[0] == "ls-files" and "--ignored" in args:
+            raw = kwargs.get("raw")
+            return 128, (b"" if raw else ""), (b"fatal: injected failure" if raw else "fatal: injected failure")
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(janitor, "_run_git_checked", listing_fails)
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    said = _removal_text(store, selected, command, shown)
+    assert "could not check ignored files" in said and "injected failure" in said, said
+
+
+def test_842_a_link_in_the_checkout_is_never_followed_out_of_it(tmp_path, monkeypatch, capsys):
+    """An ignored directory link to a folder outside the checkout: nothing outside is read for the listing or removed.
+    On Windows the link rule refuses first; elsewhere the ignored rule names the link itself, never a file behind it."""
+    store, _selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, "abandon")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "behind-the-link.txt").write_text("outside data\n", encoding="utf-8")
+    (outside / ".env").write_text("outside secret\n", encoding="utf-8")
+    (checkout / ".worktrees").mkdir()                      # a folder the repository's .gitignore ignores
+    _link_directory(checkout / ".worktrees" / "out", outside)
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    said = shown.err + shown.out
+    _assert_untouched(checkout)
+    assert (outside / "behind-the-link.txt").read_text(encoding="utf-8") == "outside data\n"
+    assert (outside / ".env").read_text(encoding="utf-8") == "outside secret\n"
+    assert "behind-the-link.txt" not in said and "protected worktree content" not in said
+    assert "holds a directory link" in said or _IGNORED in said
+
+
+@pytest.mark.parametrize(
+    "made",
+    [
+        pytest.param("nested/.git/.env", id="nested-git-folder-holding-an-env-file"),
+        pytest.param("nested/.git/settings.local", id="nested-git-folder-holding-an-ordinary-file"),
+        pytest.param(".env", id="ignored-env-file-at-the-root"),
+        pytest.param("settings.local", id="ignored-file-at-the-root"),
+    ],
+)
+def test_856_a_failed_assign_keeps_files_a_hook_made_that_git_does_not_list(tmp_path, monkeypatch, capsys, made):
+    """A failed `lane assign` (a real post-checkout hook writes the file, then fails) removes nothing since #848 and
+    prints the steps by hand, which warn that removing the checkout deletes ignored files."""
+    import sys
+
+    from test_lanes import _branch, _repo
+
+    root, base = _repo(tmp_path)
+    (root / ".git" / "info").mkdir(parents=True, exist_ok=True)
+    (root / ".git" / "info" / "exclude").write_text(".env\n*.local\n", encoding="utf-8")
+    hook = root / ".git" / "hooks" / "post-checkout"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    python = Path(sys.executable).as_posix()
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'"{python}" -c "import sys; from pathlib import Path; p = Path(\'{made}\'); '
+        "p.parent.mkdir(parents=True, exist_ok=True); p.write_text('secret'); sys.exit(1)\"\n",
+        encoding="utf-8", newline="\n",
+    )
+    hook.chmod(0o755)
+    capsys.readouterr()
+
+    rc = cli.main([
+        "--root", str(root), "lane", "assign", "--id", "hooked", "--from", "lead", "--assignee", "dev",
+        "--domain", "core", "--base", base, "--target", _branch(root), "--path", "src/core",
+        "--worktrees-root", str(root / ".worktrees"),
+    ])
+
+    shown = capsys.readouterr()
+    assert rc == 2
+    kept = list((root / ".worktrees").glob(f"hooked-*/{made}"))
+    assert kept, f"the failed assign deleted a file the hook made: {shown.err!r}"
+    assert kept[0].read_text(encoding="utf-8") == "secret"
+    assert "nothing was removed" in shown.err, shown.err
+
+
+# --- the maintainers' point 1: a lane inside another lane -------------------------------------------------------------
+
+
+def _lane_inside(tmp_path, monkeypatch, command):
+    """Lane 1's own checkout and its removing command, with lane 2's checkout made inside lane 1's ignored `build/`
+    folder (`--worktrees-root` there) and an unsaved file in lane 2: (store, outer, inner, unsaved, argv)."""
+    from test_lanes import _branch, _git, _run_raw
+
+    store, selected, outer, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    _ignore_in_every_checkout(outer, "build/")
+    root = store.root
+    base = _git(root, "rev-parse", _branch(root)).strip()
+    assert _run_raw([
+        "lane", "assign", "--id", "inner", "--from", "lead", "--assignee", "dev2", "--domain", "core",
+        "--base", base, "--target", _branch(root), "--path", "src/other", "--worktrees-root", str(outer / "build"),
+    ], root) == 0
+    inner = Path(lanes.load_lanes(store)["lanes"]["inner"]["worktree_path"])
+    assert inner.is_relative_to(outer / "build")
+    unsaved = inner / "unsaved.txt"
+    unsaved.write_text("lane 2's only copy\n", encoding="utf-8")
+    return store, selected, outer, inner, unsaved, argv
+
+
+@pytest.mark.parametrize("command", ["abandon", "deliver", "gc-dry-run", "gc"])
+def test_842_point_1_a_lane_removal_keeps_a_checkout_that_holds_another_lanes_checkout(
+    tmp_path, monkeypatch, capsys, command
+):
+    """The maintainers' reproduction (0.110.0): removing lane 1's checkout deleted lane 2's checkout inside it."""
+    from test_lanes import _git
+
+    store, selected, outer, inner, unsaved, argv = _lane_inside(tmp_path, monkeypatch, command.replace("-dry-run", ""))
+    if command == "gc-dry-run":
+        argv = [part for part in argv if part != "--delete"]
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(outer, inner)
+    assert unsaved.read_text(encoding="utf-8") == "lane 2's only copy\n"
+    assert lanes.load_lanes(store)["lanes"]["inner"]["status"] == lanes.STATUS_ACTIVE
+    _git(inner, "status", "--porcelain")  # lane 2's checkout still works
+    said = _removal_text(store, selected, command.replace("-dry-run", ""), shown)
+    where = os.path.relpath(inner, outer).replace("\\", "/")
+    assert _INNER in said and where in said.replace("\\", "/"), said
+    if command.startswith("gc"):
+        item = _gc_item(shown, selected)
+        assert item["worktree_remove_safe"] is False and _INNER in item["worktree_reason"]
+        assert item["reason"] == item["worktree_reason"], item  # six, point 6: the same words, no removal advice
+
+
+# --- point 3: what counts as a cache is read from each file's full path -----------------------------------------------
+
+
+def _abandon_with(tmp_path, monkeypatch, capsys, files: dict[str, str]):
+    store, _selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, "abandon")
+    _ignore_in_every_checkout(checkout, "pkg/", "node_modules/", "*.local", "*.pyc", "x.egg-info")
+    for name, text in files.items():
+        (checkout / name).parent.mkdir(parents=True, exist_ok=True)
+        (checkout / name).write_text(text, encoding="utf-8")
+    capsys.readouterr()
+    cli.main(["--root", str(store.root), *argv])
+    shown = capsys.readouterr()
+    return checkout, shown.err + shown.out
+
+
+def test_842_point_3_a_cache_folder_alone_is_removed(tmp_path, monkeypatch, capsys):
+    """`pkg/__pycache__/only.pyc` alone shows as `pkg/` in Git's folder form; it is a cache, so the checkout goes."""
+    from agenttalk import janitor
+
+    checkout, said = _abandon_with(tmp_path, monkeypatch, capsys, {"pkg/__pycache__/only.pyc": "cache"})
+    assert not checkout.exists(), said
+    probe = tmp_path / "probe"
+    (probe / "pkg" / "__pycache__").mkdir(parents=True)
+    (probe / "pkg" / "__pycache__" / "only.pyc").write_text("cache", encoding="utf-8")
+    from test_lanes import _git
+
+    _git(probe, "init", "-q")
+    (probe / ".git" / "info" / "exclude").write_text("pkg/\n", encoding="utf-8")
+    assert janitor.ignored_worktree_keep_reason(probe) is None
+
+
+def test_842_point_3_a_cache_folder_beside_an_ignored_file_names_the_folder_once(tmp_path, monkeypatch, capsys):
+    checkout, said = _abandon_with(tmp_path, monkeypatch, capsys,
+                                   {"pkg/__pycache__/only.pyc": "cache", "pkg/notes.txt": "only copy"})
+    _assert_untouched(checkout)
+    assert (checkout / "pkg" / "notes.txt").read_text(encoding="utf-8") == "only copy"
+    assert re.search(r"holds 1 ignored item\b", said) and "pkg/" in said and "(a folder)" in said, said
+
+
+def test_842_point_3_a_large_ignored_folder_and_a_file_make_one_short_line(tmp_path, monkeypatch, capsys):
+    files = {f"node_modules/m{number}/index.js": "x" for number in range(500)}
+    files["settings.local"] = "only copy"
+    checkout, said = _abandon_with(tmp_path, monkeypatch, capsys, files)
+    _assert_untouched(checkout)
+    line = next((text for text in said.splitlines() if _IGNORED in text), "")
+    assert "holds 2 ignored items" in line and "node_modules/" in line and "settings.local" in line, said
+    assert len(line) < 300, line
+
+
+def test_842_point_3_a_top_level_file_named_like_a_cache_folder_is_kept(tmp_path, monkeypatch, capsys):
+    checkout, said = _abandon_with(tmp_path, monkeypatch, capsys, {"x.egg-info": "only copy"})
+    _assert_untouched(checkout)
+    assert "x.egg-info" in said and _IGNORED in said, said
+
+
+# --- the removal paths: gc's last look, gc's row, and a refused delivery clean-up -------------------------------------
+
+
+def test_842_gc_delete_looks_again_at_the_removal_for_a_file_made_after_its_preview(tmp_path, monkeypatch, capsys):
+    """zteam: an ignored file that appears after gc's preview is found by the last check before the removal."""
+    store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, "gc")
+    _ignore_in_every_checkout(checkout, "*.local")
+    real = cli._lane_worktree_remove_safe
+    late = checkout / "late.local"
+
+    def preview_then_write(*args, **kwargs):
+        answer = real(*args, **kwargs)
+        late.write_text("only copy", encoding="utf-8")
+        return answer
+
+    monkeypatch.setattr(cli, "_lane_worktree_remove_safe", preview_then_write)
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert late.read_text(encoding="utf-8") == "only copy"
+    assert "late.local" in shown.err + shown.out
+
+
+def test_842_gc_delete_leaves_the_lane_row_as_it_was_after_a_refusal(tmp_path, monkeypatch, capsys):
+    """gc writes "removal started" before it calls Git; when the guard refuses for an ignored file, gc puts the row it
+    read back, so the row's bytes are unchanged and the next `lane gc --delete` can try again."""
+    store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, "gc")
+    _ignore_in_every_checkout(checkout, "*.local")
+    (checkout / "settings.local").write_text("only copy", encoding="utf-8")
+    before = json.dumps(lanes.load_lanes(store)["lanes"][selected], sort_keys=True)
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert json.dumps(lanes.load_lanes(store)["lanes"][selected], sort_keys=True) == before
+    assert _IGNORED in _gc_item(shown, selected)["worktree_reason"]
+
+
+def test_842_gc_delete_keeps_a_checkout_with_an_ignored_file_while_no_claim_is_held(tmp_path, monkeypatch, capsys):
+    """With the lane's occupancy claim free (nothing runs in it), the ignored file alone keeps the checkout."""
+    store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, "gc")
+    _ignore_in_every_checkout(checkout, "*.local")
+    (checkout / "settings.local").write_text("only copy", encoding="utf-8")
+    assert lane_occupancy.peek(store, selected) is None  # free: nothing runs in the lane
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert (checkout / "settings.local").read_text(encoding="utf-8") == "only copy"
+    item = _gc_item(shown, selected)
+    assert item["worktree_remove_safe"] is False and "settings.local" in item["worktree_reason"]
+
+
+# --- 4101dfab: whatever carries the ignore rule -----------------------------------------------------------------------
+
+_NOTES = "experiment-notes.log"
+
+
+def _ignore_everything_from_home(tmp_path, monkeypatch) -> None:
+    """(1) HOME-trust: the user's own Git settings (HOME, and USERPROFILE on Windows) name an excludes file holding `*`,
+    so every new file in every checkout is ignored, with no setting in the repository itself."""
+    home = tmp_path / "home"
+    home.mkdir()
+    excludes = home / "global-excludes"
+    excludes.write_text("*\n", encoding="utf-8")
+    (home / ".gitconfig").write_text(f"[core]\n\texcludesFile = {excludes.as_posix()}\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+
+
+def _ignore_logs_in_a_committed_gitignore(checkout: Path) -> None:
+    """(2) A committed .gitignore (`*.log`), no environment carrier."""
+    from test_lanes import _commit
+
+    _commit(checkout, ".gitignore", ".agenttalk/\n.worktrees/\n*.log\n")
+
+
+def _ignore_logs_from_a_second_store(store: Store, tmp_path: Path) -> None:
+    """(3) A second store shares the repository (a linked checkout of it, with its own .agenttalk); the rule that hides
+    the file comes from its side, through the repository's shared exclude file."""
+    from test_lanes import _git
+
+    second = tmp_path / "second-store"
+    _git(store.root, "worktree", "add", "-q", "-b", "second-store", str(second))
+    Store(second).init(["lead", "dev"])
+    _ignore_in_every_checkout(second, "experiment-*.log")
+
+
+@pytest.mark.parametrize(
+    "carrier, command",
+    [(carrier, command) for carrier in ("home-excludes-file", "committed-gitignore", "second-store")
+     for command in ("abandon", "deliver", "gc") if (carrier, command) != ("committed-gitignore", "deliver")],
+)  # a committed .gitignore through the delivery clean-up: its own test below (the rule must be in the delivered commit)
+def test_842_a_new_ignored_file_is_kept_whatever_carries_the_ignore_rule(tmp_path, monkeypatch, capsys, command,
+                                                                         carrier):
+    from test_lanes import _git
+
+    store, selected, checkout, argv = _checkout_and_command(tmp_path, monkeypatch, command)
+    if carrier == "home-excludes-file":
+        _ignore_everything_from_home(tmp_path, monkeypatch)
+    elif carrier == "committed-gitignore":
+        _ignore_logs_in_a_committed_gitignore(checkout)
+    else:
+        _ignore_logs_from_a_second_store(store, tmp_path)
+    kept = checkout / _NOTES
+    kept.write_text("only copy\n", encoding="utf-8")
+    assert _NOTES not in _git(checkout, "status", "--porcelain", "--untracked-files=all")  # status never shows it
+    capsys.readouterr()
+
+    cli.main(["--root", str(store.root), *argv])
+
+    shown = capsys.readouterr()
+    _assert_untouched(checkout)
+    assert kept.read_text(encoding="utf-8") == "only copy\n"
+    said = _removal_text(store, selected, command, shown)
+    assert _NOTES in said and (_IGNORED in said or "core.excludesFile" in said), said  # #962 may refuse first
+
+
+def test_842_the_delivery_clean_up_keeps_a_file_hidden_by_a_committed_gitignore(tmp_path, capsys):
+    """(2) through the delivery clean-up: the lane's delivered commit carries the .gitignore (`*.log`, inside its own
+    path), so the checkout after publication is exactly what was delivered, and the clean-up meets the file."""
+    from test_lanes import _assign_worktree, _commit, _git, _repo, _run_raw
+
+    root, base = _repo(tmp_path)
+    checkout = Path(_assign_worktree(root, base, "logs")["worktree_path"])
+    _commit(checkout, "src/core/.gitignore", "*.log\n")
+    _commit(checkout, "src/core/a.py", "base\ndelivered\n")
+    kept = checkout / "src" / "core" / _NOTES
+    kept.write_text("only copy\n", encoding="utf-8")
+    assert _NOTES not in _git(checkout, "status", "--porcelain", "--untracked-files=all")
+    capsys.readouterr()
+
+    assert _run_raw(["lane", "deliver", "--id", "logs", "--from", "dev"], root) == 0
+
+    shown = capsys.readouterr()
+    row = lanes.load_lanes(Store(root))["lanes"]["logs"]
+    assert row["status"] == lanes.STATUS_DELIVERED and row["cleanup_pending"] is True
+    _assert_untouched(checkout)
+    assert kept.read_text(encoding="utf-8") == "only copy\n"
+    said = shown.err + shown.out
+    assert _IGNORED in said and _NOTES in said, said
+
+
+@pytest.mark.parametrize("carrier", ["home-excludes-file", "committed-gitignore"])
+def test_842_a_failed_assign_keeps_a_new_ignored_file(tmp_path, monkeypatch, capsys, carrier):
+    """A failed `lane assign` (a real post-checkout hook writes the file, then fails) removes nothing since #848."""
+    import sys
+
+    from test_lanes import _branch, _commit, _repo
+
+    root, base = _repo(tmp_path)
+    if carrier == "home-excludes-file":
+        _ignore_everything_from_home(tmp_path, monkeypatch)
+    else:
+        base = _commit(root, ".gitignore", ".agenttalk/\n.worktrees/\n*.log\n")
+    hook = root / ".git" / "hooks" / "post-checkout"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    python = Path(sys.executable).as_posix()
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'"{python}" -c "import sys; from pathlib import Path; Path(\'{_NOTES}\').write_text(\'only copy\'); '
+        'sys.exit(1)"\n',
+        encoding="utf-8", newline="\n",
+    )
+    hook.chmod(0o755)
+    capsys.readouterr()
+
+    rc = cli.main([
+        "--root", str(root), "lane", "assign", "--id", "hooked", "--from", "lead", "--assignee", "dev",
+        "--domain", "core", "--base", base, "--target", _branch(root), "--path", "src/core",
+        "--worktrees-root", str(root / ".worktrees"),
+    ])
+
+    shown = capsys.readouterr()
+    assert rc == 2
+    kept = list((root / ".worktrees").glob(f"hooked-*/{_NOTES}"))
+    assert kept, f"the failed assign deleted the ignored file the hook made: {shown.err!r}"
+    assert kept[0].read_text(encoding="utf-8") == "only copy"
+    assert "nothing was removed" in shown.err, shown.err

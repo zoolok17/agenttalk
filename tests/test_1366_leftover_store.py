@@ -28,6 +28,10 @@ SAYS = {
     (False, "store-deep"): UNLISTED_KEPT + ".agenttalk",
     (False, "env-file"): UNLISTED_KEPT + ".env",
     (False, "unreadable"): "refusing to remove",
+    # #842 point 4 (B): a folder in .worktrees that Git does not list and that has no .git is kept for a person to look
+    # at, whatever it holds (zteam: keeping ordinary unknown folders there is what we want).
+    (False, "link-out"): "has no .git file",
+    (False, "ordinary"): "has no .git file",
 }
 STORES = {"store-top": ".agenttalk/records", "store-deep": "a/b/.AgentTalk/records", "env-file": "a/.env"}
 
@@ -107,7 +111,7 @@ def test_leftover_table(listed, content, apply, cfg, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("when", ["after-the-list", "at-the-delete"])
 def test_a_store_made_after_the_list_keeps_the_folder(cfg, monkeypatch, when):
-    folder = _folder(cfg, listed=False)
+    folder = _folder(cfg, listed := when == "at-the-delete")  # #842 point 4 keeps an unlisted one at the first look
     report = janitor.build_report(cfg)
 
     def make_store():
@@ -119,7 +123,7 @@ def test_a_store_made_after_the_list_keeps_the_folder(cfg, monkeypatch, when):
         real = janitor._checkouts_changed
         monkeypatch.setattr(janitor, "_checkouts_changed", lambda *args: (make_store(), real(*args))[1])
     text = janitor.apply(cfg, report)
-    assert (folder / ".agenttalk").is_dir() and (folder / "notes.txt").is_file(), text
+    assert (folder / ".agenttalk").is_dir() and (folder / (".git" if listed else "notes.txt")).exists(), text
     assert "REFUSED (kept)" in text and UNLISTED_KEPT in text, text
 
 
@@ -193,7 +197,7 @@ def test_a_scratch_folder_with_a_store_is_still_swept(cfg):
 
 
 def test_a_delete_that_fails_part_way_does_not_send_a_person_to_a_store(cfg, monkeypatch):
-    folder = _folder(cfg, listed=False)
+    folder = _folder(cfg, listed=True)  # #842 point 4: an unlisted one is kept before any delete
     report = janitor.build_report(cfg)
 
     def fails_and_leaves_a_store(path):

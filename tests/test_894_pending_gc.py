@@ -31,13 +31,16 @@ def test_interrupted_delivery_checkout_survives_gc(tmp_path, monkeypatch, capsys
         row = lanes.load_lanes(store)["lanes"]["pending-894"]
         print(f"recover_exit={recover_code}; status={row['status']}; checkout_exists={worktree.exists()}")
     assert code == 0 and present, "gc removed a checkout while its delivery was unfinished"
-    assert ("Run `lane status`, then `lane recover --id <lane> --reason <why>`, then `lane deliver` or "
-            "`lane abandon`. If `recover` refuses, run `lane deliver`.") in output.err
+    assert ("Run `lane status`, then `lane recover --id <lane> --reason <why>`, then `lane deliver --id pending-894 "
+            "--from <you>` or `lane abandon --id <lane>`. If `recover` refuses, run "
+            "`lane deliver --id pending-894 --from <you>`."
+            ) in output.err
     assert _git_rc(root, "show-ref", "--verify", "refs/heads/lane/pending-894").returncode == 0
 
 
 @pytest.mark.parametrize("marker", ["absent", "complete"])
-def test_finished_legacy_and_complete_checkouts_can_still_be_removed(tmp_path, marker):
+def test_a_finished_checkout_is_removed_and_one_without_the_publication_entry_is_kept(tmp_path, marker):
+    """A record without the publication entry is kept, as `lane status` (recover) and abandon read it (case D)."""
     root, base = _repo(tmp_path)
     lane = _assign_worktree(root, base, "finished-894")
     worktree = Path(lane["worktree_path"])
@@ -52,7 +55,7 @@ def test_finished_legacy_and_complete_checkouts_can_still_be_removed(tmp_path, m
         row.pop("publish_pending", None)
     lanes.save_lanes(store, data)
     assert _run_raw(["lane", "gc", "--delete"], root) == 0
-    assert not worktree.exists()
+    assert worktree.exists() is (marker == "absent")
 
 
 @pytest.mark.parametrize("marker", [{"pending": True}, {}, None, 0, True, "broken"])
@@ -179,7 +182,7 @@ def test_janitor_and_gc_keep_a_real_interrupted_delivery(tmp_path, monkeypatch, 
     assert checkout.exists() and "lane" in release_output.lower()
     assert _run_raw(["lane", "gc", "--delete"], root) == 0
     reason = capsys.readouterr().err
-    assert "lane deliver --id" not in reason
+    assert "`lane deliver --id interrupted428 --from <you>`" in reason  # the whole step (maintainers' read, C)
     assert "then run `lane gc` again" not in reason
     assert "`lane status`" in reason
     assert _run_raw(shlex.split("lane status"), root) == 0

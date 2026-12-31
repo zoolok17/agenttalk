@@ -329,10 +329,17 @@ def _run_git_checked(repo: Path, *args: str, raw: bool = False) -> tuple[int | N
     git = shutil.which("git")
     if git is None:
         return None, "", "git is not resolvable"
-    result = subprocess.run(  # nosec B603 - resolved executable, argv list
-        [git, "-C", str(repo), *args],
-        capture_output=True, text=not raw, check=False,
-    )
+    try:  # #856: Git writes UTF-8, so its text is read as UTF-8, never with the console's code page
+        result = subprocess.run(  # nosec B603 - resolved executable, argv list
+            [git, "-C", str(repo), *args],
+            capture_output=True, text=not raw, check=False,
+            **({} if raw else {"encoding": "utf-8", "errors": "surrogateescape"}),  # never a decoding error in a thread
+        )
+        if not raw:  # a byte that is not UTF-8 makes the answer unknown, and is shown as \xe9 in the error text
+            result.stdout.encode("utf-8")
+            result.stderr = result.stderr.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+    except UnicodeError as exc:  # never "git is not resolvable": Git ran, and its answer could not be read
+        return None, b"" if raw else "", f"Git's answer could not be read as UTF-8 ({exc})"
     return result.returncode, result.stdout, result.stderr
 
 
@@ -346,7 +353,7 @@ def _run_git(repo: Path, *args: str) -> str:
 
 def get_registered_worktrees(repo: Path) -> list[Path]:
     """The old best-effort reader, kept only as the text reader that the strict one replaced: it returns `[]` when git
-    is unresolvable or fails, and it reads Git's text with the console's encoding. Nothing in the janitor or doctor
+    is unresolvable or fails, and it reads Git's text as UTF-8. Nothing in the janitor or doctor
     decides, counts or warns on it any more (#901): they go by `_strict_listing`, which tells a failure from "none".
     Under a store fence, Git's registration files are fenced first (`_fence_registrations`); when that refuses or
     fails, Git is not asked and the answer is `[]`, as for a failed listing."""
@@ -380,7 +387,7 @@ def _find_git_entries(root: Path) -> tuple[list[Path], bool]:
         return found, True
     unlistable = False
     for entry in entries:
-        if entry.name == ".git":
+        if entry.name.casefold() == ".git":  # Windows finds `.git` in any spelling
             found.append(entry)
             continue
         if is_link_like(entry):
@@ -429,39 +436,69 @@ def _contains_worktree(candidate: Path, worktree: Path) -> bool:
     return candidate.resolve() in (physical_worktree, *physical_worktree.parents)
 
 
-def _protected_worktree_content(root: Path) -> str | None:
+def _protected_worktree_content(root: Path, own_git: Path | None = None, checkouts: bool = True) -> str | None:
+    """The first `.env` or `.agenttalk` entry, or any `.git` entry (a folder or a file, any letter case) below the
+    checkout's own, as a reason, or None. Links are not descended into. Only the checkout root's own `.git` is skipped:
+    Git lists nothing inside a nested one, and removing the checkout deletes another checkout (#842 point 1).
+    `checkouts=False` skips every `.git`, as before: a sweep candidate's checkouts are judged one by one."""
+    own_git = own_git or root / ".git"
     entries, error = _safe_iterdir(root)
     if error:
         return f"could not check worktree contents: {error[1]}"
     for entry in entries:
         if entry.name.casefold() in {".agenttalk", ".env"}:
             return f"protected worktree content: {entry.name}"
-        if entry.name == ".git" or is_link_like(entry):
+        if checkouts and entry != own_git and entry.name.casefold() == ".git":
+            where = entry.parent.relative_to(own_git.parent).as_posix()
+            return f"another checkout inside: {where} (a nested repository)"
+        if entry == own_git or (not checkouts and entry.name == ".git") or is_link_like(entry):
             continue
         if entry.is_dir():
-            reason = _protected_worktree_content(entry)
+            reason = _protected_worktree_content(entry, own_git, checkouts)
             if reason:
                 return reason
     return None
 
 
-def ignored_worktree_keep_reason(worktree: Path) -> str | None:
-    """Keep ignored work unless every entry belongs to a known cache directory."""
+def _ignored_listing(worktree: Path, *more: str) -> tuple[list[str], str | None]:
+    """Git's list of ignored entries, read from its bytes as UTF-8 (#856), or a failure text."""
+    rc, out, err = _run_git_checked(worktree, "ls-files", "--others", "--ignored", "--exclude-standard", "-z", *more,
+                                    raw=True)
+    err = err.decode("utf-8", "replace") if isinstance(err, bytes) else err or ""
+    if rc != 0 or not isinstance(out, bytes):
+        why = err.strip() or (f"Git failed with exit code {rc}" if rc else "Git gave no list")
+        return [], f"could not check ignored files: {why}"
+    if out and (not out.endswith(b"\0") or out.startswith(b"\0") or b"\0\0" in out):  # -z ends each entry with one NUL
+        return [], "could not check ignored files: Git's list was not in the expected form"
+    try:
+        return [name for name in out.decode("utf-8").split("\0") if name], None
+    except UnicodeDecodeError as exc:
+        return [], f"could not check ignored files: Git's list could not be read as UTF-8 ({exc})"
+
+
+def ignored_worktree_findings(worktree: Path) -> tuple[list[str], str | None]:
+    """The one rule for what a checkout holds that Git does not track, as `(names, failure)` (#842): worktree release,
+    the janitor and the lane removals all ask it. `failure` is protected content, another checkout inside, or a list
+    that could not be read; `names` are the ignored entries outside cache folders, a folder named as Git's folder form
+    gives it (`node_modules/`). The caches are judged on every file's full path first (point 3): in the folder form,
+    `pkg/__pycache__/only.pyc` alone shows as `pkg/`."""
     protected = _protected_worktree_content(worktree)
     if protected:
-        return f"ignored or unignored {protected}"
-    rc, out, err = _run_git_checked(worktree, "ls-files", "--others", "--ignored",
-                                     "--exclude-standard", "-z")
-    if rc != 0:
-        return f"could not check ignored files: {err.strip()}"
-    for name in out.split("\0"):
-        if not name:
-            continue
-        parts = Path(name).parts
-        cache = any(_matches_any(p, list(IGNORED_CACHE_DIR_PATTERNS)) for p in parts[:-1])
-        if not cache:
-            return f"ignored content is not disposable: {name}"
-    return None
+        return [], protected if protected.startswith("another") else f"ignored or unignored {protected}"
+    files, failure = _ignored_listing(worktree)
+    caches = list(IGNORED_CACHE_DIR_PATTERNS)
+    kept = [name for name in files if not any(_matches_any(part, caches) for part in name.split("/")[:-1])]
+    if failure or not kept:
+        return [], failure
+    entries, failure = _ignored_listing(worktree, "--directory", "--no-empty-directory")
+    named = [e for e in entries if any(f == e or (e.endswith("/") and f.startswith(e)) for f in kept)]
+    return ([], failure) if failure else (named or kept, None)
+
+
+def ignored_worktree_keep_reason(worktree: Path) -> str | None:
+    """Keep ignored work unless every entry belongs to a known cache directory."""
+    names, failure = ignored_worktree_findings(worktree)
+    return failure or (f"ignored content is not disposable: {names[0]}" if names else None)
 
 
 def is_dirty_worktree(path: Path) -> bool:
@@ -483,7 +520,8 @@ def is_dirty_worktree(path: Path) -> bool:
 
 
 def worktree_branch(path: Path) -> str | None:
-    out = _run_git(path, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    rc, out, _err = _run_git_checked(path, "rev-parse", "--abbrev-ref", "HEAD")
+    out = out.strip() if rc == 0 else ""  # #842: a failed look names no branch, whatever Git printed (None)
     return out or None
 
 
@@ -502,12 +540,12 @@ def worktree_head_reachable(path: Path) -> bool:
     not be completed - fail closed: a detached HEAD whose reachability
     this janitor cannot confirm is exactly the case that must be
     protected, not assumed safe. Only meaningful for a DETACHED worktree
-    (`worktree_branch` returning `None` or the literal string `"HEAD"` -
-    git's own `rev-parse --abbrev-ref HEAD` prints "HEAD" for a detached
-    checkout, not an empty string) - a worktree checked out onto a real
-    branch is trivially reachable via that branch itself."""
+    (`worktree_branch` returning the literal string `"HEAD"` - git's own
+    `rev-parse --abbrev-ref HEAD` prints "HEAD" for a detached checkout;
+    `None` means that the look failed) - a worktree checked out onto a
+    real branch is trivially reachable via that branch itself."""
     rc, out, _err = _run_git_checked(
-        path, "for-each-ref", "--contains", "HEAD",
+        path, "for-each-ref", "--contains", "HEAD", "--format=%(objectname)", "--count=1",  # never a name
         "refs/heads", "refs/tags", "refs/remotes",
     )
     if rc != 0:
@@ -826,7 +864,7 @@ def build_report(cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | No
     ]
     in_use, checked, failed_candidates, fence_stops = {}, {}, {}, {}
     for c in candidates if known else []:
-        targets = [] if c.link else _checkouts_under(c, registered, cfg)
+        targets = [] if c.link else list(dict.fromkeys([*_checkouts_under(c, registered, cfg), c.path]))  # #849
         for w in targets:  # each checkout on its own, once (#909): an ordinary keep cannot hide another one's error
             if w not in checked:
                 checked[w] = _in_use_reason(cfg, [w])
@@ -1023,25 +1061,31 @@ def wip_commit_dirty_worktree(path: Path, *, default_branches: list[str]) -> Wip
                      f"commit): {path}",
             refused=True,
         )
-    add_result = subprocess.run(  # nosec B603 - resolved executable, argv list
-        [git, "-C", str(path), "add", "-A"], capture_output=True, text=True, check=False,
-    )
-    if add_result.returncode != 0:
+    rc, status, err = _run_git_checked(path, *index_safety.STATUS_ARGS)
+    lines = status.split("\n")[:-1] if rc == 0 else []  # porcelain v1 without -z: every line ends with a newline
+    why = (f"git status failed: {err.strip()}" if rc != 0
+           else "Git's status answer was not in the expected form, so it is not known what `git add -A` would change"
+           if rc == 0 and status and not status.endswith("\n")  # "XY <path>": no NUL, and "??" or two of " MTADRCU"
+           or any(not re.fullmatch(r"(?!  )(\?\?|[ MTADRCU]{2}) [^\0\n]+", line) for line in lines)
+           else "a file has a staged version and newer changes that are not staged, or an unresolved merge; `git add "
+           "-A` would overwrite the staged version or mark the merge resolved: commit, unstage or resolve it by hand"
+           if any(line[0] not in " ?" and line[1] != " " for line in lines) else None)
+    if why:  # #842 point 2: any staged change (X) with any unstaged one (Y), an unmerged file included (UU, AA, DU)
+        return WipCommitResult(message=f"  REFUSED dirty worktree on {branch} ({why}): {path}", refused=True)
+    add_rc, _out, add_err = _run_git_checked(path, "add", "-A")  # #856: read as UTF-8
+    if add_rc != 0:
         return WipCommitResult(
             message=f"  REFUSED dirty worktree on {branch} (git add -A failed, rc="
-                     f"{add_result.returncode}: {add_result.stderr.strip()}): {path}",
+                     f"{add_rc}: {add_err.strip()}): {path}",
             refused=True,
         )
     stamp = datetime.datetime.now().isoformat(timespec="seconds")
-    commit_result = subprocess.run(  # nosec B603 - resolved executable, argv list
-        [git, "-C", str(path), "commit", "-q", "-m",
-         f"wip: preserve uncommitted worktree state before scratch cleanup ({stamp})"],
-        capture_output=True, text=True, check=False,
-    )
-    if commit_result.returncode != 0:
+    commit_rc, _out, commit_err = _run_git_checked(
+        path, "commit", "-q", "-m", f"wip: preserve uncommitted worktree state before scratch cleanup ({stamp})")
+    if commit_rc != 0:
         return WipCommitResult(
             message=f"  REFUSED dirty worktree on {branch} (git commit failed, rc="
-                     f"{commit_result.returncode}: {commit_result.stderr.strip()}): {path}",
+                     f"{commit_rc}: {commit_err.strip()}): {path}",
             refused=True,
         )
     # Check for hidden new work after the commit; directory summaries are enough.
@@ -1064,7 +1108,7 @@ def wip_commit_dirty_worktree(path: Path, *, default_branches: list[str]) -> Wip
     return WipCommitResult(message=f"  WIP committed on {branch}: {path}", refused=False)
 
 
-def _leftover_keep_reason(c: Candidate, cfg: JanitorConfig) -> str | None:
+def _leftover_keep_reason(c: Candidate, cfg: JanitorConfig, unknown: bool = True) -> str | None:
     """Why `c`, whatever rule named it, is kept: it touches `.worktrees` and holds or is store or `.env` (#1366)."""
     top = cfg.repo / ".worktrees"
     gone = False  # only a confirmed "not there" counts: a failed look goes on to the check, which then keeps it
@@ -1074,7 +1118,13 @@ def _leftover_keep_reason(c: Candidate, cfg: JanitorConfig) -> str | None:
         return None
     names = os.path.relpath(c.path.resolve(), top.resolve()).split(os.sep)  # the folder's own name counts too
     own = [f"protected worktree content: {name}" for name in names if name.casefold() in {".agenttalk", ".env"}]
-    found = own[0] if own else _protected_worktree_content(c.path)
+    found = own[0] if own else _protected_worktree_content(c.path, checkouts=False)
+    if not found and unknown and _contains_worktree(top, c.path):  # #842 point 4 and zteam point 3
+        if c.path.resolve() == top.resolve():
+            found = ".worktrees itself is never removed whole"
+        elif not _exists(c.path / ".git") and _safe_iterdir(c.path)[0] and not _protected_worktree_content(c.path):
+            found = ("it has no .git file and no checkout inside, and Git does not list it; it may be a half-made or "
+                     "pruned checkout")
     return found and f"{found}; this is part of, or holds, .worktrees; look inside it before you remove anything"
 
 
@@ -1338,7 +1388,7 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                     if not c.link:
                         worktrees = [w for w in report.registered_worktrees
                                      if w.exists() and _contains_worktree(c.path, w)]
-                    keep = c.git_keep or _leftover_keep_reason(c, cfg)
+                    keep = c.git_keep or _leftover_keep_reason(c, cfg, unknown=False)
                     for w in report.registered_worktrees:
                         if (not c.link and w.exists() and not _same_worktree(w, cfg.repo)
                                 and not _same_worktree(w, c.path) and _contains_worktree(w, c.path)):
@@ -1350,7 +1400,7 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                     # remove? The same rules a release applies, with the lanes' occupancy claims kept until the
                     # candidate is done (#858). All of them are resolved first, so a parent of several checkouts is
                     # kept whole when any one is in use or cannot be checked.
-                    in_use = [w for w in worktrees if not _same_worktree(w, cfg.repo)]
+                    in_use = [w for w in worktrees if not _same_worktree(w, cfg.repo)] + ([] if c.link else [c.path])
                     if in_use and not keep:
                         try:
                             guard = worktree_release.RemovalGuard(cfg, in_use, closed_window=True)
@@ -1365,6 +1415,7 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                             keep = _in_use_text(exc)
                         except Exception as exc:  # any ordinary error: could not check (#941)
                             raise _UseCheckFailed(_use_check_failure(exc)) from exc
+                    keep = keep or _leftover_keep_reason(c, cfg)  # #842 point 4, after the lanes' own reasons
                     for w in worktrees:
                         if keep:
                             break
@@ -1375,6 +1426,9 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                         if keep:
                             break
                         branch = worktree_branch(w)
+                        if branch is None:  # #842: Git names a detached HEAD "HEAD"; None is a look that failed
+                            keep = "the branch could not be read, so it is not known whether it may be committed"
+                            break
                         unsafe_branch = (branch in cfg.default_branches
                                          or branch in _NEVER_AUTO_COMMIT_BRANCHES_SENTINELS)
                         if unsafe_branch and is_dirty_worktree(w):
@@ -1382,7 +1436,8 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                             break
                         if (branch in _NEVER_AUTO_COMMIT_BRANCHES_SENTINELS
                                 and not worktree_head_reachable(w)):
-                            keep = "detached worktree with unreachable HEAD (would be lost on prune)"
+                            keep = ("detached worktree: no branch or tag is known to hold its commit "
+                                    "(it could be lost on prune)")
                             break
                     if keep:
                         lines.append(f"  REFUSED (kept) {c.path}: {keep}")
@@ -1419,8 +1474,10 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                     reason = _ancestor_change_reason(report.ancestor_ids) or _path_change_reason(c, cfg)
                 if reason is None:
                     keep = None
+                    # #842: a commit hook can make ignored files in any checkout of the candidate (zteam point 1)
                     for w in worktrees:
-                        keep = index_safety.keep_reason(w)
+                        keep = (index_safety.keep_reason(w) or ignored_worktree_keep_reason(w)
+                                or is_dirty_worktree(w) and f"{w} changed after the save (a commit hook can do that)")
                         if keep:
                             break
                     if keep:
@@ -1665,8 +1722,8 @@ def _parse_worktree_list_z(out) -> list[Path]:
 
 def _registered_worktrees_listed(repo: Path) -> list[Path]:
     """Git's list of registered worktrees, or `_UseCheckFailed` when it could not be had or read reliably.
-    The text reader (`get_registered_worktrees`) answers `[]` for a failed listing and reads text with the console's
-    encoding; a list that reads either as "none registered" would hide a checkout. This one reads bytes with NUL
+    The text reader (`get_registered_worktrees`) answers `[]` for a failed listing and reads text as
+    UTF-8; a list that reads either as "none registered" would hide a checkout. This one reads bytes with NUL
     boundaries (`-z`), and every caller, the first list and the later ones, goes by it. Its reason is one line:
     Git's own words are cut and any control character is written out. Under a fence, Git's own registration files
     are fenced first (`_fence_registrations`): Git's listing looks at every path they name."""

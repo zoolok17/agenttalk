@@ -70,9 +70,9 @@ def test_gc_stops_on_registry_error_and_reports_prior_progress(lane_store, monke
     output = capsys.readouterr()
     assert rc == 2 and "lanes.json" in output.err and "inspection refused" in output.err
     assert "orphaned" not in output.out
-    assert len(writes) == (1 if failure_at == 4 else 0)
+    assert writes == []  # #841: gc never deletes a branch, so the earlier lane wrote nothing either
     if failure_at == 4:
-        assert "l1" in output.err and "branch_deleted" in output.err
+        assert "l1" in output.err and '"branch_deleted": false' in output.err
 
 
 def test_missing_registry_is_empty_and_malformed_still_fails(lane_store):

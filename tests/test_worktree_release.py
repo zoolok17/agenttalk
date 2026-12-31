@@ -586,6 +586,19 @@ def test_cheap_refusal_does_not_walk_checkout(estate, monkeypatch, reason):
     assert wt.exists()
 
 
+@pytest.mark.parametrize("held", [".git/settings.local", ".git"])
+def test_842_another_checkout_inside_is_kept_by_release(estate, held):
+    """#842, the control: worktree release already keeps a checkout with any `.git` below its own (a folder holding an
+    ordinary file, or a linked checkout's `.git` file); the lane removals now apply the same rule."""
+    repo, wt, cfg = estate
+    kept = wt / ".worktrees" / "inner" / held
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text("only copy", encoding="utf-8")
+    code, text = run(cfg, wt)
+    assert code != 0 and ("nested repository" in text or "another checkout" in text), text
+    assert kept.read_text(encoding="utf-8") == "only copy"
+
+
 @pytest.mark.parametrize("metadata", [".git", ".GIT"])
 def test_nested_repository_in_cache_is_kept(estate, metadata):
     _, wt, cfg = estate
@@ -2417,6 +2430,89 @@ def test_status_shows_an_acknowledged_row_that_still_blocks_a_release_and_its_ad
 # checkout was removed. The paths that name activity are now resolved strictly; one that cannot be placed keeps the
 # checkout, and says which record could not be checked.
 
+# #849 condition 5: the #853 checks below also run with a delivered lane in the store whose cleanup stopped at a saved
+# leftover (Git said it removed the checkout, but its folder is still there). That row must change none of their
+# answers, and the leftover folder must still be there, untouched, after each of them.
+_LEFTOVER_LANE = "left849"
+_SAVED_LEFTOVER: dict = {}
+
+
+def _write_lanes(state, rows):
+    """lanes.json with `rows`, plus the saved-leftover row while the `saved_leftover` fixture holds one."""
+    (state / "lanes.json").write_text(json.dumps({"lanes": {**rows, **_SAVED_LEFTOVER}}))
+
+
+def put_saved_leftover(repo, folder=None):
+    """A delivered lane whose cleanup stopped at a saved leftover: its folder, with a file, and its row (#849)."""
+    folder = folder or repo / ".worktrees" / _LEFTOVER_LANE
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "kept.txt").write_text("left behind")
+    row = {
+        "lane_id": _LEFTOVER_LANE,
+        "status": "delivered",
+        "publish_pending": False,
+        "cleanup_pending": True,
+        "worktree_state": "cleanup_failed",
+        "worktree_path": str(folder),
+        "worktree_cleanup_error": f"Git reported the checkout removed, but its folder is still there: {folder}",
+    }
+    state = repo / ".agenttalk" / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "lanes.json").write_text(json.dumps({"lanes": {_LEFTOVER_LANE: row}}))
+    return folder, row
+
+
+@pytest.fixture(params=["no-leftover", "saved-leftover"])
+def saved_leftover(request, estate, monkeypatch):
+    repo, _wt, cfg = estate
+    if request.param == "no-leftover":
+        yield None
+        return
+    folder, _SAVED_LEFTOVER[_LEFTOVER_LANE] = put_saved_leftover(repo)
+    try:
+        yield folder
+    finally:
+        _SAVED_LEFTOVER.clear()
+    monkeypatch.undo()  # the test's own stand-ins (a resolver that cannot follow a link) end here
+    assert (folder / "kept.txt").read_text() == "left behind", "the saved leftover was touched"
+
+
+def test_the_release_report_keeps_and_names_a_saved_leftover_lane(estate):
+    """#849: the report lists the folder Git no longer lists, as kept, with the lane that keeps it."""
+    repo, wt, cfg = estate
+    folder, _row = put_saved_leftover(repo)
+    code, text = run(cfg, None)
+    line = next((line for line in text.splitlines() if str(folder) in line), text)
+    assert line.startswith(f"KEPT {folder}: ") and f"lanes.json lane {_LEFTOVER_LANE}" in line, text
+    assert (folder / "kept.txt").read_text() == "left behind"
+    assert f"WOULD RELEASE {wt}" in text, text  # the other checkout is still offered
+
+
+def test_a_release_of_the_saved_leftover_keeps_it_and_names_its_lane(estate):
+    repo, wt, cfg = estate
+    folder, _row = put_saved_leftover(repo)
+    code, text = run(cfg, folder)
+    assert code == 1 and text.startswith(f"KEPT {folder}: ") and f"lanes.json lane {_LEFTOVER_LANE}" in text, text
+    assert (folder / "kept.txt").read_text() == "left behind"
+
+
+def test_the_release_report_names_a_held_checkout_that_was_removed_from_gits_list_by_hand(estate):
+    """#849: a lane whose delivery is still to be published holds its checkout. Somebody removed that checkout from
+    Git's list by hand, and its folder stayed. The report still lists the folder, as kept, with the lane."""
+    repo, wt, cfg = estate
+    folder = repo / ".worktrees" / "held"
+    git(repo, "worktree", "add", "-q", "-b", "lane/held", str(folder))
+    (folder / "only-copy.txt").write_text("only copy")
+    shutil.rmtree(repo / ".git" / "worktrees" / "held")  # by hand: Git no longer lists it; the folder stays
+    _write_record(repo, "pending-lane", folder)
+
+    code, text = run(cfg, None)
+
+    line = next((line for line in text.splitlines() if str(folder) in line), text)
+    assert line.startswith(f"KEPT {folder}: ") and "lanes.json lane one" in line, text
+    assert (folder / "only-copy.txt").read_text() == "only copy"
+
+
 _RECORD_KINDS = [
     "active-lane",
     "pending-lane",
@@ -2435,13 +2531,13 @@ def _write_record(repo, kind, path):
     text = str(path)
     if kind == "active-lane":
         row = {"status": "active", "worktree_path": text}
-        (state / "lanes.json").write_text(json.dumps({"lanes": {"one": row}}))
+        _write_lanes(state, {"one": row})
     elif kind == "pending-lane":
         row = {"status": "delivered", "publish_pending": {"x": 1}, "worktree_path": text}
-        (state / "lanes.json").write_text(json.dumps({"lanes": {"one": row}}))
+        _write_lanes(state, {"one": row})
     elif kind == "retained-lane":
         row = {"status": "abandoned", "occupancy_worktrees": [text]}
-        (state / "lanes.json").write_text(json.dumps({"lanes": {"one": row}}))
+        _write_lanes(state, {"one": row})
     elif kind == "supervisor-state":
         (state / "supervisor-state.json").write_text(json.dumps({"agents": {"seat": {"cwd": text}}}))
     elif kind == "store-supervisor":
@@ -2488,6 +2584,7 @@ def alias_to_the_checkout(estate):
 _DENIED = [PermissionError(13, "access denied", None, 5), OSError(32, "sharing violation"), OSError(5, "I/O error")]
 
 
+@pytest.mark.usefixtures("saved_leftover")
 @pytest.mark.parametrize("error", _DENIED, ids=["winerror-5", "winerror-32", "other-os-error"])
 @pytest.mark.parametrize("kind", _RECORD_KINDS)
 def test_a_recorded_path_that_cannot_be_followed_keeps_the_checkout(
@@ -2508,6 +2605,7 @@ def test_a_recorded_path_that_cannot_be_followed_keeps_the_checkout(
     assert "could not establish where activity path" in text and "the checkout was kept" in text, text
 
 
+@pytest.mark.usefixtures("saved_leftover")
 @pytest.mark.parametrize("kind", _RECORD_KINDS)
 def test_the_report_does_not_offer_a_checkout_when_a_recorded_path_cannot_be_followed(
     estate, alias_to_the_checkout, monkeypatch, kind
@@ -2530,6 +2628,7 @@ def run_report(cfg):
     return release(cfg, None)
 
 
+@pytest.mark.usefixtures("saved_leftover")
 def test_the_activity_check_names_the_reason_and_the_record(estate, alias_to_the_checkout, monkeypatch):
     repo, wt, cfg = estate
     alias = alias_to_the_checkout
@@ -2541,6 +2640,7 @@ def test_the_activity_check_names_the_reason_and_the_record(estate, alias_to_the
     assert "lanes.json lane one: could not establish where activity path worktree_path leads" in text, text
 
 
+@pytest.mark.usefixtures("saved_leftover")
 @pytest.mark.parametrize("kind", [k for k in _RECORD_KINDS if k != "retained-lane"])
 def test_a_junction_to_the_checkout_still_names_it(estate, kind):
     """The control without a fault: the alias resolves into the checkout, so the record names it. (A retired lane that
@@ -2557,6 +2657,7 @@ def test_a_junction_to_the_checkout_still_names_it(estate, kind):
         alias.rmdir() if os.name == "nt" else alias.unlink()
 
 
+@pytest.mark.usefixtures("saved_leftover")
 def test_an_unrelated_existing_path_does_not_block_release(estate):
     repo, wt, cfg = estate
     other = repo.parent / "somewhere-else"
@@ -2566,6 +2667,7 @@ def test_an_unrelated_existing_path_does_not_block_release(estate):
     assert code == 0 and "REMOVED" in text, text
 
 
+@pytest.mark.usefixtures("saved_leftover")
 @pytest.mark.parametrize("parts", [1, 2, 3])
 @pytest.mark.parametrize("kind", ["active-lane", "supervisor-state", "retained-lane"])
 def test_a_path_that_is_provably_absent_and_unrelated_does_not_block_release(estate, kind, parts):
@@ -2580,6 +2682,7 @@ def test_a_path_that_is_provably_absent_and_unrelated_does_not_block_release(est
     assert code == 0 and "REMOVED" in text, text
 
 
+@pytest.mark.usefixtures("saved_leftover")
 @pytest.mark.parametrize("parts", [1, 2, 3])
 def test_a_missing_path_inside_the_checkout_still_names_it(estate, parts):
     repo, wt, cfg = estate
@@ -2592,6 +2695,7 @@ def test_a_missing_path_inside_the_checkout_still_names_it(estate, parts):
     assert wt.is_dir()
 
 
+@pytest.mark.usefixtures("saved_leftover")
 def test_a_missing_path_below_a_junction_into_the_checkout_still_names_it(estate):
     repo, wt, cfg = estate
     alias = repo.parent / "alias-to-the-checkout"
@@ -2604,6 +2708,7 @@ def test_a_missing_path_below_a_junction_into_the_checkout_still_names_it(estate
         alias.rmdir() if os.name == "nt" else alias.unlink()
 
 
+@pytest.mark.usefixtures("saved_leftover")
 def test_a_dangling_link_is_not_proof_that_the_path_is_absent(estate, tmp_path):
     """A link whose target is gone cannot be placed: it might have led to the checkout, so the checkout is kept."""
     repo, wt, cfg = estate
@@ -2622,6 +2727,7 @@ def test_a_dangling_link_is_not_proof_that_the_path_is_absent(estate, tmp_path):
             alias.rmdir() if os.name == "nt" else alias.unlink()
 
 
+@pytest.mark.usefixtures("saved_leftover")
 def test_a_file_in_the_way_of_a_recorded_path_is_not_proof_that_the_path_is_absent(estate):
     repo, wt, cfg = estate
     blocker = repo.parent / "a-file"
@@ -2631,6 +2737,7 @@ def test_a_file_in_the_way_of_a_recorded_path_is_not_proof_that_the_path_is_abse
     assert code != 0 and "KEPT" in text, text
 
 
+@pytest.mark.usefixtures("saved_leftover")
 @pytest.mark.parametrize("kind", ["active-lane", "supervisor-state"])
 def test_a_failure_to_follow_a_recorded_path_at_the_final_reread_keeps_the_checkout(estate, monkeypatch, kind):
     """The first reads are clean; at the read made under the locks, just before Git removes the checkout, the record
@@ -2658,6 +2765,7 @@ def test_a_failure_to_follow_a_recorded_path_at_the_final_reread_keeps_the_check
     assert wt.is_dir()
 
 
+@pytest.mark.usefixtures("saved_leftover")
 @pytest.mark.parametrize("field", ["cwd", "launch_cwd", "workspace_path", "worktree_path"])
 def test_every_activity_field_is_resolved_strictly_and_a_nested_one_too(
     estate, alias_to_the_checkout, monkeypatch, field
@@ -2665,7 +2773,7 @@ def test_every_activity_field_is_resolved_strictly_and_a_nested_one_too(
     repo, wt, cfg = estate
     alias = alias_to_the_checkout
     state = repo / ".agenttalk" / "state"
-    state.mkdir()
+    state.mkdir(exist_ok=True)  # the saved-leftover fixture may have made it
     record = {"agents": {"seat": {"nested": [{"deep": {field: str(alias)}}]}}}
     (state / "supervisor-state.json").write_text(json.dumps(record))
     asked = _resolver_cannot_follow(monkeypatch, alias, PermissionError(13, "access denied", None, 5))
@@ -2674,6 +2782,7 @@ def test_every_activity_field_is_resolved_strictly_and_a_nested_one_too(
     assert wt.is_dir()
 
 
+@pytest.mark.usefixtures("saved_leftover")
 @pytest.mark.parametrize("parts", [1, 2])
 @pytest.mark.parametrize("kind", ["active-lane", "supervisor-state"])
 def test_a_missing_recorded_path_that_becomes_a_link_at_the_final_reread_keeps_the_checkout(
@@ -2797,6 +2906,7 @@ def _odd_checkout(repo, wt, name):
     return where
 
 
+@pytest.mark.usefixtures("saved_leftover")
 @pytest.mark.parametrize("name", ["second", pytest.param("second\\", id="trailing-backslash")])
 def test_a_record_naming_a_missing_child_of_a_checkout_keeps_it(estate, name):
     """The control (an ordinary name) and the shape that Windows cannot make (a name ending in a literal backslash,
@@ -2995,6 +3105,7 @@ def test_a_record_on_a_sibling_of_a_checkout_that_only_starts_with_its_name_is_u
     assert worktree_release._names_checkout(beside, checkout, tmp_path, lane_id=None) is False
 
 
+@pytest.mark.usefixtures("saved_leftover")
 def test_a_recorded_path_that_stays_absent_through_the_final_check_still_lets_release_go_on(estate):
     """The control for the race test: the same record, nothing created, so the checkout is removed as before."""
     repo, wt, cfg = estate
@@ -3014,7 +3125,7 @@ def _ended_lane_naming(repo, field, path):
         row = {"status": "abandoned", "worktree_path": str(path)}
     else:
         row = {"status": "abandoned", "occupancy_worktrees": [str(path)]}
-    (state / "lanes.json").write_text(json.dumps({"lanes": {"one": row}}))
+    _write_lanes(state, {"one": row})
 
 
 def _link_or_skip(kind, link, target):
@@ -3051,6 +3162,7 @@ def _unlink(link):
             link.unlink()
 
 
+@pytest.mark.usefixtures("saved_leftover")
 @pytest.mark.parametrize("link_kind", ["junction", "symlink"])
 @pytest.mark.parametrize("field", ["worktree_path", "occupancy_worktrees"])
 def test_an_ended_lanes_missing_path_that_becomes_a_link_before_the_last_recheck_keeps_the_checkout(
@@ -3086,6 +3198,7 @@ def test_an_ended_lanes_missing_path_that_becomes_a_link_before_the_last_recheck
         _unlink(gone)
 
 
+@pytest.mark.usefixtures("saved_leftover")
 @pytest.mark.parametrize("link_kind", ["junction", "symlink"])
 @pytest.mark.parametrize("field", ["worktree_path", "occupancy_worktrees"])
 def test_an_ended_lane_that_names_the_checkout_only_at_the_last_read_keeps_it_while_its_session_runs(
@@ -3117,6 +3230,7 @@ def test_an_ended_lane_that_names_the_checkout_only_at_the_last_read_keeps_it_wh
         _unlink(gone)
 
 
+@pytest.mark.usefixtures("saved_leftover")
 def test_an_ended_lane_named_only_at_the_last_read_with_a_free_token_is_claimed_through_the_removal(
     estate, monkeypatch
 ):

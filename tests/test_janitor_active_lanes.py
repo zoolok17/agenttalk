@@ -6,6 +6,7 @@ Every removal here is inside tmp_path."""
 import contextlib
 import json
 import os
+import time
 
 import pytest
 
@@ -21,7 +22,9 @@ from test_worktree_release import (  # noqa: F401  (estate is a fixture)
     _write_record,
     estate,
     git,
+    put_saved_leftover,
     run,
+    saved_leftover,
 )
 
 
@@ -164,6 +167,7 @@ def test_a_damaged_record_keeps_every_checkout_and_says_it_could_not_be_read(est
     assert lane.exists() and f"REFUSED (kept) {lane}" in applied and "could not read" in applied, applied
 
 
+@pytest.mark.usefixtures("saved_leftover")  # #849 condition 5: also with a saved leftover in the store
 @pytest.mark.parametrize("error", [PermissionError(13, "Access is denied"), OSError(32, "sharing violation")])
 def test_a_recorded_path_that_cannot_be_followed_keeps_the_checkout(estate, monkeypatch, error):
     """#853's strict placement, reached through the sweep: an uncertain path is never read as an unrelated one."""
@@ -359,7 +363,7 @@ def test_a_checkout_registered_under_an_empty_candidate_before_the_delete_keeps_
     assert "REFUSED (kept)" in text and "removed: 1" not in text, text
 
 
-def test_a_plain_folder_with_no_new_checkout_is_still_removed(estate):
+def test_a_plain_folder_with_no_new_checkout_is_kept_for_a_person_to_look_at(estate):
     repo, wt, cfg = estate
     parent = repo / ".worktrees" / "plain"
     parent.mkdir(parents=True)
@@ -367,7 +371,7 @@ def test_a_plain_folder_with_no_new_checkout_is_still_removed(estate):
 
     report, text = sweep(cfg)
 
-    assert not parent.exists(), text
+    assert parent.exists() and "has no .git file" in text, text  # #842 point 4: it may be a half-made checkout
 
 
 def test_a_lane_and_a_session_that_appear_at_the_last_look_keep_the_checkout(estate, monkeypatch):
@@ -892,8 +896,8 @@ def test_a_listing_cut_short_never_lets_a_late_checkout_be_deleted(estate, monke
     report = janitor.build_report(cfg)
     lane = parent / "café"
     git(repo, "worktree", "add", "-q", "-b", "lane/late-truncated", str(lane))
-    (lane / "unsaved.txt").write_text("only copy")
-    _write_record(repo, "active-lane", lane)
+    (lane / "unsaved.txt").write_text("only copy")  # no record names it: one would keep the folder before the
+    # listing is read (#849: the sweep reads the records for a folder Git does not list), and this is about the listing
     answer = truncated_listings(repo)[shape]
     real = janitor._run_git_checked
 
@@ -1349,3 +1353,170 @@ def test_a_finished_lane_whose_id_is_not_safe_is_refused_and_no_token_is_made_ou
         return
     assert lane.exists() and "is not a safe identifier" in text, text
     assert code == 1 if route == "release" else "REFUSED (kept)" in text, text
+
+
+def test_the_plain_sweep_keeps_a_folder_a_lane_saved_as_left_behind_and_names_the_lane(estate):
+    """#849: Git no longer lists the folder, so no checkout check reaches it; the lane's record keeps it, with what
+    is in it (a file that is neither a store nor `.env`), until a person has looked at it."""
+    repo, wt, cfg = estate
+    folder, _row = put_saved_leftover(repo)
+    report = janitor.build_report(cfg)
+    preview = janitor.format_report(report, cfg, apply=False)
+    applied = janitor.apply(cfg, report)
+    assert (folder / "kept.txt").read_text() == "left behind", applied
+    for text in (preview, applied):
+        assert str(folder) in text and "lanes.json lane left849" in text, text
+
+
+@pytest.mark.parametrize("when", ["before-the-preview", "after-the-preview", "at-the-last-look"])
+def test_a_parent_of_a_clean_checkout_and_a_saved_leftover_is_kept_whole(estate, monkeypatch, when):
+    """#849: one candidate holds a clean registered checkout and, beside it, a lane's saved leftover that Git no longer
+    lists. Checking the clean checkout alone would let the whole parent go; the candidate itself is checked too, by the
+    preview, by the apply step's own check and at the last look under the removal guard."""
+    repo, wt, cfg = estate
+    clean = checkout(repo, "group", "clean")
+    parent, saved = repo / ".worktrees" / "group", repo / ".worktrees" / "group" / "saved"
+    if when == "before-the-preview":
+        put_saved_leftover(repo, saved)
+    report = janitor.build_report(cfg)
+    preview = janitor.format_report(report, cfg, apply=False)
+    if when == "after-the-preview":
+        put_saved_leftover(repo, saved)
+    if when == "at-the-last-look":
+        real = worktree_release.RemovalGuard.reread
+
+        def leftover_first(self):
+            if not saved.exists():
+                put_saved_leftover(repo, saved)
+            return real(self)
+
+        monkeypatch.setattr(worktree_release.RemovalGuard, "reread", leftover_first)
+    applied = janitor.apply(cfg, report)
+
+    assert (saved / "kept.txt").read_text() == "left behind" and clean.exists(), applied
+    assert f"REFUSED (kept) {parent}: " in applied and "lanes.json lane left849" in applied, applied
+    if when == "before-the-preview":
+        assert str(parent) in preview and "lanes.json lane left849" in preview, preview
+
+
+@pytest.mark.parametrize("when", ["before-the-preview", "after-the-preview", "at-the-last-look"])
+def test_an_old_temporary_folder_inside_a_saved_leftover_is_kept(estate, monkeypatch, when):
+    """#849: the lane's checkout lies under a custom root, and the project's temporary folder was set inside it. Once
+    the lane saved that checkout as left behind, an old temporary folder inside it (a name `scratch.tmp_families`
+    lists, older than the limit) is kept, by the preview, the apply step and the last look under the removal guard.
+    An unrelated clean checkout in the same sweep is still removed."""
+    sweep_a_temporary_folder_inside_a_saved_leftover(estate, monkeypatch, when, put_saved_leftover)
+
+
+def put_leftover_with_only_its_full_path(short):
+    """A saved leftover whose short path is lost (`None`) or relative, with its full path saved, in the `{ROOT}`
+    form: the full path that `lane deliver` and `lane gc` read for such a lane (#841)."""
+
+    def put(repo, saved):
+        _folder, row = put_saved_leftover(repo, saved)
+        row.update(worktree_path=short, worktree_toplevel_canonical="{ROOT}/" + saved.relative_to(repo).as_posix())
+        (repo / ".agenttalk" / "state" / "lanes.json").write_text(json.dumps({"lanes": {row["lane_id"]: row}}))
+
+    return put
+
+
+@pytest.mark.parametrize("when", ["before-the-preview", "after-the-preview", "at-the-last-look"])
+@pytest.mark.parametrize("short", [None, "lane-checkouts/left849"], ids=["short-path-lost", "short-path-relative"])
+def test_an_old_temporary_folder_inside_a_saved_leftover_known_by_its_full_path_is_kept(
+    estate, monkeypatch, when, short
+):
+    """#849: the same, for a lane whose short path is lost or relative and whose full path is saved. The sweep runs
+    in the project folder, so a relative short path is read inside it, as it is for a person."""
+    monkeypatch.chdir(estate[0])
+    put = put_leftover_with_only_its_full_path(short)
+    sweep_a_temporary_folder_inside_a_saved_leftover(estate, monkeypatch, when, put)
+
+
+def sweep_a_temporary_folder_inside_a_saved_leftover(estate, monkeypatch, when, put, lane="left849"):
+    repo, wt, cfg = estate
+    saved = repo / "lane-checkouts" / "left849"
+    temp, free = saved / "temp", checkout(repo, "free")
+    aged = temp / "pytest-of-alice"
+    aged.mkdir(parents=True)
+    (aged / "kept.txt").write_text("only copy")
+    old = time.time() - 3 * 86400
+    for path in (aged / "kept.txt", aged):
+        os.utime(path, (old, old))
+    config = json.loads((repo / ".agenttalk" / "config.json").read_text())
+    config["scratch"].update(tmp_root=str(temp), tmp_families=["pytest-of-*"])
+    (repo / ".agenttalk" / "config.json").write_text(json.dumps(config))
+    cfg = janitor.JanitorConfig.load(repo)
+    if when == "before-the-preview":
+        put(repo, saved)
+    report = janitor.build_report(cfg)
+    preview = janitor.format_report(report, cfg, apply=False)
+    assert any(c.path == aged for c in report.candidates), preview
+    if when == "after-the-preview":
+        put(repo, saved)
+    if when == "at-the-last-look":
+        real = worktree_release.RemovalGuard.reread
+
+        def leftover_first(self):
+            if self.targets == [aged]:
+                put(repo, saved)
+            return real(self)
+
+        monkeypatch.setattr(worktree_release.RemovalGuard, "reread", leftover_first)
+    applied = janitor.apply(cfg, report)
+
+    assert (aged / "kept.txt").read_text() == "only copy" and not free.exists(), applied
+    assert f"REFUSED (kept) {aged}: " in applied and f"lanes.json lane {lane}" in applied, applied
+    if when == "before-the-preview":
+        assert str(aged) in preview and f"lanes.json lane {lane}" in preview, preview
+
+
+def held_for_its_delivery(repo, saved):
+    """A delivered lane whose delivery is still to be published names `saved`; Git does not list that folder."""
+    _write_record(repo, "pending-lane", saved)
+
+
+@pytest.mark.parametrize("when", ["before-the-preview", "after-the-preview", "at-the-last-look"])
+def test_an_old_temporary_folder_inside_a_checkout_held_for_its_delivery_is_kept(estate, monkeypatch, when):
+    """#849: one rule for every folder a lane keeps. A lane whose delivery is still to be published holds its
+    checkout, and Git no longer lists that checkout. An old temporary folder inside it is kept, the same as one
+    inside a saved leftover, and an unrelated clean checkout is still removed."""
+    sweep_a_temporary_folder_inside_a_saved_leftover(estate, monkeypatch, when, held_for_its_delivery, lane="one")
+
+
+def test_an_old_scratch_task_folder_inside_a_saved_leftover_is_kept(estate):
+    """#849: the scratch root lies inside a lane's checkout, and the lane saved that checkout as left behind. An old
+    task folder in it is kept by the preview and the apply step, and an unrelated clean checkout is still removed."""
+    repo, wt, cfg = estate
+    saved, free = repo / "lane-checkouts" / "left849", checkout(repo, "free")
+    task = saved / "scratch" / "seat" / "task"
+    task.mkdir(parents=True)
+    (task / "only-copy.txt").write_text("only copy")
+    for path in (task / "only-copy.txt", task):
+        os.utime(path, (1_000_000_000, 1_000_000_000))  # a stale task: the sweep finds it
+    put_saved_leftover(repo, saved)
+    cfg.scratch_root = saved / "scratch"
+    report = janitor.build_report(cfg)
+    preview = janitor.format_report(report, cfg, apply=False)
+    assert any(c.path == task for c in report.candidates) and "lanes.json lane left849" in preview, preview
+
+    applied = janitor.apply(cfg, report)
+
+    assert (task / "only-copy.txt").read_text() == "only copy" and not free.exists(), applied
+    assert f"REFUSED (kept) {task}: " in applied and "lanes.json lane left849" in applied, applied
+
+
+def test_a_saved_leftover_inside_a_repository_family_folder_keeps_that_folder(estate):
+    """#849: a lane's checkout was made inside a folder whose name a repository family lists (`.probe-*`), and the
+    lane saved it as left behind. The family folder is kept whole by the preview and the apply step, with the lane
+    named, and an unrelated clean checkout is still removed."""
+    repo, wt, cfg = estate
+    holder, free = repo / ".probe-holder", checkout(repo, "free")
+    saved, _row = put_saved_leftover(repo, holder / "left849")
+    report = janitor.build_report(cfg)
+    preview = janitor.format_report(report, cfg, apply=False)
+    assert any(c.path == holder for c in report.candidates) and "lanes.json lane left849" in preview, preview
+
+    applied = janitor.apply(cfg, report)
+
+    assert (saved / "kept.txt").read_text() == "left behind" and not free.exists(), applied
+    assert f"REFUSED (kept) {holder}: " in applied and "lanes.json lane left849" in applied, applied

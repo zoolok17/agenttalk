@@ -57,6 +57,7 @@ STATUS_CLEANUP_PENDING = "cleanup_pending"
 # A person said the lane's worktree is gone (`lane abandon --acknowledge-missing-worktree`); nothing was checked.
 # Never read this as evidence that the lane's branch is unused.
 STATUS_CLEANUP_ACKNOWLEDGED = "cleanup_acknowledged"
+LEFTOVER = "Git reported the checkout removed, but "  # #849: begins the saved reason of a folder left for inspection
 
 WORKTREE_MARKER_FILENAME = ".agenttalk-worktrees-root"
 WORKTREE_DEFAULT_DIRNAME = ".worktrees"
@@ -1271,6 +1272,10 @@ def active_lanes(data: dict) -> list[dict]:
 
 def publication_pending(lane: dict) -> bool:
     return "publish_pending" in lane and lane["publish_pending"] is not False
+
+
+def folder_kept_for_inspection(lane: dict) -> bool:  # #849: a saved leftover, or a delivery still to publish
+    return str(lane.get("worktree_cleanup_error")).startswith(LEFTOVER) or publication_pending(lane)
 
 
 def delivery_recovery_required(lane: dict) -> bool:
