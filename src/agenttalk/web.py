@@ -1277,7 +1277,7 @@ def _derive_root_thread_sets(
     views: dict[tuple[str, str | None], list[tuple[str, Thread]]] = {}
     for a in roster:
         derived = derive_threads(
-            msgs_sorted, agent=a, cursor=store.cursor(a) or "",
+            msgs_sorted, agent=a, cursor=store.cursor_unknown(a)[0] or "",
             closed_rids=_closed_rids_for(store, a), retired=retired,
         )
         for t in derived:
@@ -1733,7 +1733,10 @@ def _agent_entries(store: Store, cfg: dict, msgs: list[Message],
             verdict_state=verdict.get("state") if isinstance(verdict, dict) else None)
         if park_view is not None:
             e["usage_limit_park"] = park_view
-        e.update(unread_counts(msgs, a, store.cursor(a)))
+        cursor, cursor_error = store.cursor_unknown(a)
+        if cursor_error:
+            e["cursor_error"] = cursor_error
+        e.update(unread_counts(msgs, a, cursor or ""))
         e["sent"] = sent_counts.get(a, 0)
         e["received"] = recv_counts.get(a, 0)
         threads_map = store.read_composing_intent(a).get("threads", {})

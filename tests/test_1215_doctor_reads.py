@@ -89,6 +89,36 @@ def printed(capsys, store):
     return out
 
 
+def assert_without_shared_history(expected, actual):
+    """The unopened check cannot decide without the shared history; all other checks still match."""
+    expected_report, actual_report = (json.loads(output[1][1]) for output in (expected, actual))
+    unknown = next(check for check in actual_report["checks"] if check["name"] == "unopened_requests")
+    assert unknown["status"] == "warn"
+    assert unknown["details"] == "unknown: the message history could not be read completely; see store_hygiene."
+    assert unknown["fix"] == "Check the store_hygiene line."
+    for report in (expected_report, actual_report):
+        report["checks"] = [check for check in report["checks"] if check["name"] != "unopened_requests"]
+        report.pop("overall")  # The extra warning can change the overall result.
+    assert actual_report == expected_report
+    for (expected_code, expected_text, expected_err), (actual_code, actual_text, actual_err) in zip(
+        expected, actual, strict=True
+    ):
+        assert actual_code == expected_code
+        assert actual_err == expected_err
+        if expected_text.lstrip().startswith("{"):
+            continue  # Compared as structured JSON above.
+
+        def without_unopened(text):
+            lines = text.splitlines()
+            for index, line in enumerate(lines):
+                if "] unopened_requests " in line:
+                    del lines[index : index + 2]  # Its warning and fix are the only expected differences.
+                    break
+            return [line for line in lines if not line.startswith("overall:")]
+
+        assert without_unopened(actual_text) == without_unopened(expected_text)
+
+
 def reads_of_each_message(store):
     """How many times one doctor run opened each message file."""
     global _opened
@@ -117,7 +147,7 @@ def test_doctor_prints_the_same_as_with_one_read_per_check(tmp_path, capsys, mon
     found = next(c for c in json.loads(shared[1][1])["checks"] if c["name"] == check)
     assert words in found["details"]  # the case really is the state it is named for
     monkeypatch.setattr(doctor, "_read_history", lambda _store: None)
-    assert printed(capsys, store) == shared
+    assert_without_shared_history(shared, printed(capsys, store))
 
 
 @pytest.mark.parametrize("case", [healthy, damaged, moved])
@@ -135,7 +165,7 @@ def test_a_failed_shared_read_leaves_every_check_as_it_was(tmp_path, capsys, mon
         return original(self, **kwargs)
 
     monkeypatch.setattr(Store, "_validated_message_snapshot", snapshot)
-    assert printed(capsys, store) == expected
+    assert_without_shared_history(expected, printed(capsys, store))
     assert refused
 
 

@@ -2091,7 +2091,7 @@ def test_status_a_torn_nonempty_cursor_file_is_a_sign_of_running(
     """`Store.cursor()` reads a truncated or blank cursor as "" on purpose, but a nonempty file (whitespace
     included: only a zero-byte file is the sentinel the store writes) is something a seat wrote."""
     (store.state_dir / "beta.cursor").write_bytes(content.encode("utf-8"))
-    assert store.cursor("beta") == ""
+    assert store.cursor_unknown("beta")[0] in ("", None)
     store.send(sender="alpha", recipient="beta", body="one", kind="message")
 
     warnings, out = _beta_warnings(store, store_root, capsys)

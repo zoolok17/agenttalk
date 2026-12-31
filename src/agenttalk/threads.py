@@ -1464,7 +1464,7 @@ def pending_operator_questions(store: Store, messages: list[Message], *,
     for recipient in sorted(recipients):
         closed = {rid: entry.get("closed_through") for rid, entry in store.read_threadstate(recipient).items()
                   if isinstance(entry, dict) and entry.get("closed") is True}
-        rows = derive_threads(messages, agent=recipient, cursor=store.cursor(recipient),
+        rows = derive_threads(messages, agent=recipient, cursor=store.cursor_unknown(recipient)[0] or "",
                               now=now, closed_rids=closed, retired=retired, grouped=grouped)
         for t in rows:
             opener = openers.get((t.request_id, t.opener_sender)) or openers.get((t.request_id, None))

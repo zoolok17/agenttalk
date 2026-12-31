@@ -14,6 +14,7 @@ injected, so the loop is unit-testable with a fixture Store and NO real CLI.
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import secrets
@@ -28,7 +29,7 @@ from pathlib import Path
 from agenttalk import attention
 from agenttalk import printed_commands as pc
 from agenttalk import reply_transport
-from agenttalk.store import LockContention, fresh_request_id
+from agenttalk.store import CursorUnreadable, LockContention, fresh_request_id
 
 from . import draft_proof, missing_answer, recv_api, usage_park
 
@@ -147,6 +148,26 @@ def _contention_backoff(attempt: int) -> float:
         LOCK_CONTENTION_BACKOFF_BASE_SECONDS * (2.0 ** min(max(attempt, 1) - 1, 16)),
     )
     return ceiling / 2.0 + _CONTENTION_JITTER.uniform(0.0, ceiling / 2.0)
+
+
+def _read_position_patiently(step, beat, sleep, clock=time.monotonic):
+    start, waited = None, 0
+    while True:
+        try:
+            return step()
+        except CursorUnreadable as exc:
+            start = clock() if start is None else start
+            if not exc.busy or max(waited, clock() - start) >= 30:
+                raise
+        with contextlib.suppress(LockContention):
+            beat()
+        sleep(1)
+        waited += 1
+
+
+def _gc_attempts(store, agent):
+    with contextlib.suppress(CursorUnreadable):
+        store.gc_attempts_below(agent, store.cursor(agent))
 
 
 class _InPlaceGate:
@@ -951,6 +972,8 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
     ``AGENTTALK_STOP_RETRIES_AT_LIMIT`` once (on unless ``0``); False restores the retry behaviour
     exactly."""
     stamp = heartbeat if heartbeat is not None else (lambda: store.write_heartbeat(agent))
+    if commit_gate is not None and hasattr(commit_gate, "_cursor_projection_is_complete"):
+        commit_gate._wait_for_cursor = lambda step: _read_position_patiently(step, stamp, sleep, clock)
     gate_generation = getattr(commit_gate, "fence", None)
     wait_token = (
         wrapper_generation or gate_generation or uuid.uuid4().hex
@@ -1258,12 +1281,15 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             and gate_resolution is not None
             and gate_resolution.ledger_revision is not None
         ):
+            with contextlib.suppress(CursorUnreadable):
+                _read_position_patiently(lambda: store.cursor(agent), stamp, sleep, clock)
             _gate_step(commit_gate.finalize)(
                 rec,
                 gate_resolution,
                 expected_revision=gate_resolution.ledger_revision,
             )
-            committed = recv_api.consume_boundary_complete(store, agent, rec)
+            committed = _read_position_patiently(lambda: recv_api.consume_boundary_complete(store, agent, rec),
+                                                 stamp, sleep, clock)
             if committed:
                 _runtime_idle()
             return committed
@@ -1295,11 +1321,13 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 or finalization_resolution.terminal
             ):
                 return False
+        with contextlib.suppress(OSError):
+            store.mark_attempt_finished(agent, rec.get("id"), at=now_iso())
         if not _commit(rec, finalization_resolution):
             return False
         _disposed(rec, site="landed_commit", resolution=finalization_resolution, counted_turn=True, landed=True)
         store.clear_attempt(agent, rec.get("id"))
-        store.gc_attempts_below(agent, store.cursor(agent))
+        store.gc_attempts_below(agent, rec.get("id"))
         if outcome is not None and not outcome.ok:
             try:
                 commit_gate.record_landed_work_override(
@@ -1923,8 +1951,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             return turns
         polls += 1
         _finish_stranded_releases()
-        record = _await_lock(
-            LOCK_CONTENTION_PHASE_ADMISSION, recv_api.next_record, store, agent)
+        record = _read_position_patiently(lambda: _await_lock(
+            LOCK_CONTENTION_PHASE_ADMISSION, recv_api.next_record, store, agent), stamp, sleep, clock)
         now = clock()
         if unfinished:                        # a set-aside that failed, or (at start) may have been cut short
             failed, again = unfinished if unfinished is not True else (None, None)
@@ -1938,7 +1966,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             if stuck is None:
                 unfinished = None if cut is None else True
                 try:
-                    store.gc_attempts_below(agent, store.cursor(agent))
+                    _gc_attempts(store, agent)
                 except OSError:
                     pass
             elif again and _stand_down_behind_held_head(stuck):
@@ -2105,7 +2133,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                         _disposed(record, site="admission_terminal", resolution=resolution, finalized=finalized)
                     if consumed and landed:
                         store.clear_attempt(agent, record.get("id"))
-                        store.gc_attempts_below(agent, store.cursor(agent))
+                        _gc_attempts(store, agent)
                         if on_health_idle is not None:
                             on_health_idle()
                         turns += 1
@@ -2266,6 +2294,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 # interruption accounting deliberately not wired for admitted
                 # dispatches - commit-gate integration is the #201 PR-2 work; see
                 # connector P1 2026-08-25
+                _read_position_patiently(lambda: store.cursor(agent), stamp, sleep, clock)
                 try:
                     store.record_attempt_start(agent, record, attempt_id=uuid.uuid4().hex[:12], at=now_iso(),
                                                **({} if usage_probe is None else {"usage_probe": usage_probe}))
@@ -2520,7 +2549,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     finalized=retained_finalized,
                 )
                 store.clear_attempt(agent, record.get("id"))
-                store.gc_attempts_below(agent, store.cursor(agent))
+                store.gc_attempts_below(agent, record.get("id"))
                 stamp()
                 last_hb = clock()
                 fail_sleep = idle_interval
@@ -2575,14 +2604,23 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         # re-probe.
         reprobe_generation_consumed: str | None = None
         head_id = record.get("id")
+        if (store.attempt_record(agent, head_id) or {}).get("turn_finished_at"):
+            if _commit(record, legacy_gate_resolution):
+                missing_answer.notify(store, agent, record, gate=legacy_gate_resolution,
+                                      told=record.get("warned"), sleep=sleep)
+                store.clear_attempt(agent, head_id)
+            continue
         waiting = unsaved_waits.get(head_id) or store.attempt_record(agent, head_id) or {}
-        if (waiting.get("park_detail") == "connection"
+        if ((waiting.get("park_detail") == "connection" or waiting.get("connection_exhausted"))
                 and (missing_answer.withdrawn(store, agent, record)
                      or reply_transport.landed_reply_exists(store, agent=agent, record=record))
                 and _commit(record, legacy_gate_resolution)):
             _disposed(record, site="withdrawn", counted_turn=False)
             store.clear_attempt(agent, head_id)
             unsaved_waits.pop(head_id, None)
+            continue
+        if waiting.get("connection_exhausted"):
+            _dispose(record, failure_class=CLASS_AMBIGUOUS, reason="provider connection failed")
             continue
         held, usage_probe = _usage_wait(record)
         if held:
@@ -2695,7 +2733,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                         finalized=finalized,
                     )
                     store.clear_attempt(agent, record.get("id"))
-                    store.gc_attempts_below(agent, store.cursor(agent))
+                    store.gc_attempts_below(agent, record.get("id"))
                     if (
                         finalized.landed_evidence_id is not None
                         and finalized.landed_evidence_id == finalized.evidence_id
@@ -2789,6 +2827,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 break
         if usage_probe is not None:
             _drop_marker()                  # change the parked view before the probe starts
+        _read_position_patiently(lambda: store.cursor(agent), stamp, sleep, clock)
         store.record_attempt_start(agent, record, attempt_id=attempt_id,
                                    at=now_iso(),
                                    **({} if usage_probe is None else {"usage_probe": usage_probe}))
@@ -2897,6 +2936,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     sleep(fail_sleep)
                     fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
                     continue
+            with contextlib.suppress(OSError):
+                store.mark_attempt_finished(agent, head_id, at=now_iso())
             if not _commit(record, finalization_resolution):
                 if retained_success:
                     store.clear_attempt(agent, head_id)
@@ -2925,7 +2966,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     health_kwargs["warnings"] = stray_draft_warnings
                 on_health_idle(**health_kwargs)
             store.clear_attempt(agent, head_id)
-            store.gc_attempts_below(agent, store.cursor(agent))
+            store.gc_attempts_below(agent, head_id)
             # #7-fix-7: a clean retry that writes no live draft and sends no
             # direct reply (so neither _deliver_reply_draft branch above GC'd
             # it) would otherwise leave an earlier attempt's preserved
@@ -2957,6 +2998,9 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     _disposed(record, site="withdrawn", counted_turn=False)
                     store.clear_attempt(agent, head_id)
                     continue
+                attempts = store.dead_letter_attempts(agent)
+                attempts["messages"][head_id]["connection_exhausted"] = True
+                store._write_attempts(agent, attempts)
                 _dispose(record, failure_class=CLASS_AMBIGUOUS, reason="provider connection failed",
                          child_output_tail=outcome.child_output_tail)
                 continue
@@ -3290,7 +3334,7 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
         if max_wall is not None and (clock() - start) >= max_wall:
             return turns                # wall timeout: never spin forever
         polls += 1
-        env = recv_api.poll(store, agent, scoped_request_id=rid)
+        env = _read_position_patiently(lambda: recv_api.poll(store, agent, scoped_request_id=rid), _stamp, sleep, clock)
         record = env.get("record")
         scoped = env.get("scoped") or {}
         now = clock()
@@ -3322,6 +3366,11 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
             _stamp()
             sleep(max_idle_interval)
             continue
+        if commit_gate is None and (store.attempt_record(agent, record.get("id")) or {}).get("turn_finished_at"):
+            recv_api.commit(store, agent, record)
+            missing_answer.notify(store, agent, record, gate=None, told=record.get("warned"), sleep=sleep)
+            _runtime_idle()
+            return turns + 1
         legacy_gate_resolution = None
         if commit_gate is not None:
             from .obligations import LANDED_REPLAY_CONTENDED, GateError, ResolverState
@@ -3733,7 +3782,9 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                     retained,
                     expected_revision=retained.ledger_revision,
                 )
-                if not recv_api.consume_boundary_complete(store, agent, record):
+                if not _read_position_patiently(
+                    lambda record=record: recv_api.consume_boundary_complete(store, agent, record), _stamp, sleep, clock
+                ):
                     _stamp()
                     sleep(fail_sleep)
                     fail_sleep = min(max_idle_interval, fail_sleep * 2.0)

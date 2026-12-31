@@ -96,7 +96,7 @@ def _thread_rows(store: Store, messages: list, waiter: str, now: datetime) -> li
     return threads.derive_threads(
         messages,
         agent=waiter,
-        cursor=store.cursor(waiter) or "",
+        cursor=store.cursor_unknown(waiter)[0] or "",
         now=now,
         closed_rids=_closed_rids(store, waiter),
         retired=set(store.retired_agents()),

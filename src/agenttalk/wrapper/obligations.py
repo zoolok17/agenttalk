@@ -35,6 +35,7 @@ from agenttalk.store import (
     LOCK_WAIT_UNTIL_ENV,
     OPENER_KINDS,
     PROC_DEAD,
+    CursorUnreadable,
     LockContention,
     Message,
     _process_liveness,
@@ -92,7 +93,9 @@ BLOCK_WRITE_CONTENDED = "obligation block write contended"
 PROJECTION_ACCOUNTING_CONTENDED = "cursor projection miss accounting contended"
 CURSOR_PROJECTION_EXHAUSTED = "cursor projection retry bound exhausted"
 CURSOR_ACCOUNTING_UNAVAILABLE = "cursor projection failure accounting is unavailable"
-POSITION_HOLDS = (CURSOR_PROJECTION_EXHAUSTED, CURSOR_ACCOUNTING_UNAVAILABLE)    # #1327: hold reasons a start can end
+CURSOR_POSITION_UNREADABLE = "cursor position is unreadable"
+POSITION_HOLDS = (CURSOR_PROJECTION_EXHAUSTED, CURSOR_ACCOUNTING_UNAVAILABLE,
+                  CURSOR_POSITION_UNREADABLE)  # #1327: hold reasons a start can end
 POSITION_UNSAVED = ("could not save its reading position (free the disk or close the program that holds the file, "
                     "then start the agent again)")
 CONTENDED_REASONS = frozenset({
@@ -732,7 +735,7 @@ def stuck_questions(ledger: dict, store) -> list[dict]:
     def position(agent):
         try:
             return store.cursor(agent)
-        except UnicodeError:    # a damaged file is "not passed": its card shows, and no other card is lost
+        except CursorUnreadable:    # #1237: unknown is "not passed": its card shows, and no other card is lost
             return ""
     rows = [{"agent": row["key"]["responder"], "request_id": row["key"]["correlation_id"],
              "requester": row["key"]["requester"],
@@ -911,7 +914,8 @@ class DetectionCommitGate:
             and claim.get("terminal_evidence_id") == resolution.evidence_id
             and isinstance(disposition, dict)
             and disposition.get("inbound_id") == record.get("id")
-            and disposition.get("mode") == record.get("mode", "global")
+            and (disposition.get("mode") == record.get("mode", "global") or (
+                disposition.get("mode") == "global" and record.get("mode") == "scoped"))
             and disposition.get("state") == disposition_state
         )
 
@@ -6020,7 +6024,13 @@ class DetectionCommitGate:
             self.store.advance_cursor(self.agent, record["id"])
 
     def _cursor_projection_is_complete(self, record: dict) -> bool:
-        return recv_api.consume_boundary_complete(self.store, self.agent, record)
+        try:
+            def check():
+                return recv_api.consume_boundary_complete(self.store, self.agent, record)
+            return getattr(self, "_wait_for_cursor", lambda step: step())(check)
+        except CursorUnreadable:
+            self._record_disposition_block(reason=CURSOR_POSITION_UNREADABLE)
+            return False
 
     def _cursor_projection_exhausted(self, owner: dict) -> tuple[bool, float]:
         first = _epoch(owner.get("cursor_projection_first_at"))
@@ -6863,7 +6873,8 @@ class DetectionCommitGate:
                     and admission.get("terminal_state") == resolution.state.value
                     and isinstance(disposition, dict)
                     and disposition.get("inbound_id") == record.get("id")
-                    and disposition.get("mode") == record.get("mode", "global")
+                    and (disposition.get("mode") == record.get("mode", "global") or (
+                        disposition.get("mode") == "global" and record.get("mode") == "scoped"))
                     and disposition.get("state") == disposition_state
                 )
                 if already_disposed:
@@ -7001,7 +7012,8 @@ class DetectionCommitGate:
                     )
                     if not isinstance(disposition, dict) or any((
                         disposition.get("inbound_id") != record.get("id"),
-                        disposition.get("mode") != record.get("mode", "global"),
+                        disposition.get("mode") != record.get("mode", "global") and not (
+                            disposition.get("mode") == "global" and record.get("mode") == "scoped"),
                         disposition.get("state") != disposition_state,
                         claim.get("terminal_evidence_id") != resolution.evidence_id,
                     )):
@@ -9145,7 +9157,7 @@ class DetectionCommitGate:
                 proof_health = {"state": "blocked", "unreadable": True}
             result["proof_health"] = proof_health
             if (
-                policy.status == ResolverState.ACTIVE
+                (policy.status == ResolverState.ACTIVE or proof_health.get("reason") == CURSOR_POSITION_UNREADABLE)
                 and proof_health.get("state") == "blocked"
                 and self._holds_me(proof_health)
             ):

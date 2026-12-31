@@ -326,7 +326,8 @@ def test_an_unreadable_position_is_not_overwritten_to_try_it(held, monkeypatch):
 
     with monkeypatch.context() as patched:
         patched.setattr(Path, "read_text", read_text)
-        held.start()
+        with pytest.raises(ValueError, match="Check the read position"):
+            held.start()
 
     assert cursor.read_bytes() == before
     assert hold(held)["reason"] == obligations.CURSOR_ACCOUNTING_UNAVAILABLE
