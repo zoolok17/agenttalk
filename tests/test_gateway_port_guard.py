@@ -16,6 +16,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -2327,6 +2328,8 @@ def test_the_round_13_listener_writes_its_whole_number_and_leaves_when_asked(tmp
         while read_pid_file(pid_file) is None and listener.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
         assert read_pid_file(pid_file) is not None  # on Windows a virtual environment's python.exe may start a child
+        # on macOS an ended child that nobody has waited for still looks alive by its number: wait for it meanwhile
+        threading.Thread(target=listener.wait, daemon=True).start()
         _stop_listener(pid_file)
         assert listener.wait(timeout=30) == 0
     finally:
