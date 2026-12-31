@@ -1,0 +1,74 @@
+{
+  "sender": {
+    "args": [
+      "send",
+      "--from",
+      "ghost",
+      "--to",
+      "lead",
+      "-m",
+      "hello"
+    ],
+    "exit": 2,
+    "stdout": "",
+    "stderr": "agenttalk: self agent 'ghost' is not in the project roster ['alpha', 'beta', 'lead', 'worker'].\n  Check --from/--to/--for or AGENTTALK_SELF/AGENTTALK_PEER for a typo,\n  or re-init with `agenttalk init --here --agents ...` to add this agent.\n"
+  },
+  "peer": {
+    "args": [
+      "send",
+      "--from",
+      "worker",
+      "--to",
+      "ghost",
+      "-m",
+      "hello"
+    ],
+    "exit": 2,
+    "stdout": "",
+    "stderr": "agenttalk: peer agent 'ghost' is not in the project roster ['alpha', 'beta', 'lead', 'worker'].\n  Check --from/--to/--for or AGENTTALK_SELF/AGENTTALK_PEER for a typo,\n  or re-init with `agenttalk init --here --agents ...` to add this agent.\n"
+  },
+  "escalation": {
+    "args": [
+      "escalate",
+      "--from",
+      "worker",
+      "--to",
+      "ghost",
+      "-m",
+      "hello"
+    ],
+    "exit": 2,
+    "stdout": "",
+    "stderr": "agenttalk: escalation target agent 'ghost' is not in the project roster ['alpha', 'beta', 'lead', 'worker'].\n  Check --from/--to/--for or AGENTTALK_SELF/AGENTTALK_PEER for a typo,\n  or re-init with `agenttalk init --here --agents ...` to add this agent.\n"
+  },
+  "multi": {
+    "args": [
+      "relay",
+      "operator-answer",
+      "--from",
+      "lead",
+      "--to-request",
+      "multi",
+      "-m",
+      "hello"
+    ],
+    "exit": 2,
+    "stdout": "",
+    "stderr": "agenttalk relay operator-answer: 2 agents asked the operator under request id 'multi', so nothing was sent; answer one with:\n  from alpha:\n  agenttalk relay operator-answer --to-request multi --to-id 20261230-234615-963042-dSoU\n  from beta:\n  agenttalk relay operator-answer --to-request multi --to-id 20261230-234616-194703-w8pS\n"
+  },
+  "single": {
+    "args": [
+      "relay",
+      "operator-answer",
+      "--from",
+      "lead",
+      "--to-request",
+      "single",
+      "-m",
+      "hello"
+    ],
+    "exit": 2,
+    "stdout": "",
+    "stderr": "agenttalk relay operator-answer: --to-request single: 2 operator questions are open under this number, so name the one you answer, in place of the number alone:\n  agenttalk relay operator-answer --to-request single --to-id 20261230-234616-255488-M7DN\n  agenttalk relay operator-answer --to-request single --to-id 20261230-234616-303372-5nk2\n"
+  }
+}
