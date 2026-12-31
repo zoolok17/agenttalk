@@ -2329,8 +2329,9 @@ class Store:
         unsaved = [(path, folder, tag) for path, folder, tag, of in self._reset_asides() if of == session_id]
         if unsaved:                     # cut short or refused before the new session was saved: go on, delete nothing
             keep_folders = keep or any(tag == "keep" for _, _, tag in unsaved)
-            with contextlib.suppress(PreparedMessageRefused):  # a damaged list refuses numbered sends by itself
-                self._write_reset_index(session_id, self.valid_messages())  # #1215: also what was sent since the stop
+            if all(folder != "messages" for _, folder, _ in unsaved):  # a replacement folder belongs to the new session
+                with contextlib.suppress(PreparedMessageRefused):  # a damaged list refuses numbered sends by itself
+                    self._write_reset_index(session_id, self.valid_messages())  # #1215: include sends since the stop
             self._reset_set_aside(session_id, keep=keep_folders)
             for path, folder, tag, of in self._reset_asides():      # all marked "keep", also if this run is cut short
                 if of == session_id and tag == "drop":

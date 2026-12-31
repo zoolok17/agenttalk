@@ -570,6 +570,28 @@ def test_a_finish_with_the_messages_aside_keeps_the_saved_list(
     assert _listed(store)[old] == {"q-1": [asked]}
 
 
+@pytest.mark.parametrize("how", ["reset", "archive", "start"])
+@pytest.mark.parametrize("kind", ["task", "task-response"])
+def test_a_task_in_the_new_messages_folder_can_be_repeated_or_answered_after_recovery(
+    tmp_path: Path, how: str, kind: str,
+) -> None:
+    store, asked = _team(tmp_path)
+    old = store.load_config()["session_id"]
+    assert _reset_and_die_at(store, 4, True)  # all four folders moved, just before saving the new session
+    assert store.load_config()["session_id"] == old and store.messages_dir.is_dir()
+    assert _copies(store, asked) == [f"messages.reset-keep.{old}/{asked}.json"]
+    store.send(sender="alpha", recipient="beta", kind="task", body="new", meta={"request_id": "q-new"})
+
+    _finish(tmp_path, store, how)
+
+    if kind == "task":
+        store.send(sender="alpha", recipient="beta", kind="task", body="again", meta={"request_id": "q-new"})
+    else:
+        store.send(sender="beta", recipient="alpha", kind="task-response", body="done",
+                   meta={"request_id": "q-new", "status": "done", "verdict": "done"})
+    assert _listed(store) == _on_disk(store)
+
+
 @pytest.mark.parametrize("trouble", ["refused-again", "killed", "stops-twice"])
 def test_a_finish_that_is_itself_stopped_keeps_the_list(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trouble: str,
