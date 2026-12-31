@@ -169,7 +169,7 @@ def test_ordinary_cleanup(repo, capsys, case):
         for task in tasks:
             task.mkdir(parents=True)
     path = Path.as_posix if case == "slashes" else str
-    results = _run(repo, capsys, root=path(root), tmp_root=path(temp))
+    results = _run(repo, capsys, root=path(root), tmp_root=path(temp), tmp_families=["agenttalk-probe-*"])
     assert [code for code, _, _ in results] == [0, 0], results
     assert ".review-old" in results[0][1] and not (repo / ".review-old").exists()
     assert not any(task.exists() for task in tasks)

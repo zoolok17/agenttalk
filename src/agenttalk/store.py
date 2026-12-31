@@ -377,6 +377,14 @@ _RESET_FOLDERS = ("messages", "state", "checkpoints", "sessions")     # a plain 
 _RESET_ASIDE_RE = re.compile(r"(messages|state|checkpoints|sessions)\.reset-(keep|drop)\.(.+)")
 
 
+# #1215, #1381: what every reset message says to do next
+RESET_FINISH = ("start an agent with `agenttalk wrap`: it finishes the reset; an agent started by hand does not. If "
+                "a file is still held, `wrap` can stop and say why; when only the move into the archive is left, it "
+                "starts and warns. Either way, free the file and run `agenttalk wrap` again. `agenttalk reset` "
+                "finishes it too, but then resets once more and also ends the session that runs now.")
+RESET_CLOSE = "Close the program that holds the files, then "
+
+
 class ResetRefused(OSError):
     """Reset could not move something (#1312). ``left``: folders that could not be put back, usually none."""
 
@@ -394,8 +402,8 @@ class ResetRefused(OSError):
             return f"nothing was changed. {used} {remedy}, then run the same command again."
         aside = ", ".join(pc.line(str(p)) for p in self.left)
         return (f"refused. {used} These folders could not be put back and still lie aside: {aside}. Nothing was "
-                f"deleted. {remedy}, then start an agent: it finishes the reset and keeps the old session "
-                "under archived/. `agenttalk reset` finishes it too, but also ends the session that runs then.")
+                f"deleted. {remedy}, then {RESET_FINISH} The old session ends up under archived/. A new message under "
+                "one of its request numbers can then be refused (#1381).")
 
 
 def _held_file(folder: Path) -> Path:
@@ -513,13 +521,21 @@ class GuardOpenTimeout(TimeoutError):
 _SAVED_WORK = threading.local()  # per thread, one [saved] frame for each store lock it holds
 
 
-def mark_work_saved() -> None:
+def mark_work_saved(message_id: str | None = None, recipient: str | None = None) -> None:
     """Say that the command holding this thread's store locks has saved its result (#1184).
 
     Only then does a lock whose release fails say "what it saved is kept; do not repeat it": a command can also end
     normally with a refusal, and then nothing was saved. A lock taken later in the same command keeps the mark."""
     for frame in getattr(_SAVED_WORK, "frames", ()):
         frame[0] = True
+        if message_id is not None:
+            frame[1:] = [(message_id, recipient)]
+
+
+def _saved_message_advice(message_id: str, recipient: str) -> str:
+    return (f"The message {message_id} to {recipient} was saved; do not repeat it. "
+            f"From this store's project directory, check with `agenttalk recv --for {recipient} "
+            "--since 00000000-000000-000000-0000 --include-control`. ")
 
 
 class LockContention(TimeoutError):
@@ -2175,6 +2191,7 @@ class Store:
             raise FileNotFoundError(
                 f"agenttalk not initialized in {self.root}. Nothing to reset."
             )
+        self._reset_index()  # #1381: a damaged list stops this reset before a stopped one is finished: nothing moves
         live = self.load_config().get("session_id")
         self._finish_stopped_reset_locked(keep=archive)
         cfg = self.load_config()  # validates session_id format
@@ -2309,8 +2326,8 @@ class Store:
                 os.rename(path, dst)
                 kept.append(dst)
             except OSError as exc:
-                sys.stderr.write(f"agenttalk reset: {pc.line(str(path))} is still there ({pc.line(str(exc))}); "
-                                 "starting an agent finishes this.\n")
+                sys.stderr.write(f"agenttalk reset: {pc.line(str(path))} is still there ({pc.line(str(exc))}). "
+                                 f"{RESET_CLOSE}{RESET_FINISH}\n")
         return kept
 
     def finish_stopped_reset(self) -> None:
@@ -2503,6 +2520,9 @@ class Store:
         wait_started = time.monotonic()
         fd: int | None = None
         acquired = False
+        frames = _SAVED_WORK.__dict__.setdefault("frames", [])
+        saved = list(frames[-1]) if frames else [False]
+        frames.append(saved)
         try:
             while fd is None:
                 try:
@@ -2569,6 +2589,7 @@ class Store:
                     f"unsafe lock path {guard}: generation changed while held"
                 )
         finally:
+            frames[:] = [frame for frame in frames if frame is not saved]
             release_error: OSError | None = None
             if acquired and fd is not None:
                 try:
@@ -2581,10 +2602,21 @@ class Store:
                 except OSError as exc:
                     release_error = release_error or exc
             if release_error is not None:
-                raise OSError(
-                    f"could not release the generation guard for {what} "
-                    f"at {guard}: {release_error}"
-                ) from release_error
+                if len(saved) > 1 and sys.exc_info()[0] is not None:
+                    logger.warning("%sCould not release generation guard %s: %s",
+                                   _saved_message_advice(*saved[1]), guard, release_error)
+                elif len(saved) > 1:
+                    message_id, recipient = saved[1]
+                    exc = LockReleaseError(_saved_message_advice(message_id, recipient)
+                                           + f"Only giving the lock back failed: {release_error}")
+                    exc.saved_message = (message_id, recipient)
+                    exc.base_message = f"could not release the generation guard for {what} at {guard}: {release_error}"
+                    raise exc from release_error
+                else:
+                    raise OSError(
+                        f"could not release the generation guard for {what} "
+                        f"at {guard}: {release_error}"
+                    ) from release_error
 
     @contextlib.contextmanager
     def _exclusive_lock(self, lock: Path, *, timeout: float = 10.0,
@@ -2624,7 +2656,7 @@ class Store:
         ownerless_seen_at: float | None = None
         finished = False
         frames = _SAVED_WORK.__dict__.setdefault("frames", [])
-        saved = [bool(frames) and frames[-1][0]]
+        saved = list(frames[-1]) if frames else [False]
         frames.append(saved)
         try:
             while identity is None:
@@ -2798,12 +2830,17 @@ class Store:
                     elif not finished:
                         logger.warning("Could not release lock %s: %s", lock, exc)
                     if finished and not wait_ended:
-                        raise LockReleaseError(
+                        release = LockReleaseError(
                             (f"the work under lock {lock} is finished and what it saved is kept; do not repeat it. "
                              if saved[0] else f"the work under lock {lock} ran to its end. ")
                             + f"Only giving the lock back failed: {exc}. If the command has later steps, they may not "
                             "have run: check what was saved before you continue"
-                        ) from exc
+                            + (" " + _saved_message_advice(*saved[1]) if len(saved) > 1 else "")
+                        )
+                        if len(saved) > 1:
+                            release.saved_message = saved[1]
+                            release.base_message = str(release).removesuffix(" " + _saved_message_advice(*saved[1]))
+                        raise release from exc
 
     def _release_owned_marker(
         self,
@@ -4128,7 +4165,10 @@ class Store:
                 "heartbeat_stale_after_seconds": stale_after,
                 "health": health,
             }
-        if state not in _LEAD_CHAT_AVAILABLE_STATES:
+        chat_state = state
+        if state == _health.STATE_STUCK_SUSPECTED and reason == "startup_unconfirmed":
+            chat_state = _health.STATE_WORKING_SILENT
+        if chat_state not in _LEAD_CHAT_AVAILABLE_STATES:
             return {
                 "available": False,
                 "status": "unavailable",
@@ -4144,7 +4184,7 @@ class Store:
             _health.STATE_IDLE_WAITING: "idle",
             _health.STATE_WORKING_TURN: "live",
             _health.STATE_WORKING_SILENT: "away",
-        }.get(state, "unavailable")
+        }.get(chat_state, "unavailable")
         return {
             "available": True,
             "status": status,
@@ -5057,7 +5097,7 @@ class Store:
             if session_changed or not self.messages_dir.exists():
                 why = "The store was reset; send it again."
                 if not session_changed and self._reset_asides():
-                    why = "A reset is under way or was cut short. If none runs, start an agent: that finishes it."
+                    why = f"A reset is under way or was cut short. If it stopped: {RESET_CLOSE}{RESET_FINISH}"
                 raise PreparedMessageRefused(
                     "The prepared message is missing or has changed while waiting to be published; "
                     f"nothing was published. {why}"
@@ -5315,12 +5355,14 @@ class Store:
                 )
                 try:
                     os.replace(pending, path)
+                    mark_work_saved(msg.id, recipient)
                     _fsync_directory(path.parent)
                 except PermissionError:
                     # Codex's Windows sandbox can hold process-lifetime handles
                     # that block rename. Preserve the established direct-write
                     # fallback there; ordinary Windows/POSIX stays pre-staged.
                     _atomic_write_text(path, payload)
+                    mark_work_saved(msg.id, recipient)
                 if claimed is not None:
                     self._mark_requeue_published(claimed)
                 # Keep publication order and the monotonic owed-action projection
@@ -5742,6 +5784,9 @@ class Store:
                         _config_locked=True,
                     )
                 except (OSError, ValueError) as e:
+                    if isinstance(e, LockReleaseError) and hasattr(e, "saved_message"):
+                        return OperatorAnswerSendResult(False, denial_code="operator_answer_release_failed",
+                                                        detail=str(e), failed=True)
                     return OperatorAnswerSendResult(
                         False,
                         denial_code="operator_answer_send_rejected",
@@ -5756,6 +5801,9 @@ class Store:
                 detail=str(e),
             )
         except Exception as e:
+            if msg is None and isinstance(e, LockReleaseError) and hasattr(e, "saved_message"):
+                return OperatorAnswerSendResult(False, denial_code="operator_answer_release_failed",
+                                                detail=str(e), failed=True)
             if msg is not None and isinstance(e, LockReleaseError):
                 logger.warning("The operator answer %s was sent. %s", msg.id, e)
                 return OperatorAnswerSendResult(True, message=msg)
@@ -7461,6 +7509,9 @@ class Store:
             return False
         if msg_id <= self.cursor(agent):
             return True
+        with os.scandir(self.messages_dir) as entries:
+            if not any(entry.name == f"{msg_id}.json" for entry in entries):
+                return False
         valid, *_ = self._validated_message_snapshot(
             paths=[self.messages_dir / f"{msg_id}.json"],
             collect_problems=False,
@@ -7976,9 +8027,9 @@ class Store:
     def read_health_raw(self, agent: str) -> dict | None:
         """Return the raw health marker, or None if absent/corrupt/unreadable."""
         p = self.health_path(agent)
-        if not p.exists():
-            return None
         try:
+            if not p.exists():
+                return None
             raw = p.read_text(encoding="utf-8").strip()
         except (OSError, UnicodeDecodeError):  # bytes that are not text are a damaged marker too (#1207)
             return None

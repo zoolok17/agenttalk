@@ -2612,6 +2612,7 @@ _ATTENTION_SOURCE_MAP: dict[str, tuple[str, str, str]] = {
     # A seat parked on a provider usage limit: alive and waiting, needs a person only when
     # no reset time is known or its wrapper stopped answering. Never a config block.
     _attention.SOURCE_USAGE_LIMIT_PARK: ("usage_limit_park", "PARKED", "med"),
+    _attention.SOURCE_STARTUP: ("startup_unconfirmed", "SLOW START", "high"),
     _attention.SOURCE_STUCK_QUESTION: ("supervisor", "STOPPED", "high"),
     _attention.SOURCE_GATE_HOLD: ("gate", "GATE HOLD", "high"),
     _attention.SOURCE_CLOSE_HOLD: ("gate", "GATE HOLD", "high"),
@@ -2873,6 +2874,7 @@ def _collect_web_attention_items(store: Store, roster: list[str],
         items += A.stuck_question_items(read_stuck_questions(store))
     except Exception as e:  # noqa: BLE001
         items.append(A.source_error_item("stuck_question", str(e)))
+    items += A.startup_items(store, roster)
     try:
         now_epoch = time.time()
         views = []
@@ -3032,6 +3034,8 @@ def _derive_stuck_items(agents: list[dict], *, now: datetime) -> list[dict]:
         health = a.get("health") or {}
         reason = str(health.get("reason_code") or "")
         descriptor = _HEALTH_REASON_DETAILS.get(reason)
+        if reason == _attention.SOURCE_STARTUP:
+            continue
         if health.get("state") == "stuck_suspected":
             source_label = "STUCK"
             title_suffix = "looks stuck"
@@ -3155,7 +3159,7 @@ def build_attention(desc: RootDescriptor,
                 # Context label only (design §1/§2) - never a reason to move,
                 # demote, or uncount this HOLD; see docs/DESIGN-attention-history.md.
                 entry["supervisor_state"] = _envelope_str(it["supervisor_state"])
-            advised = (_attention.SOURCE_USAGE_LIMIT_PARK, _attention.SOURCE_CONFIG_BLOCKED)
+            advised = (_attention.SOURCE_USAGE_LIMIT_PARK, _attention.SOURCE_CONFIG_BLOCKED, _attention.SOURCE_STARTUP)
             if src in advised and it.get("recommendation"):
                 # The two ways to act (restart it, or skip the parked message) travel on the
                 # ordinary card: this park has no mutation action in the dashboard. A held-back

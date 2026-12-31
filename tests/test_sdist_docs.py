@@ -97,7 +97,7 @@ SHIPPED_DOCS_PAGES = (
     "docs/ISSUES.md", "docs/LEAD-GUIDE.md", "docs/LEAD-SETUP-BRIEF.md",
     "docs/MIGRATION-PLAYBOOK.md", "docs/OPERATIONS.md", "docs/OVERVIEW.md", "docs/PROJECT-SETUP-WIZARD.md",
     "docs/ROADMAP-ARCHIVE-2026-06.md", "docs/ROLES-SKILLS-PROCEDURES.md", "docs/SECURE-CODING.md",
-    "docs/USER-MANUAL.md",
+    "docs/USER-MANUAL.md", "docs/WORK-BOARD-FEED.md",
     "docs/agenttalk-delivery-os-field-notes.md", "docs/audit-2026-06-28.md",
     "docs/bug-report-2026-07-11-taskkill-windows-0xc0000142.md", "docs/examples/write-for-humans-samples.md",
     "docs/ops/lessons-lookup.md", "docs/ops/scratch-hygiene.md",

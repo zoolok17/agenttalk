@@ -9,12 +9,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
-from agenttalk import cli, doctor, install_skills as iskl, ovh_gateway_service, signing
+from agenttalk import cli, doctor, install_skills as iskl, janitor, ovh_gateway_service, signing
 from agenttalk import supervisor as sup
 from agenttalk.store import Store
 from agenttalk.wrapper.obligations import POLICY_ENV
@@ -1855,7 +1856,7 @@ def test_operator_facing_warns_when_liaison_never_listened(tmp_path: Path) -> No
     s.set_operator_facing("lead")  # configured, but no heartbeat ever written
     c = doctor._check_operator_facing(s)
     assert c.status == "warn"
-    assert "never listened" in c.details
+    assert "has no readable heartbeat yet" in c.details  # #1005: what is known, not "has never listened"
 
 
 def _write_stale_heartbeat(store: Store, agent: str = "lead") -> None:
@@ -1881,7 +1882,7 @@ def test_operator_facing_missing_heartbeat_no_hook_suggests_interactive_install(
     c = doctor._check_operator_facing(s)
 
     assert c.status == "warn"
-    assert "never listened" in c.details
+    assert "has no readable heartbeat yet" in c.details  # #1005: what is known, not "has never listened"
     assert "interactive-for lead" in c.fix
     assert "wait --for lead" in c.fix
 
@@ -2842,7 +2843,7 @@ def test_check_codex_config_warns_on_duplicate_tables(tmp_path: Path, monkeypatc
     assert "codex-config --enable" in chk.fix
 
 
-def test_check_scratch_hygiene_uses_configured_tmp_root_never_the_real_one(tmp_path: Path) -> None:
+def test_check_scratch_hygiene_uses_configured_tmp_root_never_the_real_one(tmp_path: Path, monkeypatch) -> None:
     """#148 fix round: the scratch-hygiene check must scan the CONFIGURED
     tmp_root, not silently fall through to the real OS temp directory in a
     project that pins one - proves the check completes correctly and fast
@@ -2858,6 +2859,8 @@ def test_check_scratch_hygiene_uses_configured_tmp_root_never_the_real_one(tmp_p
     )
     # A real repository, so that Git's list of checkouts is known: without one it is unknown, and that warns (#901).
     subprocess.run(["git", "init", "-q", str(proj)], check=True, capture_output=True)
+    # #1005: under a store fence (this test run has one) doctor does not list the checkouts at all; this is the list.
+    monkeypatch.delenv("AGENTTALK_STORE_FENCE", raising=False)
     check = doctor._check_scratch_hygiene(proj)
     assert check is None  # nothing to warn about in an empty, controlled tree
 
@@ -2906,6 +2909,7 @@ def _scratch_project(tmp_path: Path) -> tuple[Path, Path, Path]:
 
 
 def test_check_scratch_hygiene_opens_a_task_folder_once_and_never_walks_it(tmp_path: Path, monkeypatch) -> None:
+    _unfenced_1005(monkeypatch, tmp_path)  # under a store fence doctor does not ask Git for the list (#1005)
     proj, _, task = _scratch_project(tmp_path)
     opened: list[Path] = []
     real = Path.iterdir
@@ -2920,7 +2924,8 @@ def test_check_scratch_hygiene_opens_a_task_folder_once_and_never_walks_it(tmp_p
     assert [p for p in opened if task in p.parents] == []
 
 
-def test_check_scratch_hygiene_still_counts_a_checkout_outside_the_scratch_root(tmp_path: Path) -> None:
+def test_check_scratch_hygiene_still_counts_a_checkout_outside_the_scratch_root(tmp_path: Path, monkeypatch) -> None:
+    _unfenced_1005(monkeypatch, tmp_path)  # under a store fence doctor does not ask Git for the list (#1005)
     proj, _, _ = _scratch_project(tmp_path)
     subprocess.run(["git", "-C", str(proj), "worktree", "add", "-q", "--detach", str(tmp_path / "outside-wt")],
                    check=True, capture_output=True)
@@ -3576,3 +3581,621 @@ def test_more_departed_markers_than_the_limit_is_could_not_check(tmp_path, monke
     assert check.status == "error" and check.details.startswith(_HEALTH_UNKNOWN_PREFIX)
     monkeypatch.setattr(doctor, "_OFF_ROSTER_MARKER_LIMIT", 4)
     assert doctor._check_powershell_host(store).details == _NA_DETAILS  # at the limit is still read
+
+
+# ------------------------------------------------------------- #1005: doctor in a new team (scratch_hygiene, liaison)
+#
+# A new team need not keep its team folder in a Git repository. When Git cannot list the registered checkouts, the
+# warning stays (the list is unknown, never "none"), but in words a newcomer can act on: under a store fence, that the
+# checkouts could not be checked within it (and Git is not asked to search above the team folder, outside the fence);
+# without a fence, the conditional guidance (no "does not apply"); known failures keep their own reason. No path, raw
+# Git output or secret is shown. A liaison with no readable heartbeat is told to start listening; the interactive
+# Claude hook is offered only as an option. Real problems next to the new wording are still reported.
+
+_FENCED_1005 = "the registered checkouts could not be checked within the current store fence"
+_GENERIC_1005 = "Git could not list registered worktrees for this team folder"
+
+
+def _team_1005(tmp_path: Path, name: str = "team", *, base: Path | None = None, git: bool = False) -> Path:
+    """An initialized team store whose scratch and temp roots lie inside the team folder (so a fence at the team
+    folder covers them)."""
+    proj = (base or tmp_path) / name
+    Store(proj).init(["lead", "w1"])
+    config_path = proj / ".agenttalk" / "config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    for folder in ("scratch", "temp"):
+        (proj / folder).mkdir()
+    config["scratch"] = {"root": str(proj / "scratch"), "tmp_root": str(proj / "temp")}
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    if git:
+        _git_1005(proj, "init", "-q")
+    return proj
+
+
+def _git_1005(where: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", "-C", str(where), "-c", "user.email=t@example.invalid", "-c", "user.name=t", *args],
+        check=True,
+        capture_output=True,
+    )
+
+
+def _fence_at_1005(monkeypatch, fence: Path, tmp_path: Path) -> Path:
+    report = tmp_path / "fence-report.txt"
+    monkeypatch.setenv("AGENTTALK_STORE_FENCE", str(fence))
+    monkeypatch.setenv("AGENTTALK_STORE_FENCE_REPORT", str(report))
+    return report
+
+
+def _unfenced_1005(monkeypatch, tmp_path: Path) -> None:
+    """No store fence (the test run's own is lifted for this process), and Git's search for a repository stops below
+    this test's folder, so whatever lies above it cannot change the answer."""
+    monkeypatch.delenv("AGENTTALK_STORE_FENCE", raising=False)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+
+
+def _git_lists_1005(monkeypatch) -> list:
+    """Records every `git worktree list` janitor's Git runner is asked for."""
+    real, asked = janitor._run_git_checked, []
+
+    def run_git(repo, *args, **kwargs):
+        if args[:2] == ("worktree", "list"):
+            asked.append(Path(repo))
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(janitor, "_run_git_checked", run_git)
+    return asked
+
+
+def _git_answers_1005(monkeypatch, reply) -> None:
+    """Git's list of checkouts answers `reply` (rc, stdout bytes, stderr bytes)."""
+    real = janitor._run_git_checked
+
+    def run_git(repo, *args, **kwargs):
+        if args[:2] == ("worktree", "list"):
+            return reply
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(janitor, "_run_git_checked", run_git)
+
+
+def _doctor_1005(proj: Path, capsys, *, json_output: bool) -> tuple[int, str, dict | None, dict | None]:
+    """Full doctor: (exit code, what it printed, the scratch_hygiene check, the operator_facing check) (checks only
+    with --json)."""
+    rc = cli.main(["--root", str(proj), "doctor", *(["--json"] if json_output else [])])
+    out = capsys.readouterr().out
+    if not json_output:
+        return rc, out, None, None
+    report = json.loads(out)
+    checks = {c["name"]: c for c in report["checks"]}
+    assert rc == (2 if any(c["status"] == "error" for c in report["checks"]) else 0), report
+    return rc, out, checks.get("scratch_hygiene"), checks.get("operator_facing")
+
+
+def _no_leak_1005(text: str, *paths: Path) -> None:
+    for path in paths:
+        assert str(path) not in text, text
+    for raw in ("fatal:", "not a git repository", "made-up-secret"):
+        assert raw not in text, text
+    assert "does not apply" not in text, text
+
+
+@pytest.mark.parametrize("json_output", [False, True], ids=["plain", "json"])
+def test_1005_a_fenced_fresh_team_is_told_the_check_was_limited_by_the_fence(
+    tmp_path, monkeypatch, capsys, json_output
+):
+    proj = _team_1005(tmp_path)
+    report = _fence_at_1005(monkeypatch, proj, tmp_path)
+    asked = _git_lists_1005(monkeypatch)
+
+    _rc, out, check, _ = _doctor_1005(proj, capsys, json_output=json_output)
+
+    text = (check["details"] + " " + check["fix"]) if json_output else out
+    assert _FENCED_1005 in text and "scratch folders were checked only where safe" in text, text
+    assert "widen" not in text and "remove the fence" not in text, text
+    if json_output:
+        assert check["status"] == "warn" and check["data"]["outside_worktrees"] is None, check
+        _no_leak_1005(check["details"] + check["fix"], proj)
+    assert asked == [], "Git was asked to search for a repository above the team folder, outside the fence"
+    assert not report.exists() or report.read_text(encoding="utf-8") == "", report.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("layout", ["inside-a-parent-repository", "damaged-local-git-metadata"])
+def test_1005_a_fenced_team_whose_git_would_be_searched_above_it_is_not_listed(tmp_path, monkeypatch, layout):
+    """A parent repository above the fence, or a local `.git` Git would pass over (so it would search above it): the
+    list stays unknown with the fence wording, and Git is not asked."""
+    if layout == "inside-a-parent-repository":
+        parent = tmp_path / "parent"
+        parent.mkdir()
+        _git_1005(parent, "init", "-q")
+        proj = _team_1005(tmp_path, base=parent)
+    else:
+        proj = _team_1005(tmp_path)
+        (proj / ".git").mkdir()  # empty: not a repository Git would accept
+    _fence_at_1005(monkeypatch, proj, tmp_path)
+    asked = _git_lists_1005(monkeypatch)
+
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert check is not None and check.status == "warn" and _FENCED_1005 in check.details, check
+    assert check.data["outside_worktrees"] is None, check.data
+    assert asked == [], "Git was asked to search for a repository above the team folder, outside the fence"
+
+
+@pytest.mark.parametrize("fenced", [False, True], ids=["unfenced", "fenced"])
+def test_1005_a_healthy_repository_with_an_outside_worktree_is_listed_only_without_a_fence(
+    tmp_path, monkeypatch, fenced
+):
+    """Real problem next to the fence rule (fix round 3, the maintainers' decision): without a store fence the
+    repository is listed as before and a registered worktree outside the scratch root warns; under one, the listing is
+    not made at all, and the warning says the checkouts could not be checked: unknown, never "none"."""
+    proj = _team_1005(tmp_path, git=True)
+    _git_1005(proj, "commit", "--allow-empty", "-q", "-m", "x")
+    _git_1005(proj, "worktree", "add", "-q", str(proj / "side"))
+    if fenced:
+        _fence_at_1005(monkeypatch, proj, tmp_path)
+    else:
+        _unfenced_1005(monkeypatch, tmp_path)
+
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert check is not None and check.status == "warn", check
+    if fenced:
+        assert _FENCED_1005 in check.details and check.data["outside_worktrees"] is None, check
+    else:
+        assert "1 registered worktree(s) outside the scratch root" in check.details, check.details
+        assert check.data["outside_worktrees"] == 1 and _FENCED_1005 not in check.details
+
+
+
+def _processes_started_1005(monkeypatch) -> list:
+    """Records every process this Python starts, at the start itself: `subprocess.Popen` (which `subprocess.run` and
+    janitor's Git runner use) and the `os` functions that start one."""
+    started = []
+    real_init = subprocess.Popen.__init__
+
+    def popen_init(self, args, *rest, **kwargs):
+        started.append(("Popen", args))
+        return real_init(self, args, *rest, **kwargs)
+
+    monkeypatch.setattr(subprocess.Popen, "__init__", popen_init)
+
+    def recorder(name, real):
+        def start(*args, **kwargs):
+            started.append((name, args))
+            return real(*args, **kwargs)
+
+        return start
+
+    for name in ("system", "startfile", "spawnv", "spawnve", "spawnvp", "spawnvpe", "posix_spawn", "posix_spawnp"):
+        if hasattr(os, name):
+            monkeypatch.setattr(os, name, recorder(name, getattr(os, name)))
+    return started
+
+
+def test_1005_r3_under_a_fence_the_scratch_check_starts_no_process(tmp_path, monkeypatch):
+    """Fix round 3 (the maintainers' decision): under an active store fence doctor does not start Git for the
+    registered-worktree listing at all, not even for a healthy repository inside the fence. Each earlier pin closed
+    one pointer file Git reads after doctor's look and left the next; with no Git there is none to follow. The check
+    still warns that the checkouts could not be checked (unknown, never "none")."""
+    proj = _team_1005(tmp_path, git=True)
+    _git_1005(proj, "commit", "--allow-empty", "-q", "-m", "x")
+    _git_1005(proj, "worktree", "add", "-q", str(proj / "side"))
+    report = _fence_at_1005(monkeypatch, proj, tmp_path)
+    started = _processes_started_1005(monkeypatch)
+
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert started == [], f"the scratch check started a process under the fence: {started}"
+    assert check is not None and check.status == "warn" and _FENCED_1005 in check.details, check
+    assert check.data["outside_worktrees"] is None, check.data
+    assert not report.exists() or report.read_text(encoding="utf-8") == "", report.read_text(encoding="utf-8")
+
+@pytest.mark.parametrize("json_output", [False, True], ids=["plain", "json"])
+def test_1005_an_unfenced_fresh_team_gets_the_conditional_guidance_not_does_not_apply(
+    tmp_path, monkeypatch, capsys, json_output
+):
+    proj = _team_1005(tmp_path)
+    _unfenced_1005(monkeypatch, tmp_path)
+
+    _rc, out, check, _ = _doctor_1005(proj, capsys, json_output=json_output)
+
+    text = (check["details"] + " " + check["fix"]) if json_output else out
+    assert _GENERIC_1005 in text, text
+    assert "If the folder is not in a Git repository, there may be no team worktrees to list" in text, text
+    assert "If it should be in a repository, check that Git can open it" in text, text
+    if json_output:
+        assert check["status"] == "warn" and check["data"]["outside_worktrees"] is None, check
+        _no_leak_1005(check["details"] + check["fix"], proj)
+    else:
+        assert "fatal:" not in out and "not a git repository" not in out, out
+
+
+def test_1005_an_unfenced_team_inside_a_parent_repository_uses_its_list(tmp_path, monkeypatch):
+    """Real problem next to the new wording: a team folder inside a parent repository goes by that repository's list,
+    as before (the parent's own main checkout already counts as one outside the scratch root), and a worktree
+    registered outside the scratch root is counted too."""
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    _git_1005(parent, "init", "-q")
+    _git_1005(parent, "commit", "--allow-empty", "-q", "-m", "x")
+    proj = _team_1005(tmp_path, base=parent)
+    _unfenced_1005(monkeypatch, tmp_path)
+    before = doctor._check_scratch_hygiene(proj)
+    assert before is not None and before.data["outside_worktrees"] == 1, before  # the parent's main checkout
+
+    _git_1005(parent, "worktree", "add", "-q", str(tmp_path / "side"))
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert check is not None and check.status == "warn", check
+    assert "2 registered worktree(s) outside the scratch root" in check.details, check.details
+    assert check.data["outside_worktrees"] == 2 and _GENERIC_1005 not in check.details
+
+
+def test_1005_unfenced_damaged_local_git_metadata_stays_unknown(tmp_path, monkeypatch):
+    proj = _team_1005(tmp_path)
+    (proj / ".git").mkdir()  # empty: Git cannot open it
+    _unfenced_1005(monkeypatch, tmp_path)
+
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert check is not None and check.status == "warn" and _GENERIC_1005 in check.details, check
+    assert check.data["outside_worktrees"] is None
+    _no_leak_1005(check.details + check.fix, proj)
+
+
+def test_1005_git_missing_says_git_could_not_be_run(tmp_path, monkeypatch):
+    proj = _team_1005(tmp_path, git=True)
+    _unfenced_1005(monkeypatch, tmp_path)  # the listing runs only without a store fence
+    real_which = shutil.which
+    monkeypatch.setattr(
+        janitor.shutil, "which", lambda name, *a, **k: None if name == "git" else real_which(name, *a, **k)
+    )
+
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert check is not None and check.status == "warn" and check.data["outside_worktrees"] is None, check
+    assert "could not run Git" in check.details and "it was not found" in check.details, check.details
+    assert "install Git" in check.fix, check.fix
+    assert _GENERIC_1005 not in check.details  # the known reason, not the generic guidance
+
+
+@pytest.mark.parametrize(
+    "stderr,reason,fix",
+    [
+        (
+            b"fatal: detected dubious ownership in repository at 'C:/made-up-secret-place'\n",
+            "Git reported dubious ownership of the repository",
+            "safe.directory",
+        ),
+        (
+            b"error: could not open 'C:/made-up-secret-place/x': Permission denied\n",
+            "Git was denied permission to read the repository",
+            "can read the repository",
+        ),
+    ],
+    ids=["dubious-ownership", "permission"],
+)
+def test_1005_known_git_failures_keep_their_own_reason_without_gits_words(tmp_path, monkeypatch, stderr, reason, fix):
+    proj = _team_1005(tmp_path, git=True)
+    _unfenced_1005(monkeypatch, tmp_path)  # the listing runs only without a store fence
+    _git_answers_1005(monkeypatch, (128, b"", stderr))
+
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert check is not None and check.status == "warn" and check.data["outside_worktrees"] is None, check
+    assert reason in check.details and fix in check.fix, check
+    assert _GENERIC_1005 not in check.details
+    _no_leak_1005(check.details + check.fix, proj)
+
+
+@pytest.mark.parametrize(
+    "reply,reason",
+    [((0, b"garbage\0\0", b""), "could not be read reliably"), ((0, b"", b""), "not complete")],
+    ids=["malformed", "empty"],
+)
+def test_1005_an_unreadable_inventory_is_never_shown_as_empty(tmp_path, monkeypatch, reply, reason):
+    """Real problem next to the new wording: a listing that could not be read is unknown (null), never "none"."""
+    proj = _team_1005(tmp_path, git=True)
+    _unfenced_1005(monkeypatch, tmp_path)  # the listing runs only without a store fence
+    _git_answers_1005(monkeypatch, reply)
+
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert check is not None and check.status == "warn", check
+    assert check.data["outside_worktrees"] is None and reason in check.details, check
+    assert "0 registered worktree" not in check.details
+
+
+def test_1005_a_git_override_in_the_environment_keeps_its_own_reason(tmp_path, monkeypatch):
+    proj = _team_1005(tmp_path, git=True)
+    _unfenced_1005(monkeypatch, tmp_path)  # the listing runs only without a store fence
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere.git"))
+
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert check is not None and check.status == "warn" and check.data["outside_worktrees"] is None, check
+    assert "GIT_DIR is set" in check.details and _GENERIC_1005 not in check.details, check.details
+    assert str(tmp_path / "elsewhere.git") not in check.details
+
+
+@pytest.mark.parametrize("fenced", [True, False], ids=["fenced", "unfenced"])
+def test_1005_a_scratch_folder_that_cannot_be_listed_is_still_reported_next_to_the_new_wording(
+    tmp_path, monkeypatch, fenced
+):
+    """Real problem next to the new wording (the acceptance condition): a location the scratch scan cannot list is
+    still named as a warning beside the unknown-list wording, fenced or not."""
+    proj = _team_1005(tmp_path)
+    if fenced:
+        _fence_at_1005(monkeypatch, proj, tmp_path)
+    else:
+        _unfenced_1005(monkeypatch, tmp_path)
+
+    def refuse(self):
+        raise PermissionError("simulated access denied")
+
+    monkeypatch.setattr(Path, "iterdir", refuse)
+
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert check is not None and check.status == "warn", check
+    assert "could not be listed" in check.details, check.details
+    assert (_FENCED_1005 if fenced else _GENERIC_1005) in check.details, check.details
+
+
+# -------------------------------------------------------------------------------------- #1005: the liaison wording
+
+
+def _liaison_1005(tmp_path: Path) -> Store:
+    s = Store(tmp_path / "team")
+    s.init(["lead", "w1"])
+    s.set_operator_facing("lead")
+    return s
+
+
+def test_1005_a_liaison_with_no_readable_heartbeat_is_told_to_start_listening(tmp_path):
+    s = _liaison_1005(tmp_path)
+
+    c = doctor._check_operator_facing(s)
+
+    assert c.status == "warn"
+    assert "has no readable heartbeat yet" in c.details, c.details
+    assert "never listened" not in c.details and "no Claude activity heartbeat hook is installed" not in c.details
+    assert c.fix.startswith("start lead listening so messages can be seen"), c.fix
+    assert "wait --for lead" in c.fix and "for an interactive Claude liaison" in c.fix, c.fix
+    assert c.fix.index("wait --for lead") < c.fix.index("install-activity-hook"), c.fix
+
+
+@pytest.mark.parametrize("json_output", [False, True], ids=["plain", "json"])
+def test_1005_full_doctor_shows_the_liaison_next_step_and_keeps_its_exit(tmp_path, monkeypatch, capsys, json_output):
+    s = _liaison_1005(tmp_path)
+
+    _rc, out, _scratch, liaison = _doctor_1005(s.root, capsys, json_output=json_output)
+
+    if json_output:
+        assert liaison["status"] == "warn" and "has no readable heartbeat yet" in liaison["details"], liaison
+    else:
+        assert "has no readable heartbeat yet" in out and "start lead listening" in out, out
+
+
+@pytest.mark.parametrize(
+    "problem", ["stale", "corrupt", "pending-escalation", "unreadable-hook-settings", "wrong-hook-identity"]
+)
+def test_1005_a_real_liaison_problem_is_still_reported_next_to_the_new_wording(tmp_path, problem):
+    s = _liaison_1005(tmp_path)
+    heartbeat = s.state_dir / "lead.heartbeat"
+    if problem == "stale":
+        heartbeat.write_text("2026-01-01T00:00:00Z", encoding="utf-8")
+    elif problem == "corrupt":
+        heartbeat.write_text("not a time", encoding="utf-8")
+    elif problem == "pending-escalation":
+        s.send(
+            sender="w1",
+            recipient="lead",
+            kind="question",
+            body="need operator",
+            meta={"request_id": "esc-1005", "needs_operator": "true"},
+        )
+    elif problem == "unreadable-hook-settings":
+        settings = s.root / ".claude" / "settings.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text("{not json", encoding="utf-8")
+    else:
+        _write_stale_heartbeat(s)
+        _write_claude_post_tool_hook(s.root, "agenttalk heartbeat --hook --fallback-for w1")
+
+    c = doctor._check_operator_facing(s)
+
+    assert c.status == "warn", c
+    assert "pending escalations may sit unread" in c.details, c.details
+    expected = {
+        "stale": "last seen",
+        "corrupt": "has no readable heartbeat yet",
+        "pending-escalation": "has no readable heartbeat yet",
+        "unreadable-hook-settings": "settings.json is unreadable",
+        "wrong-hook-identity": "wrong identity",
+    }[problem]
+    assert expected in c.details, c.details
+
+
+def test_1005_an_invalid_liaison_is_still_an_error(tmp_path):
+    s = _liaison_1005(tmp_path)
+    s.remove_agent("lead")
+
+    c = doctor._check_operator_facing(s)
+
+    assert c.status == "error" and "NOT in the roster" in c.details, c
+
+
+# ------------------------------------------------------------------------------------- #1005 fix round (the reader)
+
+
+@pytest.mark.parametrize("hook", ["none", "neutral", "wrong-identity", "matching-fallback"])
+def test_1005_r1_with_no_readable_heartbeat_listening_comes_first_for_every_hook_state(tmp_path, hook):
+    """The reader's P2: with no readable heartbeat, every hook state puts the listening command first in the fix; a
+    hook problem is still named in the details, and its own step follows as an option."""
+    s = _liaison_1005(tmp_path)
+    command = {
+        "neutral": "agenttalk heartbeat --hook",
+        "wrong-identity": "agenttalk heartbeat --hook --fallback-for w1",
+        "matching-fallback": "agenttalk heartbeat --hook --fallback-for lead",
+    }.get(hook)
+    if command:
+        _write_claude_post_tool_hook(s.root, command)
+
+    c = doctor._check_operator_facing(s)
+
+    assert c.status == "warn" and "has no readable heartbeat yet" in c.details, c
+    problem = {
+        "none": None,
+        "neutral": "neutral",
+        "wrong-identity": "wrong identity",
+        "matching-fallback": "fallback hook is installed",
+    }[hook]
+    if problem:
+        assert problem in c.details, c.details
+    assert c.fix.startswith("start lead listening so messages can be seen"), c.fix
+    assert "wait --for lead" in c.fix, c.fix
+    hook_step = {
+        "none": "install-activity-hook",
+        "neutral": "AGENTTALK_SELF",
+        "wrong-identity": "install-activity-hook",
+        "matching-fallback": "reload",
+    }[hook]
+    assert hook_step in c.fix and c.fix.index("wait --for lead") < c.fix.index(hook_step), c.fix
+
+
+def test_1005_r1_a_stale_heartbeat_keeps_its_hook_first_fixes(tmp_path):
+    """Control: the listening-first rule is for a liaison with no readable heartbeat; a stale one keeps its fixes."""
+    s = _liaison_1005(tmp_path)
+    _write_stale_heartbeat(s)
+    _write_claude_post_tool_hook(s.root, "agenttalk heartbeat --hook --fallback-for w1")
+
+    c = doctor._check_operator_facing(s)
+
+    assert c.status == "warn" and "wrong identity" in c.details and "last seen" in c.details, c
+    assert c.fix.startswith("run `"), c.fix
+
+
+# --------------------------------------------------------- #1005 fix round 4: the `.worktrees` route for Git's words
+
+@pytest.mark.parametrize("scope", [[], ["--to-request", "req-1005"]], ids=["any", "one-request"])
+def test_1005_a_liaison_waiting_without_heartbeats_counts_as_listening(tmp_path, scope):
+    # The comment of 4 December: a watch with `--heartbeat-interval 0` writes no heartbeat, only its waiting record
+    s = _liaison_1005(tmp_path)
+    if scope:
+        s.send(sender="lead", recipient="w1", kind="question", body="q", meta={"request_id": "req-1005"})
+    waiter = subprocess.Popen(
+        [sys.executable, "-m", "agenttalk", "--root", str(s.root), "wait", "--for", "lead", *scope,
+         "--timeout", "120", "--heartbeat-interval", "0"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env={**os.environ, "PYTHONPATH": str(Path(doctor.__file__).resolve().parents[1])},
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while s.read_waiting("lead") is None and waiter.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert s.read_waiting("lead") is not None and waiter.poll() is None
+        assert s.read_heartbeat("lead") is None
+
+        running = doctor._check_operator_facing(s)
+    finally:
+        waiter.kill()
+        waiter.wait(timeout=30)
+
+    assert (running.status, running.details) == ("ok", "liaison lead: active"), running
+    # the wait is gone (killed, its record left behind): the warning is back
+    assert s.read_waiting("lead") is not None
+    assert doctor._check_operator_facing(s).status == "warn"
+
+_MARKER_1005 = "made-up-marker-1005"
+_SECRET_PLACE_1005 = "C:/made-up-secret-place/team"
+
+
+@pytest.mark.parametrize(
+    "stderr,plain_reason",
+    [
+        (
+            f"fatal: {_MARKER_1005} at '{_SECRET_PLACE_1005}'\n".encode(),
+            "Git could not list registered worktrees for this team folder",
+        ),
+        (
+            f"fatal: detected dubious ownership in repository at '{_SECRET_PLACE_1005}' {_MARKER_1005}\n".encode(),
+            "Git reported dubious ownership of the repository",
+        ),
+    ],
+    ids=["generic", "dubious-ownership"],
+)
+@pytest.mark.parametrize("json_output", [False, True], ids=["plain", "json"])
+def test_1005_r4_the_worktrees_folder_warning_never_repeats_gits_words(
+    tmp_path, monkeypatch, capsys, stderr, plain_reason, json_output
+):
+    """The maintainers' read (P2): with a `.worktrees` folder, scratch discovery reports that folder as one it could not
+    trust, with the failed listing's own reason, Git's words included (paths, anything Git printed). Doctor now names
+    it in its own words, as for the listing itself; the separate `.worktrees` warning stays."""
+    proj = _team_1005(tmp_path, git=True)
+    (proj / ".worktrees").mkdir()
+    _unfenced_1005(monkeypatch, tmp_path)
+    _git_answers_1005(monkeypatch, (128, b"", stderr))
+
+    _rc, out, check, _ = _doctor_1005(proj, capsys, json_output=json_output)
+
+    text = (check["details"] + " " + check["fix"]) if json_output else out
+    for raw in (_MARKER_1005, "made-up-secret-place", "fatal:"):
+        assert raw not in out, out
+    assert "could not be listed or trusted" in text and ".worktrees" in text, text
+    assert f".worktrees ({plain_reason})" in text, text
+    if json_output:
+        assert check["status"] == "warn" and check["data"]["outside_worktrees"] is None, check
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        subprocess.SubprocessError(f"{_MARKER_1005} at {_SECRET_PLACE_1005}"),
+        subprocess.TimeoutExpired(["git", "-C", _SECRET_PLACE_1005, "worktree", "list", _MARKER_1005], 30),
+        OSError(f"{_MARKER_1005} at {_SECRET_PLACE_1005}"),
+    ],
+    ids=["subprocess-error", "timeout", "os-error-without-strerror"],
+)
+@pytest.mark.parametrize("json_output", [False, True], ids=["plain", "json"])
+def test_1005_a_git_that_cannot_be_run_is_named_without_the_failures_own_text(
+    tmp_path, monkeypatch, capsys, failure, json_output
+):
+    """S6 of the read: a failure to run Git carries its own text, which can name a private path. Both warnings (the
+    list and the `.worktrees` folder) say only that Git could not be run."""
+    proj = _team_1005(tmp_path, git=True)
+    (proj / ".worktrees").mkdir()
+    _unfenced_1005(monkeypatch, tmp_path)
+    real = janitor._run_git_checked
+
+    def run_git(repo, *args, **kwargs):
+        if args[:2] == ("worktree", "list"):
+            raise failure
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(janitor, "_run_git_checked", run_git)
+
+    _rc, out, check, _ = _doctor_1005(proj, capsys, json_output=json_output)
+
+    text = (check["details"] + " " + check["fix"]) if json_output else out
+    for raw in (_MARKER_1005, "made-up-secret-place"):
+        assert raw not in out, out
+    assert "the registered checkouts could not be checked: Git could not be run" in text, text
+    assert ".worktrees (Git could not be run)" in text, text
+    if json_output:
+        assert check["status"] == "warn" and check["data"]["outside_worktrees"] is None, check
+
+
+def test_1005_r4_under_a_fence_the_worktrees_folder_warning_is_unchanged(tmp_path, monkeypatch):
+    """Control: under a store fence no Git is started; the `.worktrees` folder is reported with doctor's own fence
+    reason, as before."""
+    proj = _team_1005(tmp_path, git=True)
+    (proj / ".worktrees").mkdir()
+    _fence_at_1005(monkeypatch, proj, tmp_path)
+
+    check = doctor._check_scratch_hygiene(proj)
+
+    assert check is not None and check.status == "warn" and _FENCED_1005 in check.details, check
+    assert ".worktrees (doctor does not start Git under a store fence)" in check.details, check.details

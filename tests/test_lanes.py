@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import contextlib
 import errno
-import hashlib
 import builtins
 import json
 import os
@@ -510,7 +509,7 @@ def _run_raw(argv: list[str], root: Path) -> int:
 def _reset_confirmed(root: Path) -> int:
     """#1215: an active lane stops a plain reset; go on with the mark of the list it shows, as a person does."""
     lines, ids, _ = cli._reset_open_work(Store(root))
-    return _run_raw(["reset", "--seen-list", hashlib.sha256("\n".join(lines + ids).encode()).hexdigest()[:8]], root)
+    return _run_raw(["reset", "--seen-list", cli._reset_mark(lines, ids)], root)
 
 
 def _branch(root: Path) -> str:
@@ -996,7 +995,7 @@ def test_cli_reset_lists_active_lanes_and_stops(tmp_path: Path, capsys: pytest.C
     err = capsys.readouterr().err
     assert "lane l1 is active" in err and "nothing was moved" in err, err
     assert [key for key, _ln in lanes.active_lane_items(lanes.load_lanes(Store(root)))] == ["l1"]
-    assert _run(["reset", "--seen-list", re.search(r"--seen-list ([0-9a-f]{8})", err)[1]], root) == 0
+    assert _run(["reset", "--seen-list", re.search(r"--seen-list ([0-9a-f]{12})", err)[1]], root) == 0
     # reset cleared lanes.json
     assert lanes.active_lanes(lanes.load_lanes(Store(root))) == []
 
@@ -1019,7 +1018,7 @@ def test_cli_reset_stops_again_after_lane_assign_force_under_the_same_id(
     read_all()
     capsys.readouterr()
     assert _run(["reset"], root) == 2
-    mark = re.search(r"--seen-list ([0-9a-f]{8})", capsys.readouterr().err)[1]
+    mark = re.search(r"--seen-list ([0-9a-f]{12})", capsys.readouterr().err)[1]
     assert _run([*assign, "--force"], root) == 0
     read_all()
     capsys.readouterr()

@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, DecimalException
 from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 
 from agenttalk import __version__
 from agenttalk import printed_commands as pc
@@ -1025,6 +1026,7 @@ def _known_turns(runtime: dict | None) -> int | None:
 
 def _gather_status(store: Store) -> dict:
     """Build the structured status payload shared by both output modes."""
+    from agenttalk.attention import startup_item
     cfg = store.load_config()
     roles = cfg.get("roles", {}) or {}
     liaison = store.operator_facing()
@@ -1117,6 +1119,8 @@ def _gather_status(store: Store) -> dict:
             "waiting": waiting,
             "waiting_stale": waiting_stale,
         }
+        if notice := startup_item(store, a, health):
+            row["startup_notice"] = notice["title"] + " " + (notice.get("recommendation") or "")
         if last_progress_note is not None:
             row["last_progress_note"] = last_progress_note
         if a in capacities:  # additive (#301): absent unless the seat published a reading
@@ -2545,6 +2549,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         if parked:
             seen += f" {parked}"
         rate_limited = _rate_limit_reason_flag(h)
+        if a.get("startup_notice"):
+            seen += " " + pc.line(a["startup_notice"])
         if rate_limited and not _supervisor_confirms_unhealthy(dec_state):
             seen += f" {rate_limited}"
         cap = a.get("capacity")
@@ -3295,6 +3301,17 @@ def cmd_rescind(args: argparse.Namespace) -> int:
                 subject=args.subject or f"rescind: {rid}",
                 meta=dict(meta),
             )
+        except LockReleaseError as exc:
+            saved = getattr(exc, "saved_message", None)
+            if not saved:
+                raise
+            sys.stderr.write(f"agenttalk: {getattr(exc, 'base_message', str(exc))}\n"
+                             f"  {store_mod._saved_message_advice(*saved)}\n"
+                             f"  delivered=[{', '.join(recipients[:index + 1])}]\n"
+                             f"  missed=[{', '.join(recipients[index + 1:])}]\n")
+            if recipients[index + 1:]:
+                sys.stderr.write("  Please run the same rescind again. Those who already have it get a second copy.\n")
+            return 2
         except store_mod.LockContention as exc:
             if not index:
                 raise
@@ -3302,7 +3319,7 @@ def cmd_rescind(args: argparse.Namespace) -> int:
                 f"agenttalk rescind: partial — copy for {r!r} failed: {_partial_send_failure(exc)}\n"
                 f"  delivered=[{', '.join(recipients[:index])}]\n"
                 f"  missed=[{', '.join(recipients[index:])}]\n"
-                "  Please run the same rescind again.\n")
+                "  Please run the same rescind again. Those who already have it get a second copy.\n")
             return 2
         if not args.quiet:
             print(render(msg, header=f"AGENTTALK :: RESCIND  {sender} -> {r}"))
@@ -3538,6 +3555,28 @@ def cmd_check(args: argparse.Namespace) -> int:
 def _comprehension_root(args: argparse.Namespace) -> Path:
     root = Path(args.root).resolve() if getattr(args, "root", None) else find_root()
     store_mod.check_store_fence(root)          # it reads and writes .agenttalk/ directly
+    if args.comprehension_cmd == "scan" and not args.root and os.environ.get("AGENTTALK_ROOT"):
+        cwd = Path.cwd().resolve()
+        inside = cwd.is_relative_to(root)
+        # A linked worktree has its own .git file, even when nested under the main copy.
+        local = next((p for p in (cwd, *cwd.parents)
+                      if p == root or (p / ".git").exists()
+                      or (not inside and (p / store_mod.DIRNAME).is_dir())), None)
+        if local != root:
+            word = _shell_word(args.work_id or "")
+            work = f" --work-id {word or '{work_id}'}" if args.work_id is not None else ""
+            values = {"work_id": args.work_id} if work and not word else {}
+            recover = " --recover-stale-lock" if args.recover_stale_lock else ""
+            command = "agenttalk comprehension scan" + work + recover + (" --json" if args.json else "")
+            folders = (local, root) if local else (root,)
+            commands = "\n  ".join(_cmd_here(argparse.Namespace(root=p), command, **values) for p in folders)
+            where = "in a different project from" if local else "outside the project set by"
+            advice = "Choose which folder to scan." if local else "You can scan the team folder."
+            if args.acknowledge_unignored_private_store:
+                advice += " Add --acknowledge-unignored-private-store again for the folder you choose."
+            raise ValueError(
+                f"Scan stopped. Your current folder ({pc.line(str(cwd))}) is {where} "
+                f"AGENTTALK_ROOT ({pc.line(str(root))}). {advice}\n  {commands}")
     return root
 
 
@@ -3764,13 +3803,15 @@ def cmd_comprehension(args: argparse.Namespace) -> int:
             return 2
         payload = {
             "scan_id": outcome.scan_id, "status": outcome.status, "run_dir": str(outcome.run_dir),
+            "root": str(root),
         }
         if args.json:
             print(json.dumps(payload, indent=2))
         else:
             print(f"scan_id: {outcome.scan_id}")
+            print(f"root: {pc.line(str(root))}")
             print(f"status:  {outcome.status}")
-            print(f"run_dir: {outcome.run_dir}")
+            print(f"run_dir: {pc.line(str(outcome.run_dir))}")
         return 0
 
     if action == "status":
@@ -5705,6 +5746,7 @@ def cmd_close(args: argparse.Namespace) -> int:
         _check_close_authority(store, actor, "publish")
         verdict = close_mod.VERDICT_GO if args.verdict == "go" else close_mod.VERDICT_HOLD
         barrier_epoch = None
+        barrier_in_progress = False
         try:
             from agenttalk import acceptance_live
             before = close_mod.load_close(store, args.id)
@@ -5731,8 +5773,10 @@ def cmd_close(args: argparse.Namespace) -> int:
                             f"agenttalk close publish: {args.id!r} is already published; "
                             "`close reopen` first.\n")
                         return 2
+                    barrier_in_progress = True
                     barrier_epoch = _ensure_close_release_barrier(
                         store, transaction, actor=actor)
+                    barrier_in_progress = False
                 else:
                     gate_check = close_mod.check_remediation_gates(
                         store.root, scope=record.get("gate_scope"))
@@ -5766,12 +5810,20 @@ def cmd_close(args: argparse.Namespace) -> int:
                             _new_close_barrier_binding(record))
                     transaction.commit()
                     if verdict == close_mod.VERDICT_GO and args.bump_barrier:
+                        barrier_in_progress = True
                         barrier_epoch = _ensure_close_release_barrier(
                             store, transaction, actor=actor)
+                        barrier_in_progress = False
         except (close_mod.CloseConflict, TimeoutError) as e:
             return _close_conflict_result("publish", e)
-        except (close_mod.CloseError, LockReleaseError) as e:  # a release error says itself what was saved (#1184)
-            sys.stderr.write(f"agenttalk close publish: {e}\n")
+        except (close_mod.CloseError, LockReleaseError) as e:
+            saved = getattr(e, "saved_message", None)
+            if barrier_in_progress and saved:
+                sys.stderr.write(f"agenttalk close publish: The message {saved[0]} to {saved[1]} was saved; "
+                                 "running the same publish command again is safe and finishes the job. "
+                                 "Only giving the lock back failed.\n")
+            else:
+                sys.stderr.write(f"agenttalk close publish: {e}\n")
             return 2
         except (OSError, ValueError) as e:
             sys.stderr.write(
@@ -11320,6 +11372,7 @@ def _collect_attention_items(store: Store, *, for_agent: str | None, roster: lis
         items += A.stuck_question_items(read_stuck_questions(store))
     except Exception as e:  # noqa: BLE001
         items.append(A.source_error_item("stuck_question", str(e)))
+    items += A.startup_items(store, roster)
     # usage-limit parks (per roster agent): a seat parked on a provider usage limit
     try:
         items += A.usage_limit_park_items(_usage_limit_park_views(store, roster))
@@ -11606,7 +11659,7 @@ def _print_attention(rows: list[dict], summary: dict, for_agent: str | None,
     for it in rows:
         prio = it.get("priority", "unknown")
         title = it.get("title") or it.get("decision") or it["item_id"]
-        line = f"  [{prio:<6}] {it['source']:<15} {pc.line(str(title))}"
+        line = f"  Priority [{prio:<6}] {it['source']:<15} {pc.line(str(title))}"
         if it.get("state") != "active":
             line += f"  ({it['state']})"
         dups = len(it.get("duplicates", []))
@@ -11799,6 +11852,8 @@ def _relay_operator_answer(store, sender: str, roster: list, args) -> int:
         elif code == "operator_answer_state_unreadable":
             sys.stderr.write("agenttalk relay operator-answer: could not read current "
                              "operator-answer state; no answer was sent.\n")
+        elif code == "operator_answer_release_failed":
+            sys.stderr.write(f"agenttalk relay operator-answer: {result.detail}\n")
         elif code == "operator_answer_send_rejected":
             sys.stderr.write(f"agenttalk relay operator-answer: send rejected ({result.detail}); "
                              "no answer was sent.\n")
@@ -12147,6 +12202,22 @@ def _never_started(store: Store, agent: str) -> bool:
     return store.read_heartbeat(agent) is None and not store.health_path(agent).exists()
 
 
+def _task_two_ways(floor: str) -> str:
+    """The two ways on for an agent without a health record, each with its check (#1245, #508)."""
+    return (
+        "  - if agenttalk runs this agent for you (agenttalk wrap): if its wrapper is not running, start it; "
+        "then check with "
+        f"`agenttalk status --json` that its health shows agenttalk_version {floor} or later, and send "
+        "the same task again. An older version: upgrade agenttalk there and restart the agent. Do not use "
+        "--force for it. No health record: restart the agent, so that its wrapper writes a fresh one, and "
+        "check again; still none (the wrapper does not say why): check with `agenttalk --version`, where "
+        f"the wrapper runs, that it shows {floor} or later, then send the same task again with --force;\n"
+        "  - if you start this agent by hand: check there with `agenttalk --version` that "
+        f"it shows {floor} or later, then send the same task again with --force "
+        "(it waits until the agent reads it).\n"
+    )
+
+
 def cmd_task(args: argparse.Namespace) -> int:
     """Send a `task`: a lead work order the recipient must execute (or
     explicitly decline) under standing guardrails — the ONE kind whose body
@@ -12230,23 +12301,15 @@ def cmd_task(args: argparse.Namespace) -> int:
         # #508 item 3: a seat with no heartbeat and no health record has never
         # started, so its build is not known to be old.
         floor = ".".join(str(part) for part in store_mod.KIND_SUPPORT_FLOOR["task"])
-        not_started = _never_started(store, recipient)
+        not_started = str(problem).startswith("has not started")    # one look: the words cannot disagree
         if not getattr(args, "force", False):
-            if not_started:
-                # #1245: name both ways in full, each with what to check before the same task is sent again.
+            if not_started or problem == "no health record":
+                # #1245, #508: name both ways in full, each with what to check before the same task is sent again.
+                seen = ("has not started yet (no heartbeat and no health record)" if not_started
+                        else "has a heartbeat but no health record")
                 sys.stderr.write(
-                    f"agenttalk task: refusing — {recipient} has not started yet "
-                    "(no heartbeat and no health record), so it is not known whether it runs "
-                    f"agenttalk {floor} or later, which a task needs. Two ways on:\n"
-                    "  - if agenttalk runs this agent for you (agenttalk wrap): start it, then check with "
-                    f"`agenttalk status --json` that its health shows agenttalk_version {floor} or later, and send "
-                    "the same task again. An older version: upgrade agenttalk there and restart the agent. Do not use "
-                    "--force for it. No health record: restart the agent, so that its wrapper writes a fresh one, and "
-                    "check again; still none (the wrapper does not say why): check with `agenttalk --version`, where "
-                    f"the wrapper runs, that it shows {floor} or later, then send the same task again with --force;\n"
-                    "  - if you start this agent by hand: check there with `agenttalk --version` that "
-                    f"it shows {floor} or later, then send the same task again with --force "
-                    "(it waits until the agent reads it).\n")
+                    f"agenttalk task: refusing — {recipient} {seen}, so it is not known whether it runs "
+                    f"agenttalk {floor} or later, which a task needs. Two ways on:\n{_task_two_ways(floor)}")
                 return 2
             if problem:
                 sys.stderr.write(
@@ -12351,15 +12414,25 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         behind = _recipients_behind_kind(store, audience, kind=kind,
                                          exclude=sender)
         names = ", ".join(f"{n} ({problem or v})" for n, v, problem in behind)
+        again = "" if not resume else (    # the original broadcast would send a second copy to those who have one
+            "\nThis is a resume: wherever it says to send again, run "
+            f"`{pc.cmd('agenttalk broadcast --from {n} --resume {r}', n=sender, r=resume)}` (with --force where "
+            "it says so), not the original broadcast, which would give others a second copy.")
         if any(problem for _, _, problem in behind):
             notice = f"It is not known whether every recipient can read a task: {names}"
             if not args.force:
-                raise ValueError(f"{notice}; use --force to send without that check")
+                floor = ".".join(map(str, store_mod.KIND_SUPPORT_FLOOR["task"]))
+                if any("no health record" in (problem or "") for _, _, problem in behind):
+                    raise ValueError(f"{notice}. --force sends to every recipient, unchecked: use it once, only after "
+                                     f"every agent named here is known to run {floor} or later (upgrade an older one "
+                                     f"first). For each agent without a health record, two ways on:\n"
+                                     f"{_task_two_ways(floor).rstrip()}{again}")
+                raise ValueError(f"{notice}; use --force to send without that check{again}")
             return f"agenttalk broadcast: --force; {notice}\n"
         if behind and not args.force:
             raise ValueError(
                 "task recipients need an upgrade (agenttalk build predates "
-                f"task-kind support): {names}; use --force to override")
+                f"task-kind support): {names}; use --force to override{again}")
         if behind:
             return f"agenttalk broadcast: --force; task kind unsupported by {names}\n"
         return None
@@ -12499,6 +12572,11 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                     _dispatch_vendors=vendors,
                     _broadcast_copy=True,
                 )
+            except LockReleaseError as e:
+                if hasattr(e, "saved_message"):
+                    sent_resume.append(SimpleNamespace(recipient=e.saved_message[1]))
+                failure = e
+                break
             except store_mod.CancelledBroadcastRefused:  # #1043: before the catch-all, so it is never exit 5
                 cancelled = True
                 break
@@ -12532,6 +12610,19 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
             if cancelled:
                 sys.stderr.write(_BROADCAST_CANCELLED)
                 return 3
+            if isinstance(failure, LockReleaseError) and hasattr(failure, "saved_message"):
+                if not still_missed:
+                    scope = "Every remaining active copy" if dropped else "Every copy"
+                    sys.stderr.write(f"agenttalk broadcast: {scope} was saved; only the lock failed.\n{failure}\n")
+                else:
+                    resume_cmd = _cmd_here(args, "agenttalk broadcast --from {n} --resume {r}", n=sender, r=resume)
+                    rescind_cmd = _cmd_here(args, "agenttalk rescind --to-request {r}", r=resume)
+                    sys.stderr.write(
+                        f"agenttalk broadcast: resume of {resume} STILL partial; not yet sent to "
+                        f"{', '.join(still_missed)}.\n"
+                        f"  Recover with `{resume_cmd}` or rescind (`{rescind_cmd}`).\n{failure}\n"
+                    )
+                return 5
             sys.stderr.write(
                 f"agenttalk broadcast: resume of {resume} STILL partial - "
                 f"copy for {still_missed[0]!r} failed: {_partial_send_failure(failure)}\n")
@@ -12706,6 +12797,11 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
                 _reask_audience=recipients if index == 0 and args.kind in work_tags.OPENERS else None,
                 _broadcast_copy=True,
             )
+        except LockReleaseError as e:
+            if hasattr(e, "saved_message"):
+                sent.append(SimpleNamespace(recipient=e.saved_message[1]))
+            failure = e
+            break
         except store_mod.CancelledBroadcastRefused as e:
             if not sent:  # #1043: the batch id is the cancelled request id; a re-run meets the same refusal
                 sys.stderr.write(_BROADCAST_CANCELLED)
@@ -12739,6 +12835,18 @@ def cmd_broadcast(args: argparse.Namespace) -> int:
         if isinstance(failure, store_mod.CancelledBroadcastRefused):  # #1104: a resume would be refused too
             sys.stderr.write(_BROADCAST_CANCELLED)
             return 3
+        if isinstance(failure, LockReleaseError) and hasattr(failure, "saved_message"):
+            if not missed:
+                sys.stderr.write(f"agenttalk broadcast: Every copy was saved; only the lock failed.\n{failure}\n")
+            else:
+                resume_cmd = _cmd_here(args, "agenttalk broadcast --from {n} --resume {r}", n=sender, r=bid)
+                rescind_cmd = _cmd_here(args, "agenttalk rescind --to-request {r}", r=bid)
+                sys.stderr.write(
+                    f"agenttalk broadcast: PARTIAL fan-out — not yet sent to {', '.join(missed)}.\n"
+                    f"  Recover with `{resume_cmd}` (re-sends the missing frozen copies), or "
+                    f"rescind the thread (`{rescind_cmd}`).\n{failure}\n"
+                )
+            return 5
         if delivered:
             sys.stderr.write(
                 f"agenttalk broadcast: PARTIAL fan-out — copy for "
@@ -12830,7 +12938,7 @@ def cmd_barrier(args: argparse.Namespace) -> int:
         print(json.dumps({"epoch": msg.id, "scope": "global"}, indent=2))
     else:
         print(f"barrier: global epoch bumped — new epoch id {msg.id}")
-        print("  run `agenttalk check --to-request <rid> --epoch` before acting "
+        print("  run `agenttalk check --for <seat> --to-request <rid> --epoch --gates` before acting "
               "on anything opened before this point.")
     return 0
 
@@ -14098,6 +14206,11 @@ def cmd_ack(args: argparse.Namespace) -> int:
     blocked = _guard_lead_loop_consumer(store, agent, verb="ack")
     if blocked is not None:
         return blocked
+    if args.to_request is None and args.id is not None and _ID_RE.match(args.id):
+        cursor = store.cursor(agent)
+        if args.id <= cursor:
+            print(f"cursor[{agent}] = {cursor}")
+            return 0
     refusal = _ack_refusal(store, agent, args)
     if refusal is not None:
         sys.stderr.write(f"agenttalk ack: refusing - {refusal}\n")
@@ -15764,12 +15877,23 @@ def _reset_open_work(store: Store) -> tuple[list[str], list[str], list | None]:
         lines.append(f"{gone[1]} agent(s) no longer on the team also have open work: {len(gone[0])} request(s), "
                      f"{gone[2]} unread message(s), {gone[3]} unsent reply draft(s), {gone[4]} saved conversation "
                      "state(s)")
-    if aside := ", ".join(pc.line(p.name) for p, *_ in store._reset_asides()):  # cut short: power, window, held file
-        lines.append(f"a reset was interrupted ({aside} lie aside): starting an agent finishes it; so does this reset")
+    asides, current = store._reset_asides(), store.load_config().get("session_id")
+    if aside := ", ".join(pc.line(p.name) for p, *_ in asides):  # cut short: power, window, held file
+        now = any(of == current for *_, of in asides)  # #1381: going on finishes it and then resets once more
+        advice = " Start the agent before you go on: a new message under one of its request numbers can be refused."
+        lines.append(f"a reset was interrupted ({aside} lie aside). {store_mod.RESET_CLOSE}{store_mod.RESET_FINISH}"
+                     + (advice if now else ""))
     with contextlib.suppress(lane_mod.LaneError):  # a damaged lanes.json is refused later, under the lane lock
         lane_lines, lane_records = _reset_lanes(lane_mod.load_lanes(store))
         lines, ids = lines + lane_lines, ids + lane_records
     return sorted(set(lines), key=lines.index), sorted(set(ids) | {_reset_sum(f[0]) for f in failures}), msgs
+
+
+def _reset_mark(lines: list[str], ids: list[str]) -> str:
+    """#1215: the mark of the list shown. #1381: then four characters for its lines alone, so that a list that changed
+    while its lines look the same can say that what changed lies behind them."""
+    whole, alone = ("\n".join(part).encode() for part in (lines + ids, lines))
+    return hashlib.sha256(whole).hexdigest()[:8] + hashlib.sha256(alone).hexdigest()[:4]
 
 
 def _reset_sum(path: Path) -> str:
@@ -15823,10 +15947,20 @@ def cmd_reset(args: argparse.Namespace) -> int:
     store = _get_store(args)
     names = store._reset_names()  # before the list: under the lock the reset looks at what is new since
     open_work, ids, msgs = _reset_open_work(store)
-    if open_work and args.seen_list != (mark := hashlib.sha256("\n".join(open_work + ids).encode()).hexdigest()[:8]):
+    if open_work and args.seen_list != (mark := _reset_mark(open_work, ids)):
         ready = re.fullmatch(r"[A-Za-z0-9_./:\\ -]+", root := str(store.root)) and not root.startswith("-")
+        changed = "the list has changed since; " if args.seen_list else ""
+        if len(args.seen_list or "") == 8:  # #1381: the form 0.112.0 printed; it cannot be compared
+            changed = ("that mark has the older, shorter form that an older agenttalk printed, or the list has "
+                       "changed since; ")
+        elif args.seen_list and args.seen_list[8:] == mark[8:]:  # #1381: the same lines; what changed lies behind them
+            changed = (
+                "the list has changed since, but its lines look the same: a file behind them is new or has "
+                "other content, for example a second message under a listed request number, or an unsent "
+                "reply draft or saved conversation state written again; "
+            )
         sys.stderr.write(
-            f"agenttalk reset: {'the list has changed since; ' if args.seen_list else ''}nothing was moved. "
+            f"agenttalk reset: {changed}nothing was moved. "
             "This open work would drop out of every list:\n"
             + "".join(f"  - {line}\n" for line in open_work)
             + "Finish it first, or send it again after the reset under a new request id. To reset anyway, run:\n  "
@@ -15867,8 +16001,8 @@ def cmd_reset(args: argparse.Namespace) -> int:
     left = ", ".join(pc.line(str(p)) for p in store.reset_leftovers())
     if left:
         print(
-            f"previous session only partly archived to: {archive_path}; still left: {left}. Starting an agent "
-            "finishes this; nothing was deleted."
+            f"previous session only partly archived to: {archive_path}; still left: {left} (nothing was deleted). "
+            f"{store_mod.RESET_CLOSE}{store_mod.RESET_FINISH}"
         )
     else:
         print(f"archived previous session to: {archive_path}; it takes disk space until you remove that folder.")
@@ -15876,7 +16010,7 @@ def cmd_reset(args: argparse.Namespace) -> int:
         print(f"not on the list you confirmed, kept in {archive_path}: {', '.join(map(pc.line, late))}")
     print(f"new session_id: {cfg['session_id']}")
     print(f"roster:         {', '.join(cfg.get('agents', []))}")
-    return 0
+    return 1 if left else 0  # #1381: done, but not all of it archived: a script must notice
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -16132,6 +16266,11 @@ def cmd_release(args: argparse.Namespace) -> int:
         try:
             sent.append(store.send(sender=sender, recipient=r, body=body,
                                    kind="release", meta=release_meta))
+        except LockReleaseError as e:
+            if hasattr(e, "saved_message"):
+                sent.append(SimpleNamespace(recipient=e.saved_message[1]))
+            failure = e
+            break
         except Exception as e:  # noqa: BLE001 — account every copy
             failure = e
             break
@@ -16144,6 +16283,9 @@ def cmd_release(args: argparse.Namespace) -> int:
         elif delivered:
             sys.stderr.write(f"delivered=[{', '.join(delivered)}]\nmissed=[{', '.join(missed)}]\n")
         detail = _partial_send_failure(failure) if delivered else str(failure)
+        if not missed:
+            sys.stderr.write(f"agenttalk release: Every copy was saved; only the lock failed.\n{failure}\n")
+            return 5
         action = "Re-run to retry the missed recipients."
         if delivered:
             mode = "relay-human" if relay_human else "emergency"
@@ -16670,6 +16812,8 @@ def _provider_wait_notice_body(info: dict, facts: dict, kind: str) -> str:
         cause = "its AI provider refused the sign-in (sign in again)"
     elif kind == usage_park.KIND_OVERLOADED:
         cause = "its AI provider looks overloaded"
+    elif kind == usage_park.KIND_OUTAGE:
+        cause = "its AI provider could not be reached or answered with a server error"
     else:
         cause = "its provider returned an error that looks like a usage limit but could not be confirmed"
     # Only the saved next try: the wait after it depends on the step, so no schedule is attached to it.
@@ -16886,7 +17030,7 @@ def _supervisor_running(store) -> bool:
     return rec is not None and not _owner_identity_gone(rec.get("pid"), rec.get("pid_start"))
 
 
-def _restart_advice(store, agent: str, target: str, *, parked: bool) -> str:
+def _restart_advice(store, agent: str, target: str, *, parked: bool, startup=False) -> str:
     """#1359: show the command only if the reader may ask and the supervisor manages restarts for this agent."""
     from agenttalk import supervisor as sup
 
@@ -16896,6 +17040,9 @@ def _restart_advice(store, agent: str, target: str, *, parked: bool) -> str:
     with contextlib.suppress(Exception):    # unsure who may act: words, and the notice still goes
         manual = (f"repair the {what} as the remediation says, then {'stop the parked copy and ' if parked else ''}"
                   f"start {agent} again the way it was started (for example the same agenttalk wrap command)")
+        if startup:
+            what, stop = "AI program", stop.replace("the parked copy", "any running copy")
+            manual = "after repair, stop any running copy before you " + again
         if not _supervisor_running(store):
             return "No supervisor is running, so agenttalk request-restart would do nothing: " + manual
         entry = _load_supervisor_config(store).get("agents", {}).get(agent, {})
@@ -16905,8 +17052,9 @@ def _restart_advice(store, agent: str, target: str, *, parked: bool) -> str:
             if agent not in store.protected_agents():
                 return (f"After repairing the {what}, run: "
                         + pc.cmd("agenttalk request-restart --for {n} --from {f}", n=agent, f=target))
+            beat = "stalled program can miss a heartbeat" if startup else "blocked copy goes on reporting while it runs"
             waits = (f"The request waits while the supervisor sees a recent report from {agent} (its heartbeat), and a "
-                     "blocked copy goes on reporting while it runs. Without a recent report, the supervisor may stop a "
+                     f"{beat}. Without a recent report, the supervisor may stop a "
                      f"copy that still runs and start {agent} again. To skip that wait, also add "
                      "--acknowledge-live-protected-kill.")
             return (f"{agent} is protected, so restarting it is your decision. After repairing the {what}, see "
@@ -20752,6 +20900,19 @@ def cmd_end(args: argparse.Namespace) -> int:
                 body=body,
                 kind="end",
             )
+        except LockReleaseError as exc:
+            saved = getattr(exc, "saved_message", None)
+            if not saved:
+                raise
+            sys.stderr.write(f"agenttalk: {getattr(exc, 'base_message', str(exc))}\n"
+                             f"  {store_mod._saved_message_advice(*saved)}\n"
+                             f"  delivered=[{', '.join(others[:index + 1])}]\n"
+                             f"  missed=[{', '.join(others[index + 1:])}]\n")
+            sys.stderr.write("  The transcript has not been saved; " + (
+                "run end again to send the missing copies and save it. Those who already have it get a second copy.\n"
+                if others[index + 1:] else
+                "run agenttalk transcript to save it without sending.\n"))
+            return 2
         except store_mod.LockContention as exc:
             if not index:
                 raise
@@ -20759,7 +20920,8 @@ def cmd_end(args: argparse.Namespace) -> int:
                 f"agenttalk end: partial — copy for {other!r} failed: {_partial_send_failure(exc)}\n"
                 f"  delivered=[{', '.join(others[:index])}]\n"
                 f"  missed=[{', '.join(others[index:])}]\n"
-                "  The transcript has not been saved; run end again to send the missing copies and save it.\n")
+                "  The transcript has not been saved; run end again to send the missing copies and save it."
+                " Those who already have it get a second copy.\n")
             return 2
     out = tx.export(store, fmt="md")
     print(f"agenttalk: ended session, transcript at {out}")
@@ -20976,9 +21138,13 @@ def build_parser() -> argparse.ArgumentParser:
                          "the file or its folder cannot be looked at.")
     pi.set_defaults(func=cmd_init)
 
-    ps = sub.add_parser("status", help="Show roster, message count, per-agent cursor + unread.")
+    ps = sub.add_parser(
+        "status", help="Show roster, message count, per-agent cursor + unread.",
+        description="Read team activity and unread counts without advancing cursors. "
+                    "On Windows, checking the PowerShell host may write lock files.")
     ps.add_argument("--json", action="store_true",
-                    help="Emit structured JSON instead of human-readable text.")
+                    help="Emit JSON. When present, lead_chat shows the operator, lead, chat request ID "
+                         "and lead availability based on recent activity.")
     ps.add_argument("--show-personal", action="store_true",
                     help="Show personal paths, project ID, operating-system login name and folder fingerprint.")
     ps.set_defaults(func=cmd_status)
@@ -21533,7 +21699,9 @@ def build_parser() -> argparse.ArgumentParser:
     copen.add_argument("--from", dest="actor", help="Agent opening the close.")
     copen.add_argument("--scope", required=True, help="Close scope, e.g. release.")
     copen.add_argument("--gate-scope", help="Gate scope to check (default: --scope).")
-    copen.add_argument("--revision", required=True, help="Ref or SHA; frozen to a full SHA via git.")
+    copen.add_argument("--revision", required=True,
+                       help="Git resolves a ref or short ID to a commit. Without an acceptance plan, "
+                            "a full 40-character commit ID can be recorded even if Git cannot verify it.")
     copen.add_argument("--acceptance-plan",
                        help="Freeze a strict acceptance plan; schema 3 supports verified cooperative GO.")
     copen.add_argument("--project-repo", help="Actual project checkout to verify for acceptance.")
@@ -21714,7 +21882,8 @@ def build_parser() -> argparse.ArgumentParser:
     creopen.add_argument("--successor", help="New ID for a published acceptance attempt; preserves the parent.")
     creopen.add_argument("--acceptance-plan")
     creopen.add_argument("--project-repo")
-    creopen.add_argument("--reason")
+    creopen.add_argument("--reason", help="Explain the amendment. --reason is required only with --successor "
+                                         "and is refused on an ordinary reopen.")
     creopen.add_argument("--scope-reduction")
     creopen.set_defaults(func=cmd_close)
 
@@ -22067,7 +22236,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Limit lesson pull to a scope.")
     knpull.add_argument("--tags", help="Comma-separated lesson applies_to tags.")
     knpull.add_argument("--limit", type=int, default=5, help="Limit lesson pull rows (default 5).")
-    knpull.add_argument("--include-stale", dest="include_stale", action="store_true")
+    knpull.add_argument("--include-stale", dest="include_stale", action="store_true",
+                        help="Show stale records. Includes retracted records, still marked as retracted.")
     knpull.add_argument("--include-uncurated", dest="include_uncurated", action="store_true")
     knpull.add_argument("--json", action="store_true")
     knpull.add_argument(
@@ -22211,7 +22381,9 @@ def build_parser() -> argparse.ArgumentParser:
     onb_show.add_argument("--json", action="store_true")
     onb_show.set_defaults(func=cmd_onboarding)
 
-    onb_state = onbsub.add_parser("state", help="Update onboarding run lifecycle state.")
+    onb_state = onbsub.add_parser(
+        "state", help="Update onboarding run lifecycle state.",
+        description="The state is advisory. You can still add or update records after closing the run.")
     onb_state.add_argument("--id", dest="run_id", required=True)
     onb_state.add_argument("--from", dest="actor", help="Agent recording the state.")
     onb_state.add_argument("--state", required=True, choices=sorted(ob.RUN_STATES))
@@ -22227,8 +22399,8 @@ def build_parser() -> argparse.ArgumentParser:
     onb_record.add_argument("--from", dest="actor", help="Agent recording this row.")
     onb_record.add_argument("--kind", required=True, choices=sorted(ob.ITEM_KINDS))
     onb_record.add_argument("--key", required=True, help="Stable row key; latest event wins.")
-    onb_record.add_argument("--status", required=True,
-                            help="Status for the kind (validated by kind).")
+    onb_record.add_argument("--status", required=True, help="Choose a status for the record kind. " + ". ".join(
+        f"{kind} ({', '.join(sorted(statuses))})" for kind, statuses in ob.STATUS_BY_KIND.items()) + ".")
     onb_record.add_argument("--summary", required=True,
                             help="Bounded finding summary; point to evidence with --ref/--path.")
     onb_record.add_argument("--segment", help="Segment key this row belongs to.")
@@ -22240,7 +22412,9 @@ def build_parser() -> argparse.ArgumentParser:
                             help="Where a claim/finding came from.")
     onb_record.add_argument("--confidence", choices=sorted(ob.CONFIDENCE_LEVELS))
     onb_record.add_argument("--blocking", action="store_true",
-                            help="Mark an open unknown as blocking further work.")
+                            help="Mark any kind of record as blocking. `onboarding show` displays the mark. "
+                                 "The dashboard's Onboarding page counts it under Human needed. "
+                                 "`attention` does not list it.")
     onb_record.add_argument("--json", action="store_true")
     onb_record.set_defaults(func=cmd_onboarding)
 
@@ -22392,7 +22566,10 @@ def build_parser() -> argparse.ArgumentParser:
     a_show.set_defaults(func=cmd_attention, attn_cmd="show")
 
     def _disp_parser(name: str, *, until: bool = False, evidence: bool = False):
-        p = attn_sub.add_parser(name, help=f"{name} an attention item (operator disposition).")
+        p = attn_sub.add_parser(
+            name, help=f"{name} an attention item (operator disposition).",
+            description=("This changes the attention item only. It does not answer the conversation."
+                         if evidence else None))
         p.add_argument("--item", required=True, help="item_id")
         p.add_argument("--reason", required=True, help="Required non-empty reason (audited).")
         p.add_argument("--from", dest="sender",
@@ -23429,7 +23606,7 @@ def build_parser() -> argparse.ArgumentParser:
                    "messages drop out of every list; reset lists them first and stops (--seen-list).")
     prst = sub.add_parser(
         "reset",
-        description=reset_about + " Stop the agents first: while reset holds publication, "
+        description="Stop the agents first. " + reset_about + " While reset holds publication, "
                     "a send waiting there fails after 10 seconds. "
                     "Before that, a send may wait for retirement for up to 60 seconds while other turns finish, "
                     "or stop after two quiet 10-second waits; a send already holding a store lock keeps one wait.",
@@ -23444,6 +23621,10 @@ def build_parser() -> argparse.ArgumentParser:
     pd = sub.add_parser(
         "doctor",
         help="Run health checks (init state, skill install freshness, codex-config, heartbeats).",
+        description="Check project health without making repairs. Checks your home folder for installed "
+                    "skills and Codex settings and the temporary folder for leftover files and folders. "
+                    "In an existing store, doctor creates and removes test files to check hard links "
+                    "and may write lock files.",
     )
     pd.add_argument("--json", action="store_true",
                     help="Emit structured JSON instead of human-readable text.")

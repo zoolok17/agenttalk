@@ -2560,7 +2560,8 @@ def test_418_a_linked_system_temp_folder_is_scanned_at_its_real_place(tmp_path, 
     _directory_link(alias, real)
     config = t["cfg"].repo / ".agenttalk" / "config.json"
     config.parent.mkdir()
-    config.write_text(json.dumps({"scratch": {"root": str(t["cfg"].scratch_root), "tmp_keep_days": 0}}), "utf-8")
+    config.write_text(json.dumps({"scratch": {"root": str(t["cfg"].scratch_root), "tmp_keep_days": 0,
+                                              "tmp_families": ["surefire-*"]}}), "utf-8")
     monkeypatch.setattr(janitor.tempfile, "gettempdir", lambda: str(alias / "tmp"))
 
     cfg = janitor.JanitorConfig.load(t["cfg"].repo)

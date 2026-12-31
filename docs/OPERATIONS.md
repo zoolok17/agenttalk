@@ -505,8 +505,9 @@ answered.
    0.109.0 also lets `dead-letter requeue` send a withdrawn request again and lets a withdrawn proposal be
    accepted; some printed commands lack `--from` again. A message you marked resolved stays resolved.
    Clean-up can go on holding a question that was sent back and then answered; `ack --to-request` by
-   both agents releases it. From 0.109.0, finish a cut-off `reset` with 0.109.0 first (starting an agent
-   does this): 0.108.0 does not finish it.
+   both agents releases it. If a reset was interrupted in 0.109.0, start an agent with `agenttalk wrap`
+   in 0.109.0 to retry it. Run `agenttalk doctor` and check that it no longer says a reset was cut short.
+   Only then go back to 0.108.0, which cannot resume the reset.
    **Never run a version older than 0.108.0 on a project that 0.108.0 or later has opened**:
    0.107.0, for example, can deliver work that 0.108.0 cancelled, and accept its answer. To
    go back that far, restore a copy made before 0.108.0 first opened the project; checking
@@ -818,10 +819,16 @@ for that guarantee; agenttalk does not supply them merely by generating the help
   file. Restart each agent the way it was started: when the supervisor runs it, as in
   [Pause, stop and recover](#pause-stop-and-recover), step 4 (a lead or liaison needs the protected form there);
   otherwise by running its `agenttalk wrap` command again.
-- **An agent that shows "working" for far longer than a turn usually takes may have
-  a hung tool, not a busy one.** Its status says "working" for as long as its AI
-  tool runs, even when the tool has stopped making progress.
-  - The wrapper catches one case on Linux and Windows. For a Codex agent run with
+- **If the AI program gives no output for 120 seconds at the start of a turn,**
+  the wrapper reports it in `status`, `overview`, `attention` and the dashboard.
+  The notice says whether the wrapper finished sending the task. Only the AI
+  program knows how much it read. The warning leaves the program running and
+  disappears at the first output. The wrapper logs the time to that first output.
+  Try `claude --version` or `codex --version` by hand in the same environment.
+  If that hangs too, repair or update the program and follow the restart advice
+  in the notice. Never start another copy while the first is running.
+- **An agent that goes quiet later in a turn may still be thinking.**
+  - A separate watchdog catches one case on Linux and Windows. For a Codex agent run with
     `wrap --loop`, its turn watchdog ends a turn that has run for 30 minutes while
     a program the agent started has been alive for 10. Those are the defaults:
     `turn_watchdog` in `supervisor.json` changes them, and can switch the watchdog
@@ -2035,9 +2042,13 @@ background “free space” job.
    Scratch age uses the newest nested file, not just the directory timestamp.
    Read `FAILED to list` and keep/refusal reasons too: incomplete discovery is not
    proof that nothing remains. A shared scratch root can include other seats' work.
-3. Review every candidate and the roots shown. The report shows the 15 oldest candidates, or all of them if there are fewer. It also reports the ones
-   it keeps beyond those 15. Kept items can fill all 15 places, so even the only item due for removal can be
-   missing. If it says "and N more", some names are missing. An old lane folder outside
+3. Review every candidate and the roots shown. The report names up to 15 candidates for removal,
+   oldest first. "And N more marked for removal" means that
+   `--apply` looks at those too, although their names are missing here. A later check can still keep any of them.
+   The 15 places do not limit what is kept: the report says why it keeps a working folder, but a folder that
+   holds several checkouts can appear as one line. Old items kept in the temporary folder have up to 15
+   places of their own, and entries marked foreign are listed separately.
+   An old lane folder outside
    `.worktrees/` can still be deleted with its data ([#1380](https://github.com/zoolok17/agenttalk/issues/1380)).
    Do not run `--apply` while anything it could remove might contain messages or work that you need. Commit or save wanted work yourself.
    Keep the scratch and temporary folders separate, with neither inside the other. If they overlap, one check

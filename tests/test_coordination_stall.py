@@ -165,6 +165,22 @@ def test_wrapped_explicit_wait_to_down_peer_emits_one_plain_stall(tmp_path: Path
     assert item["advisory"] is True
 
 
+def test_never_started_peer_warns_but_a_real_launch_is_quiet(tmp_path: Path) -> None:
+    store, config = _team(tmp_path)
+    _open_wait(store)
+    _poll_availability(store, config)
+    _poll_availability(store, config, now=NOW + 1)
+    assert len(_snapshot(store, config)["items"]) == 1
+    report = supervisor.build_report(store, now_epoch=NOW, supervisor_config=config, state={})
+    target = report["agents"]["dev-2"]
+    actual_launch = {"state": "LAUNCHING", "action": supervisor.RELAUNCH}
+    availability = supervisor.project_coordination_availability(
+        "dev-2", target, actual_launch, config["agents"]["dev-2"]
+    )
+    assert availability["state"] == supervisor.AVAILABILITY_UNKNOWN
+    assert availability["subtype"] == "launch_grace"
+
+
 @pytest.mark.parametrize(
     ("case", "await_reply", "working"),
     [
@@ -531,7 +547,10 @@ def test_hmac_invalid_opener_cannot_establish_a_wait_edge(
     assert _snapshot(store, config)["items"] == []
 
 
-def test_manual_scoped_wait_remains_supported(tmp_path: Path) -> None:
+def test_manual_scoped_wait_remains_supported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(supervisor, "_process_alive", lambda pid: pid == os.getpid())
+    monkeypatch.setattr(stalls, "_process_alive", lambda pid: pid == os.getpid())
+    monkeypatch.setattr("agenttalk.store._process_alive", lambda pid: pid == os.getpid())
     store, config = _team(tmp_path)
     rid = "q-manual"
     store.send(

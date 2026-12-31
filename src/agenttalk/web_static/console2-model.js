@@ -524,9 +524,9 @@
     if (adverseVerdict) {
       // The supervisor's own verdict is the winner: shown as down, never as idle or parked.
       setState('down', 'Supervisor: ' + VERDICT_WORD(verdictNow));
-    } else if (park && (park.kind === 'overloaded' || park.kind === 'throttled' || park.kind === 'sign_in')) {
+    } else if (park && (park.kind === 'overloaded' || park.kind === 'throttled' || park.kind === 'sign_in' || park.kind === 'outage')) {
       // A wait for the provider: its own words, and only the park's own saved next try.
-      var waitWhat = park.kind === 'sign_in' ? 'Sign in again at the AI provider' : park.kind === 'overloaded' ? 'Waiting for an overloaded AI provider' : 'Waiting on a possible usage limit';
+      var waitWhat = park.kind === 'sign_in' ? 'Sign in again at the AI provider' : park.kind === 'overloaded' ? 'Waiting for an overloaded AI provider' : park.kind === 'outage' ? 'Waiting · connection or server error' : 'Waiting on a possible usage limit';
       var nextWhen = parkTimeLabel(park.next_try_epoch);
       if (park.state === 'stale') setState('parked', waitWhat + ' · wrapper not responding');
       else setState('parked', waitWhat + ' · ' + (nextWhen ? 'tries again at ' + nextWhen : 'tries again shortly'));
@@ -547,6 +547,8 @@
       if (!hbFresh) {
         setState('unknown', 'Heartbeat ' + (hbAge === null ? 'missing' : 'stale ' + fmtAge(hbAge)) +
           ' · not judged stuck');
+      } else if (h.reason_code === 'startup_unconfirmed') {
+        setState('stuck', 'The wrapper reported no answer after 120 seconds.');
       } else if (hs === 'working_turn' && !staleWorking) {
         var task = str(agent.task, 80);
         setState('working', 'Working' + (task ? ' · ' + task : '') + (sinceAge === null ? '' : ' · ' + fmtAge(sinceAge)));
@@ -779,7 +781,8 @@
     var evidence = str(item.detail, 600);
     // A parked seat's card carries the two ways to act (restart it, or skip the message) as CLI steps.
     // A held-back agent's card (config_blocked, sent as a gate hold) carries its repair-and-restart advice (#1342).
-    var advised = src === 'usage_limit_park' || (src === 'gate' && str(item.id, 200).indexOf('config_blocked:') === 0);
+    var advised = src === 'usage_limit_park' || src === 'startup_unconfirmed' ||
+      (src === 'gate' && str(item.id, 200).indexOf('config_blocked:') === 0);
     if (advised && typeof item.recommendation === 'string' && item.recommendation) {
       // The whole remedy, up to the server's own 1,000-character bound: its last words are the
       // warnings (no dead-letter record; refused for a managed lead-loop agent).

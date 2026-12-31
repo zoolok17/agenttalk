@@ -3000,7 +3000,7 @@ def test_task_to_a_seat_with_only_a_heartbeat_still_reports_unknown_build(
     store.write_heartbeat("beta")
     _run_expect_exit(["task", "--from", "alpha", "--to", "beta", "-m", "go"], store_root, 2)
     err = capsys.readouterr().err
-    assert "beta (unknown)" in err
+    assert "beta has a heartbeat but no health record" in err and "Two ways on:" in err
     assert "not started" not in err
 
 

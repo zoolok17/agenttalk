@@ -1793,7 +1793,9 @@ class DetectionCommitGate:
     def _write(self, ledger: dict) -> None:
         ledger["revision"] = int(ledger.get("revision", 0)) + 1
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        _atomic_write_text(self.path, json.dumps(ledger, indent=2, ensure_ascii=False))
+        # Every send does this under the shared locks (#527): format once, and without indent, which is much faster.
+        text = json.dumps(ledger, ensure_ascii=False)
+        _atomic_write_text(self.path, text)
         _atomic_write_text(
             self.epoch_anchor_path,
             json.dumps({
@@ -1803,10 +1805,7 @@ class DetectionCommitGate:
             }, indent=2),
         )
         try:
-            _atomic_write_text(
-                self.checkpoint_path,
-                json.dumps(ledger, indent=2, ensure_ascii=False),
-            )
+            _atomic_write_text(self.checkpoint_path, text)
         except OSError:
             # The primary journal and epoch anchor are authoritative. A failed
             # recovery checkpoint must not turn a committed transaction into an

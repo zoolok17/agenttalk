@@ -313,8 +313,17 @@ def test_GUARD_a_failed_final_listing_keeps_the_candidate(estate, monkeypatch):
 # --------------------------------------------------------------------------------------------------------- doctor
 
 
-def hygiene(repo):
-    return doctor._check_scratch_hygiene(repo)
+def hygiene(repo, *, fenced=False):
+    """Doctor's scratch check. Without `fenced` it runs without the test run's own store fence: under a fence doctor
+    does not list the registered checkouts at all (#1005), and these tests are about that list."""
+    if fenced:
+        return doctor._check_scratch_hygiene(repo)
+    saved = os.environ.pop("AGENTTALK_STORE_FENCE", None)
+    try:
+        return doctor._check_scratch_hygiene(repo)
+    finally:
+        if saved is not None:
+            os.environ["AGENTTALK_STORE_FENCE"] = saved
 
 
 def test_doctor_warns_when_the_list_is_unknown_even_with_nothing_else_to_say(estate, monkeypatch):
@@ -409,7 +418,9 @@ def test_the_reason_itself_is_one_line_whoever_prints_it(estate, monkeypatch):
     assert "x" * 250 not in why and len(why) < 400, why
 
 
-def test_doctor_shows_gits_message_on_one_sanitized_line(estate, monkeypatch):
+def test_doctor_keeps_gits_own_message_out_and_its_text_on_one_sanitized_line(estate, monkeypatch):
+    """#1005: doctor no longer repeats Git's own words for a list it could not have (they can name paths); it says
+    what may be true and what to check, still on one sanitized line. `agenttalk janitor` reports Git's reason."""
     repo, wt, cfg = estate
     stand_in(monkeypatch, lambda n, args, state: (1, b"", NASTY_STDERR))
 
@@ -417,17 +428,19 @@ def test_doctor_shows_gits_message_on_one_sanitized_line(estate, monkeypatch):
 
     for text in (check.details, check.fix):
         assert not any(bad in text for bad in BAD_CHARACTERS), text
-    assert "fatal: boom" in check.details
+    assert "fatal: boom" not in check.details and "Git could not list registered worktrees" in check.details
+    assert check.status == "warn" and check.data["outside_worktrees"] is None
 
 
 def test_doctor_under_a_fence_says_unknown_when_the_fence_refuses_a_registered_checkout(
     tmp_path, monkeypatch, capsys
 ):
-    """Under a store fence, Git's registration files are fenced before Git lists the checkouts: a registration of a
-    folder outside the fence is refused (the fence's own error). Doctor's scratch check used to let that error out of
-    the check; now the list is UNKNOWN with the fence's reason, like any list that could not be had, and the rest of
-    doctor runs as before. The whole doctor run is checked too: the check is a warning, which doctor counts as exit 0
-    unless another check is an error (exit 2)."""
+    """Under a store fence, a registration of a folder outside the fence must never reach Git. Doctor's scratch check
+    once let the fence's error out of the check (#901); since #1005 fix round 3 (the maintainers' decision) doctor
+    does not start Git for the listing under a fence at all, so the registration is not even read: the list is
+    UNKNOWN with the fence's honest warning, the outside folder is untouched, and the rest of doctor runs as before.
+    The whole doctor run is checked too: the check is a warning, which doctor counts as exit 0 unless another check is
+    an error (exit 2)."""
     monkeypatch.delenv("AGENTTALK_ROOT", raising=False)
     fence = (tmp_path / "fence").resolve()
     repo = fence / "repo"
@@ -455,13 +468,14 @@ def test_doctor_under_a_fence_says_unknown_when_the_fence_refuses_a_registered_c
     monkeypatch.setenv("AGENTTALK_STORE_FENCE", str(fence))
     monkeypatch.setenv("AGENTTALK_STORE_FENCE_REPORT", str(tmp_path / "fence-report.txt"))
 
-    check = hygiene(repo)
+    check = hygiene(repo, fenced=True)
 
     assert check is not None and check.status == "warn", check
-    assert "could not be checked" in check.details and "store fence refused" in check.details, check.details
-    assert str(outside) in check.details, check.details
+    assert "could not be checked within the current store fence" in check.details, check.details
+    assert str(outside) not in check.details, check.details
     assert check.data["outside_worktrees"] is None
-    assert "registration" in check.fix and "safe.directory" not in check.fix, check.fix
+    assert "safe.directory" not in check.fix, check.fix
+    assert "run doctor in an environment without a store fence" in check.fix, check.fix  # the way out is named
     assert list(outside.iterdir()) == []
     record = []  # which way doctor's own scratch check went, shown only when the check is missing (macOS CI)
 
@@ -490,7 +504,7 @@ def test_doctor_under_a_fence_says_unknown_when_the_fence_refuses_a_registered_c
                                sort_keys=True, indent=2))
     (scratch,) = scratch
     assert scratch["status"] == "warn" and scratch["data"]["outside_worktrees"] is None, scratch
-    assert "store fence refused" in scratch["details"], scratch  # the fence's reason, not some other failure
+    assert "could not be checked within the current store fence" in scratch["details"], scratch  # #1005: no Git
     assert rc == (2 if any(c["status"] == "error" for c in report["checks"]) else 0), report
 
 
@@ -563,7 +577,8 @@ def test_doctor_warns_unknown_when_git_times_out_or_cannot_be_run_in_any_way(est
     check = hygiene(repo)
 
     assert check is not None and check.status == "warn" and "could not be checked" in check.details, check
-    assert NOT_AN_OSERROR[kind][1] in check.details, check.details
+    assert "Git could not be run" in check.details, check.details
+    assert NOT_AN_OSERROR[kind][1] not in check.details, check.details  # doctor never repeats the failure's text
     assert check.data["outside_worktrees"] is None
     for text in (check.details, check.fix):
         assert not any(bad in text for bad in BAD_CHARACTERS), text

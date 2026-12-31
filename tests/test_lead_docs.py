@@ -105,6 +105,19 @@ def test_every_link_in_a_shipped_page_reaches_a_shipped_file_or_this_versions_ta
                 assert (REPO / "src" / installed).is_file(), f"{page}: {link} reaches no package file"
 
 
+def test_a_file_a_shipped_page_links_at_the_tag_ships_in_the_sdist() -> None:
+    """#453: the link test above looks the linked file up in the tree, so inside an unpacked source package a linked
+    file that the package does not carry fails it."""
+    tomllib = pytest.importorskip("tomllib")  # Python 3.11+
+    pyproject = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    include = [entry.strip("/") for entry in pyproject["tool"]["hatch"]["build"]["targets"]["sdist"]["include"]]
+    linked = {link.split("#", 1)[0].removeprefix(TAG) for page in SHIPPED_PAGES
+              for link in hatch_build.LINK.findall(_shipped_text(page).decode("utf-8")) if link.startswith(TAG)}
+    missing = sorted(path for path in linked if path != "LICENSE"  # the build adds the licence file by itself
+                     and not any(path == entry or path.startswith(entry + "/") for entry in include))
+    assert missing == [], f"add to [tool.hatch.build.targets.sdist] include in pyproject.toml: {missing}"
+
+
 @pytest.mark.parametrize("page", LEAD_PAGES)
 def test_a_lead_page_names_in_its_text_only_pages_that_ship(page: str) -> None:
     """A page named in plain text is not a link, so the hook cannot point it at the tag: it must ship."""

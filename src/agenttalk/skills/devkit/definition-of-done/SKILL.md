@@ -30,7 +30,8 @@ not allow a release; other rules do that.
 ## QUICK START
 1. At assignment, the lead names the profile (table below) and pins the policy text in the
    task (PINNING), for example `done-profile: bug-fix, risk: normal, policy:
-   definition-of-done@1 tree <id>`. The profile does not change while the task runs.
+   definition-of-done@1.1 tree <id> evidence <blob> (agenttalk <release>), profile-ref <blob>`.
+   The profile does not change while the task runs.
 2. Work. Keep a list of the checks the profile asks for.
 3. At handoff, write the done record (next section): five lines, plus one line for each
    exception. Put it in the evidence profile that fits the kind of task (WHERE THE RECORD GOES).
@@ -73,7 +74,7 @@ to a task whose profile is another one.
 
 | Task kind (profile) | Evidence profile | Scope and outcome | Artifact | Checks | Limits | Next owner |
 |---|---|---|---|---|---|---|
-| `documentation`, `bug-fix`, `refactor`, `ci-fix`, `feature`, `project-or-release`, `migration-slice`, `migration` (the doer's handoff) | `production-handoff` | `summary` | `changed_files`, `base_ref`, `head_ref` | `tests_referenced`, `tests_executed`, `evidence` | `residual_risk` | `required_review_lenses` (the lenses) and the `next-owner` entry in `evidence` (the seat) |
+| `documentation`, `bug-fix`, `refactor`, `ci-fix`, `feature`, `project-or-release`, `migration-slice`, `migration` (the doer's handoff) | `production-handoff` | `summary` | `changed_files`, `base_ref`, `head_ref` (or the dirty artifact) | `tests_referenced`, `tests_executed`, `evidence` | `residual_risk` | `required_review_lenses` (the lenses) and the `next-owner` entry in `evidence` (the seat) |
 | `review-only` (and the reader of any other task) | `review-result` | `scope`, `status` | `reviewed_ref` | `tests_referenced`, `tests_executed`, `evidence` | `residual_risk` (and `risk_class`, `release_blocker`) | the `next-owner` entry in `evidence` |
 | `qa-test` (QA or test evidence for a change; the tester-qa skill) | `qa-result` | `scope`, `status` | `reviewed_ref` | `tests_referenced`, `tests_executed`, `evidence` | `residual_risk` (and `risk_class`, `release_blocker`) | the `next-owner` entry in `evidence` |
 | `investigation` | `planning-artifact` | `scope`, `decision` or `proposal` | `artifact_type`, and in `evidence` the exact revision or documents examined | `evidence` | `assumptions`, `risks`, `open_questions` | `required_reviews` (the reviews) and the `next-owner` entry in `evidence` (the seat) |
@@ -115,14 +116,15 @@ manual page meets the documentation rows for that page.
 | `qa-test` | QA or test evidence for a change (tests designed, run and triaged) | What was executed and what was only read are listed apart. The tested revision is named in full. A failing check names the command and output, or the exact gap, and says whether it is a real defect, a test bug, a flaky test or the environment. A green claim needs a run id or command. |
 | `bug-fix` | A defect to remove | The defect is shown on the original revision. A test fails without the fix and passes with it. The test uses the real behaviour, not a stand-in. Nearby cases are named. The affected suites ran. |
 | `refactor` | Restructuring that keeps behaviour | The behaviour that must not change is named. The same tests ran before and after, with the same results, test by test. No test was weakened. Anything that does change is listed. |
-| `ci-fix` | A red check to turn green | The failing command and its log are quoted. The root cause is classified (a defect, a test bug, a flaky test, the environment). The same command now passes, run on the pushed revision. Nothing was skipped or weakened to get the green. |
+| `ci-fix` | A red check to turn green | The failing command and its log are quoted. The root cause is classified (a defect, a test bug, a flaky test, the environment). The same command now passes, run on the exact revision handed over. Nothing was skipped or weakened to get the green. |
 | `feature` | A feature or a slice of a new project | The acceptance criteria are listed. Each behaviour has a test, including the failure paths and anything that must survive an interruption or a restart. User-visible change is in the changelog. No new warnings from the project's checks. The independent reader is named as the next owner (see "Rows that need someone else's read"). Where the project has a profile and the change adds production behaviour: one handoff line is present (`placement: <row id>` or `profile silent: <what is missing>`; silence is a proposal for a row, never a block), and the checker (where one is configured for the language) shows no new violation; a language with no configured checker says 'not checked'. Documentation-only and test-only work skips this. Where the change adds or alters an entry point or a way to reach data, with or without a profile: one `access: <allowed caller, resource, operation>; <where the check lives>; <allowed test>; <refused test>` line, or `access: not applicable: <true reason>`; no answer is an unknown policy that stops that exposure only. Evidence goes in the existing `evidence` field. |
 | `project-or-release` | A whole new project, or a release candidate | Exit criteria agreed at the start. A clean checkout builds, and the built artifact installs and runs. Every place that names the version agrees. The summary states each guarantee exactly, with its exceptions. Known limits are listed. CI ran on this revision (run id). Rollback is stated. A new project has a confirmed profile before its first code. |
 | `migration-slice` | One piece of a platform or data migration | See `references/migration.md`, part 1. |
 | `migration` | A whole migration | See `references/migration.md`, part 2. |
 
 **Rows that need someone else's read.** The builder's done record is the builder's handoff:
-it is written when the build is finished and pushed, and it lists the independent read
+it is written when the build is finished and the exact artifact that was tested is available to the next owner
+(push it only where the task's delivery rules allow; local work stays local), and it lists the independent read
 (a different seat for a feature, a different vendor for `risk: high`, the independent review
 row of a migration) as an open item with the reader as next owner. It is not a precondition of
 the builder's `done`. The read belongs to the acceptance stage, after the build task closes
@@ -164,7 +166,7 @@ is again `review-only` and ends the chain.
   is the doer.
 
 ## PINNING: which text, exactly
-The label `definition-of-done@1` names a line of policy text; it does not by itself say
+The label `definition-of-done@1.1` names a line of policy text; it does not by itself say
 which bytes a seat reads. Installing the skills copies into one directory per seat and a
 later install can replace the text, so the label alone would let two seats, or one seat on
 two days, work to different rules. The pin is therefore a **source identity**, recorded in
@@ -189,7 +191,8 @@ the task when it is assigned:
   (`git rev-parse <tag>:src/agenttalk/skills/devkit/_shared/references/project-profile.md`).
   A running task does not silently receive changed profile rules. The project's own profile
   file is a different thing: it is pinned like an overlay (next bullet and `references/project-overlay.md`).
-- **The overlay:** `overlay: <repository> <path> blob <id>` or a commit id. The overlay file
+- **The overlay:** `overlay: <repository> <path> blob <id>`, or `commit <id>` for the file as it is at that
+  commit. The overlay file
   never states its own identity; the task does. A change to the overlay is a new identity.
 - **Checking it:** the doer and the checker compare the identity in the task with the files
   they actually read. On a seat, the git blob id of each installed file, computed after turning any
@@ -228,14 +231,16 @@ the task when it is assigned:
   (SKILL-POLICY). The `close` flow is the enforced part.
 - A check's "result" is the exit code and the counts, not "passed".
 - The base record is written once; where two rows overlap, the stricter row wins.
-- Replay evidence for this version, with one entry per counted finding, is in the public
+- Replay evidence for version 1, with one entry per counted finding, is in the public
   repository (it is not installed with the skill, so these are links, not local paths):
-  <https://github.com/zoolok17/agenttalk/blob/master/docs/research/DOD-REPLAY-2026-10.md> and
-  <https://github.com/zoolok17/agenttalk/blob/master/docs/research/DOD-REPLAY-2026-10-ledger.csv>.
+  <https://github.com/zoolok17/agenttalk/blob/v0.103.0/docs/research/DOD-REPLAY-2026-10.md> and
+  <https://github.com/zoolok17/agenttalk/blob/v0.103.0/docs/research/DOD-REPLAY-2026-10-ledger.csv>.
 
 ## Evidence
 
-Emit the `production-handoff` profile (full rules + bus-validated vs skill-policy: ../_shared/references/evidence.md).
+Emit the profile of the task's kind (WHERE THE RECORD GOES; full rules + bus-validated vs skill-policy:
+../_shared/references/evidence.md). The fields below are those of the `production-handoff` profile, the one most tasks use;
+for work that is not committed, `dirty_artifact` stands in for `head_ref`.
 
 Required fields:
 

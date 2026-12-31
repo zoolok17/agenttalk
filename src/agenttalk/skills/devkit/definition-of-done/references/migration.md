@@ -89,12 +89,14 @@ pinning (A1), safety (A8), the independent review (A10) and the honest record (A
    ships; an image scan when an image ships; code analysis suited to the stack. Name each
    tool, its version and its configuration. Each run must complete: a skipped or failed
    scan is not met, never "no new warnings". Findings that already existed on the original
-   go on the owner's findings list. **Check each new finding against the vendor's own
-   advisory page**: the scanner's "fixed in" version can be one that was never released,
+   go on the owner's findings list. **Check each new published vulnerability in a dependency against the
+   vendor's own advisory page**: the scanner's "fixed in" version can be one that was never released,
    its severity label can differ from the vendor's, and the vendor lists the conditions
    under which the problem applies. Then test those conditions in the shipped artifact
    and the owned source, and record the disposition (applies and is fixed, does not apply
-   and why, or covered by an authorised decision).
+   and why, or covered by an authorised decision). A finding in your own source, or a secret, has no
+   advisory: record the scanner's rule, the code or artifact you inspected, and a check anyone can repeat
+   that shows whether it applies. A missing advisory is never a reason to dismiss a finding.
 8. **Safe (never waivable).** Secrets are referred to by location only, never copied or
    printed. No credential ends up inside an artifact. A credential that was already in
    the original stays an unmet safety row until an authorised decision resolves it; it is

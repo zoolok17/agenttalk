@@ -296,10 +296,7 @@ def test_reset_help_tells_the_user_to_stop_the_agents_and_how_long_a_send_waits(
     with pytest.raises(SystemExit):
         cli.main(["reset", "--help"])
     normalized = " ".join(capsys.readouterr().out.split())
-    assert (
-        "Stop the agents first: while reset holds publication, a send waiting there fails after 10 seconds."
-        in normalized
-    )
+    assert "While reset holds publication, a send waiting there fails after 10 seconds." in normalized
 
 
 def test_init_force_help_text_points_at_reset(

@@ -171,7 +171,8 @@ To do it yourself, follow the steps below.
 Give agenttalk its own Python environment, a folder that keeps its packages separate from your other software.
 Open a terminal in a folder outside your project's code and team folder. The following commands create a new
 `agenttalk-env` folder there, install a released version and install the instructions each assistant reads. If that
-folder already exists, choose another name and use it throughout.
+folder already exists, choose another name and use it throughout. The install downloads with Git, so check that
+`git --version` answers in that terminal.
 
 Windows (PowerShell):
 
@@ -244,6 +245,10 @@ To work on a project you already have, ask your assistant to run the project-set
 short map of how the project is organised, has a second reader check it, and asks you to confirm each row. For a new
 project it asks how you want the code arranged and, once you confirm, writes a small Java starter (it needs a JDK 17 or
 newer and Maven).
+
+Choose one route. If your assistant sets up the team from the brief, with the wizard or with its manual route, do
+not also follow Quick setup's steps for that team. Every route uses the installation above: tell your assistant
+that agenttalk is already installed, so it uses that installation instead of installing it again.
 
 To try agenttalk by hand instead, with two terminals and no wizard, see [Quick setup](#2-quick-setup).
 [Start one agent as a self-guiding lead](#start-one-agent-as-a-self-guiding-lead) and
@@ -510,6 +515,9 @@ updated skills would not arrive. Preview with
 want to keep, then run `agenttalk install-skills --force`.
 
 ### Initialize a project
+
+If your assistant sets up the team from the brief, skip this: the brief makes the team's store itself, in the
+team folder.
 
 Do this once per project, from the project's top folder. Name the agents
 you will run, one per terminal; use real names rather than the default
@@ -1699,24 +1707,34 @@ switch controls it together with the usage-limit park above.
   "What counts" below). The first such failure starts the same cool-down as "throttled". When the
   allowance is back, the seat does the waiting message by itself, up to 60 minutes later; nobody has to
   send it again.
+- **The provider cannot be reached, or has a server error** (Claude only, and only for a question the
+  wrapper checks an answer for, under the commit-gate policy). This covers a server error from 500 to
+  599, 529 included, and a lost connection that Claude reports. The question stays waiting and is tried
+  again after 15, 30 and then every 60 minutes. A lost connection is waited for at most two hours from
+  the first failure, because a wrong address or broken DNS looks the same. Then one more try is made,
+  and if the connection still fails, the failure is handled as any other. Codex connection errors are
+  not covered.
 
 **What you will notice**
 
 - `agenttalk status` flags the seat `provider_wait_parked(kind=overloaded,retry=<time>)` or
-  `provider_wait_parked(kind=throttled,retry=<time>)`. The time is in UTC and is the seat's own saved
-  next try. The flag reads `retry=soon` while a try is running and `wrapper_not_responding` when the
-  wrapper stopped refreshing its status. `status --json` carries the same facts as `kind`,
-  `next_try_epoch` and `park_rev` inside `usage_limit_park` (older records have none of the three and
-  read as a usage limit). The supervisor row and the `doctor` data carry `kind` and `next_try_epoch` only.
+  `provider_wait_parked(kind=throttled,retry=<time>)`. The time is in UTC and is the seat's own saved next
+  try. A server error and a lost connection both show as `kind=outage`. The flag reads `retry=soon` while a
+  try is running and `wrapper_not_responding` when the wrapper stopped refreshing its status. `status
+  --json` carries the same facts as `kind`, `next_try_epoch` and `park_rev` inside `usage_limit_park` (older
+  records have none of the three and read as a usage limit). The supervisor row and the `doctor` data carry
+  `kind` and `next_try_epoch` only.
 - `agenttalk attention`, `agenttalk doctor`, `agenttalk supervisor` and both web consoles show it,
   as **PARKED**, in its own words: "waiting for an overloaded AI provider; tries again at ..." or
   "waiting on a possible usage limit; tries again at ...". An overload is never called a usage limit.
 - The seat's health is the existing `rate_limited_or_outage` state with the reason
   `provider_wait_parked`. The cause is in `reason_detail` (`status_529` or `status_429`, plus the
   subtype when it is one the wrapper knows) when there is a fitting word, and absent otherwise.
-- The liaison gets one notice when a message starts cooling down, and one more each time the kind
-  changes, in plain words. Not one per try. Its subject is "provider-wait park notice" (a proven usage
-  limit keeps "usage-limit park notice"), and it names only the saved next try, never a schedule after it.
+- The liaison (your operator-facing agent), or else the only lead, gets one notice when a message starts
+  cooling down, and one more each time the kind changes, in plain words. Not one per try. Its subject is
+  "provider-wait park notice" (a proven usage limit keeps "usage-limit park notice"), and it names only the
+  saved next try, never a schedule after it. For a server error or a lost connection, the wrapper first
+  tries to send this notice on the third failed try.
 
 **What the seat does by itself**
 
@@ -1739,17 +1757,18 @@ switch controls it together with the usage-limit park above.
   handled as any failure.
 
 **What you can do.** Wait, or skip the message with `agenttalk ack --for <agent> --id <message id>` (no
-dead-letter record). Starting the seat again does not try sooner. To get the old behaviour for all three
-kinds, set `AGENTTALK_STOP_RETRIES_AT_LIMIT` to `0`, `false`, `off` or `no`; a message that already carries
-a cool-down is then driven as before, and its attempts and time stay out of its disposal counts.
+dead-letter record). Starting the seat again does not try sooner. To switch all these waits off, set
+`AGENTTALK_STOP_RETRIES_AT_LIMIT` to `0`, `false`, `off` or `no`; a message that already carries a cool-down
+is then driven as before, and its attempts and time stay out of its disposal counts.
 
 **What counts.** Only structured proof from the seat's own output counts, and a later successful result
 cancels it (the order of the stream decides): a `429` error result, a `529` error result, or a
 `rate_limit_event` whose status is not `allowed` or `allowed_warning`. A Claude seat's message text never
-decides anything, and `allowed_warning` is harmless on its own. For a Codex seat the one thing that counts is
-Codex's own final error, and only when its whole text is one of the sentences below. An error that quotes
+decides anything, and `allowed_warning` is harmless on its own. For a Codex seat the one thing that counts
+is Codex's own final error, and only when its whole text is one of the sentences below. An error that quotes
 one of them, or adds anything to it, is handled as any failure. A usage limit that the stream proves (the
-park above) is decided first and is unchanged.
+park above) is decided first and is unchanged. For a checked Claude question (above), an error result with a
+status from 500 to 599, or a lost connection, counts too.
 
 The whole text must be "You've hit your usage limit.", either alone or followed by exactly one of these:
 
@@ -1793,7 +1812,8 @@ Capital letters count; the apostrophe may be straight or curly.
   `cooldown_step` shortens or lengthens a wait within the schedule's 15, 30 or 60 minutes; a plausible
   future `wake_epoch` can delay a try within the accepted 62-minute window (the longest wait plus a two-minute margin); a changed "already used" marker can
   cause one extra try or hide an unused retry.
-- The wait has no outer limit yet (that is a later change). A message that keeps meeting a suspected limit
+- Apart from a lost connection (above), the wait has no outer limit yet (that is a later change). A
+  message that keeps meeting a suspected limit
   is never thrown away: it is tried every hour for as long as it takes, and the messages behind it wait.
   It is visible in every screen, and `agenttalk doctor` warns after 24 hours (counted from the start of
   the whole wait, also across a change of kind).
@@ -1805,10 +1825,11 @@ Capital letters count; the apostrophe may be straight or curly.
 - The 529 and plain-429 cases in the tests are **made up**: no real sample of either exists.
 
 **Technical detail.** New fields in the message's attempt record (added only, none renamed): `park_kind`
-(`overloaded` or `throttled`; absent means a usage limit), `cooldown_step`, `soft_run`, `park_rev`,
-`park_detail`. The next try is the record's `wake_epoch`, written only by `usage_park.arm_cooldown_wake`.
-`park_rev` goes up on a new park and on every change of kind, and is what the attention card is
-bound to (never the next-try time); it is absent on a history that only ever held a usage limit.
+(`overloaded`, `throttled`, `outage` or `sign_in`; absent means a usage limit), `cooldown_step`, `soft_run`,
+`park_rev`, `park_detail`. The next try is the record's `wake_epoch`, written only by
+`usage_park.arm_cooldown_wake`. `park_rev` goes up on a new park and on every change of kind, and is what
+the attention card is bound to (never the next-try time); it is absent on a history that only ever held a
+usage limit.
 
 ### Messaging-system internals
 

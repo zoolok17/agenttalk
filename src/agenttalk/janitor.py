@@ -123,6 +123,7 @@ class JanitorConfig:
     tmp_families: list[str]
     foreign: list[str]
     default_branches: list[str]
+    invalid_tmp_families: bool = False
 
     @classmethod
     def load(cls, repo: Path, *, check_roots: bool = False) -> "JanitorConfig":
@@ -135,6 +136,8 @@ class JanitorConfig:
         scratch_root = cfg.get("root")
         tmp_root = cfg.get("tmp_root")
         tmp_keep_days = cfg.get("tmp_keep_days")
+        families = cfg.get("tmp_families", [])
+        valid = isinstance(families, list) and all(isinstance(p, str) and p.strip() for p in families)
         return cls(
             repo=repo,
             scratch_root=Path(scratch_root).absolute()
@@ -147,7 +150,7 @@ class JanitorConfig:
             tmp_root=Path(tmp_root).absolute() if tmp_root else Path(tempfile.gettempdir()).resolve(),
             repo_dir_families=list(cfg.get("repo_dir_families") or DEFAULT_REPO_DIR_FAMILIES),
             repo_file_families=list(cfg.get("repo_file_families") or DEFAULT_REPO_FILE_FAMILIES),
-            tmp_families=list(cfg.get("tmp_families") or DEFAULT_TMP_FAMILIES),
+            tmp_families=families if valid else [], invalid_tmp_families=not valid,
             foreign=list(cfg.get("foreign") or []),
             default_branches=list(cfg.get("default_branches") or ["master", "main"]),
         )
@@ -190,6 +193,7 @@ class JanitorReport:
     check_failures: dict[Path, str] = dataclasses.field(default_factory=dict)
     failed_candidates: dict[Path, list[Path]] = dataclasses.field(default_factory=dict)
     fence_stops: dict[Path, str] = dataclasses.field(default_factory=dict)  # a fence refusal: apply stops there
+    tmp_kept: list[Candidate] = dataclasses.field(default_factory=list)
 
 
 def _is_excluded_name(name: str) -> bool:
@@ -521,7 +525,8 @@ def _strict_listing(repo: Path) -> tuple[list[Path] | None, str]:
 
 
 def find_candidates(
-    cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | None = None, *, walk_tasks=True, keep=lambda _: None
+    cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | None = None, *,
+    walk_tasks=True, keep=lambda _: None, keep_tmp=None,
 ) -> tuple[list[Candidate], list[tuple[Path, str]]]:
     _, ancestor_errors = _ancestor_ids(cfg)
     if ancestor_errors:
@@ -637,6 +642,7 @@ def find_candidates(
                 if is_link_like(entry) or entry.is_dir():
                     add(entry, "worktrees-dir")
 
+    protected = set()
     if cfg.tmp_root.is_dir():
         cutoff = datetime.datetime.now().timestamp() - cfg.tmp_keep_days * 86400
         entries, err = _safe_iterdir(cfg.tmp_root)
@@ -644,15 +650,15 @@ def find_candidates(
             access_errors.append(err)
         for entry in entries:
             if entry.name in cfg.foreign:
+                protected.add(Path(os.path.abspath(entry)))
+                keep(entry)
                 continue
-            if not _matches_any(entry.name, cfg.tmp_families):
+            if not _matches_any(entry.name, cfg.tmp_families or DEFAULT_TMP_FAMILIES):
                 continue
-            # A match here (file OR directory - some real families, like
-            # a Mockito boot log or a surefire report, are files) is only
-            # a candidate once past tmp_keep_days: this root is shared
-            # machine-wide, not owned the way the repo root/scratch root
-            # are, so age is the load-bearing safety check for EVERY
-            # entry, not an extra filter on top of a type restriction.
+            if not cfg.tmp_families:
+                protected.add(Path(os.path.abspath(entry)))
+                if keep_tmp is None:  # Only the report needs the age of a protected entry.
+                    continue
             # A DIRECTORY entry is aged by the newest mtime anywhere in
             # its tree, not its own top-level mtime: a directory's own
             # mtime does not change when a file nested inside it is
@@ -674,7 +680,10 @@ def find_candidates(
                     continue
             if entry_mtime >= cutoff:
                 continue
-            add(entry, "tmp")
+            if cfg.tmp_families:
+                add(entry, "tmp")
+            else:
+                keep_tmp(Candidate(entry, entry_mtime, "tmp-kept"))
 
     if cfg.scratch_root.is_dir():
         cutoff = datetime.datetime.now().timestamp() - cfg.keep_days * 86400
@@ -735,6 +744,11 @@ def find_candidates(
                 if newest is not None and newest < cutoff:
                     add(task_dir, "scratch-stale")
 
+    if protected:  # Overlapping roots can also select a kept entry, its parent or its contents.
+        temp = Path(os.path.abspath(cfg.tmp_root))
+        def removable(path: Path) -> bool:
+            return path not in protected and protected.isdisjoint(path.parents) and not temp.is_relative_to(path)
+        out = [c for c in out if removable(Path(os.path.abspath(c.path)))]
     return out, access_errors
 
 
@@ -784,16 +798,6 @@ def _newest_mtime_in_tree(
     return newest, None
 
 
-def find_foreign_kept(cfg: JanitorConfig) -> list[Path]:
-    if not cfg.tmp_root.is_dir():
-        return []
-    return [
-        cfg.tmp_root / name
-        for name in cfg.foreign
-        if (cfg.tmp_root / name).is_dir() or is_link_like(cfg.tmp_root / name)
-    ]
-
-
 def build_report(cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | None = None) -> JanitorReport:
     """`listing` is a strict listing that was already read (and, under a store fence, fenced): the probes below then go
     to exactly the paths that were checked, not to a second reading that could differ."""
@@ -803,8 +807,8 @@ def build_report(cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | No
         return JanitorReport([], None, [], [], ancestor_errors, registered_unknown=NOT_CHECKED)
     if listing is None:
         listing = _strict_listing(cfg.repo)  # the same reading as the comparison at the delete, and as discovery's
-    foreign = find_foreign_kept(cfg)
-    candidates, access_errors = find_candidates(cfg, listing, keep=foreign.append)
+    foreign, tmp_kept = [], []
+    candidates, access_errors = find_candidates(cfg, listing, keep=foreign.append, keep_tmp=tmp_kept.append)
     # The one list for the whole report, or unknown. No fallback to another reader: with no list, nothing is counted,
     # probed or concluded from it (dirty checkouts, what lies inside a candidate, what uses it), and `apply` removes
     # nothing. Under a store fence the list was fenced at its source, so every path probed below is a checked one.
@@ -842,7 +846,7 @@ def build_report(cfg: JanitorConfig, listing: tuple[list[Path] | None, str] | No
                 failed_candidates[c.path] = [c.path]
     return JanitorReport(
         candidates=candidates, registered_worktrees=registered,
-        dirty_worktrees=dirty, foreign_kept=foreign, access_errors=access_errors,
+        dirty_worktrees=dirty, foreign_kept=foreign, access_errors=access_errors, tmp_kept=tmp_kept,
         ancestor_ids=ancestor_ids,
         in_use=in_use, registered_unknown="" if known else listing[1],
         check_failures={w: result[1] for w, result in checked.items() if result and result[0] == "failed"},
@@ -924,8 +928,6 @@ def format_report(report: JanitorReport, cfg: JanitorConfig, *, apply: bool) -> 
         )
     for w in report.dirty_worktrees:
         lines.append(f"  DIRTY {w}")
-    for f in report.foreign_kept:
-        lines.append(f"  FOREIGN (kept) {f}")
     if report.access_errors:
         lines.append(f"FAILED to list ({len(report.access_errors)}) - not silently skipped:")
         for p, reason in report.access_errors:
@@ -940,20 +942,29 @@ def format_report(report: JanitorReport, cfg: JanitorConfig, *, apply: bool) -> 
         return [f"  KEPT {w}: {report.check_failures[w]}" for w in new]
 
     if not apply:
-        oldest = sorted(report.candidates, key=lambda c: c.mtime)[:15]
-        for c in oldest:
-            when = datetime.datetime.fromtimestamp(c.mtime).strftime("%Y-%m-%d")
+        removals, protected = [], []
+        for c in sorted(report.candidates, key=lambda c: c.mtime):
             if c.path in report.in_use or c.path in report.failed_candidates:
-                lines += kept(c)
+                protected.extend(kept(c))
             else:
-                lines.append(f"  {when} {c.path}")
-        # A kept checkout is never left to "and N more": every refusal and failure is listed, whatever the limit.
-        later = [c for c in sorted(report.candidates, key=lambda c: c.mtime)[15:]
-                 if c.path in report.in_use or c.path in report.failed_candidates]
-        for c in later:
-            lines += kept(c)
-        if len(report.candidates) > 15 + len(later):
-            lines.append(f"  ... and {len(report.candidates) - 15 - len(later)} more")
+                removals.append(c)
+        for c in removals[:15]:
+            when = datetime.datetime.fromtimestamp(c.mtime).strftime("%Y-%m-%d")
+            lines.append(f"  {when} {c.path}")
+        if len(removals) > 15:
+            action = "marked for removal" if report.registered_worktrees is not None else "kept without checking"
+            lines.append(f"  ... and {len(removals) - 15} more {action}")
+        lines.extend(protected)
+    for f in report.foreign_kept:
+        lines.append(f"  FOREIGN (kept) {f}")
+    if cfg.invalid_tmp_families or report.tmp_kept:
+        why = "invalid" if cfg.invalid_tmp_families else "missing or empty"
+        lines.append(f'Shared temporary items are kept because scratch.tmp_families is {why} '
+                     '— to allow removal, use a list like ["my-project-*"].')
+        for c in sorted(report.tmp_kept, key=lambda c: c.mtime)[:15]:
+            lines.append(f"  KEPT {c.path}")
+        if len(report.tmp_kept) > 15:
+            lines.append(f"  ... and {len(report.tmp_kept) - 15} more kept in the temporary folder")
     lines += [f"  KEPT {w}: {why}" for w, why in report.check_failures.items() if w not in shown]  # apply: all
     lines.append(f"could not check: {len(report.check_failures)}")
     if not apply:
