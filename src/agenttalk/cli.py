@@ -7903,7 +7903,8 @@ def _lane_checkpoint_publication(store, lane_id: str, pending: dict, artifact: P
 
 
 def _lane_checkpoint_cleanup(store, lane_id: str, pending: dict, *,
-                             success: bool, error: str | None = None, folder: str | None = None, branch=None) -> bool:
+                             success: bool, error: str | None = None, folder: str | None = None, branch=None,
+                             preserve_started: bool = True) -> bool:
     """Save how the cleanup ended; returns True while it is still pending."""
     if folder is not None:  # #787: done only when the folder is gone and Git no longer lists it
         listed = _worktree_records(store.root)
@@ -7921,7 +7922,8 @@ def _lane_checkpoint_cleanup(store, lane_id: str, pending: dict, *,
         lane_mod.require_row_identity(lane_id, lane)  # #834: never written into once damaged
         lane["cleanup_pending"] = not success
         lane["worktree_state"] = (  # #841: a gc's "removal started" stays until the folder is gone and unlisted
-            lane_mod.STATUS_DELIVERED if success or lane.get("worktree_state") == lane_mod.STATUS_DELIVERED
+            lane_mod.STATUS_DELIVERED if success or (preserve_started and
+                                                     lane.get("worktree_state") == lane_mod.STATUS_DELIVERED)
             else lane_mod.STATUS_CLEANUP_FAILED
         )
         if error:
@@ -8646,9 +8648,9 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
     if not wt_there:
         left = _lane_checkpoint_cleanup(store, lane_id, pending, success=True, folder=wt_raw, branch=unsure_branch)
         return artifact, left, delivered_head
-    if cleanup_lane.get("worktree_state") == lane_mod.STATUS_DELIVERED:  # #841: a gc started removing it, not saved
+    if cleanup_lane.get("worktree_state") == lane_mod.STATUS_DELIVERED:  # removal started; its end was not saved
         sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: a "
-                         "`lane gc --delete` started removing the checkout and could not save its end, so what stands "
+                         "clean-up step started removing the checkout and could not save its end, so what stands "
                          f"in {pc.line(wt_raw)} now may be somebody else's and was left alone; check it by hand. "
                          "Save any work, remove the folder yourself only if safe, then run "
                          f"`{_lane_deliver_step(lane_id)}`; "
@@ -8673,14 +8675,30 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
         with store._config_lock():  # every lane writer takes this lock: none gets in between the look and the removal
             if _lane_changed(store, lane_id, cleanup_lane):
                 raise lane_mod.LaneError("lane changed before teardown")
-            rc, _out, err = _git_write(
-                store.root, ["worktree", "remove", "--", wt_raw],
-            )
+            from agenttalk import _atomic
+            record = lane_mod.lanes_path(store)
+            before = record.read_bytes().decode("utf-8")
+            data = lane_mod.load_lanes(store)
+            data["lanes"][lane_id]["worktree_state"] = lane_mod.STATUS_DELIVERED
+            lane_mod.save_lanes(store, data)
+            try:
+                rc, _out, err = _git_write(store.root, ["worktree", "remove", "--", wt_raw])
+            except GitWriteError as exc:
+                if isinstance(exc.__cause__, OSError):
+                    _atomic.write_text(record, before)
+                sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: "
+                                 f"{exc}.\n")
+                return artifact, True, delivered_head
+            if rc != 0:
+                _atomic.write_text(record, before)
+                sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: "
+                                 f"{err.strip()}.\n")
+                return artifact, True, delivered_head
             err = (_lane_removal_leftover(wt_raw) or "") if rc == 0 else err  # #849: Git's word is not enough
         if rc != 0 or err:
             _lane_checkpoint_cleanup(
                 store, lane_id, pending, success=False,
-                error=err.strip() or f"git worktree remove rc={rc}",
+                error=err.strip() or f"git worktree remove rc={rc}", preserve_started=False,
             )
             sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: "
                              f"{err.strip()}.\n")
