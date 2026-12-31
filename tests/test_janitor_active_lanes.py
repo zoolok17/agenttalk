@@ -363,7 +363,7 @@ def test_a_checkout_registered_under_an_empty_candidate_before_the_delete_keeps_
     assert "REFUSED (kept)" in text and "removed: 1" not in text, text
 
 
-def test_a_plain_folder_with_no_new_checkout_is_still_removed(estate):
+def test_a_plain_folder_with_no_new_checkout_is_kept_for_a_person_to_look_at(estate):
     repo, wt, cfg = estate
     parent = repo / ".worktrees" / "plain"
     parent.mkdir(parents=True)
@@ -371,7 +371,7 @@ def test_a_plain_folder_with_no_new_checkout_is_still_removed(estate):
 
     report, text = sweep(cfg)
 
-    assert not parent.exists(), text
+    assert parent.exists() and "has no .git file" in text, text  # #842 point 4: it may be a half-made checkout
 
 
 def test_a_lane_and_a_session_that_appear_at_the_last_look_keep_the_checkout(estate, monkeypatch):

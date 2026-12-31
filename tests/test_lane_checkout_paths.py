@@ -6559,7 +6559,8 @@ def test_842_a_lane_removal_refuses_a_checkout_that_holds_an_ignored_file(tmp_pa
     _assert_untouched(checkout)
     assert kept.read_text(encoding="utf-8") == "only copy\n"
     said = _removal_text(store, selected, command, shown)
-    assert re.search(r"holds 1 ignored item\b", said) and _IGNORED in said and kept.name in said, said
+    named = _IGNORED_PLANTS[plant].split("/")[0]  # point 3: an ignored folder is named as the folder (`.worktrees/`)
+    assert re.search(r"holds 1 ignored item\b", said) and _IGNORED in said and named in said, said
     assert _MOVE in said
     if command == "gc":
         item = _gc_item(shown, selected)

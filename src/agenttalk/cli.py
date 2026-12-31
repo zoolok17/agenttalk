@@ -4071,6 +4071,31 @@ class _GuardRefusal(str):
     """A removal refused because of what stands in the folder: no caller adds advice that would remove it (#790)."""
 
 
+_IGNORED_NAMES_SHOWN = 3
+
+
+def _lane_ignored_files_refusal(folder) -> str | None:
+    """Why a lane's checkout is kept for what Git does not track in it, or None (#842, #856). The rule is the janitor's
+    (`ignored_worktree_findings`), which `worktree release` asks too: `git status` lists no ignored file and no other
+    checkout inside, and `git worktree remove` deletes both with the folder."""
+    try:
+        names, failure = janitormod.ignored_worktree_findings(Path(folder))
+    except OSError as exc:
+        names, failure = [], f"could not check ignored files: {exc}"
+    if failure and failure.startswith(inner := "another checkout inside: "):
+        where = pc.line(failure.removeprefix(inner))
+        return f"the checkout holds another checkout at {where}, which removing it would delete"
+    if failure:
+        return f"{pc.line(failure)}. Look inside the checkout by hand, then run the command again"
+    if not names:
+        return None
+    shown = [pc.line(name) + (" (a folder)" if name.endswith("/") else "") for name in names[:_IGNORED_NAMES_SHOWN]]
+    shown += [f"{len(names) - len(shown)} more"] if len(names) > len(shown) else []
+    listed = shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} and {shown[-1]}"
+    return (f"the checkout holds {len(names)} ignored item{'s' if len(names) > 1 else ''} that Git would delete with "
+            f"it: {listed}. Move or delete them, then run the command again")
+
+
 def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, str, str]:
     """Run a narrowly allowlisted mutating git command.
 
@@ -4136,6 +4161,10 @@ def _git_write(root, argv: list[str], *, timeout: float = 30.0) -> tuple[int, st
                     "could not look inside the worktree for a store or a link; the worktree was not removed")
             if hazard is not None:
                 return 1, "", _GuardRefusal(_lane_checkout_hazard_text(hazard))
+            # #842: what Git ignores, and another checkout inside, are not in `git status`, and Git deletes them with
+            # the folder. Asked after the link and store checks above, so it never runs where a link leads out.
+            if ignored := _lane_ignored_files_refusal(target):
+                return 1, "", _GuardRefusal(ignored)
             # #790: the checks above take time; just before Git runs, the folder must still be the one they read.
             try:
                 again = _removal_target_entry(target)
@@ -7374,6 +7403,8 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
         _verify_lane_worktree(store, probe, lane_id=lane_id, store_owned=True, for_removal=True)
     except lane_mod.LaneError as e:
         return False, f"worktree is not clean/verifiable: {e}"
+    if ignored := _lane_ignored_files_refusal(_lane_checkout_folder(worktree_path)):  # #842: gc says it (a dry run too)
+        return False, ignored  # before anything is removed; the removal guard judges it again at the removal
     return True, "worktree is clean and idle"
 
 

@@ -157,6 +157,22 @@ def test_842_zteam_3_no_setting_takes_worktrees_or_a_folder_in_it_that_git_does_
     assert kept.read_text(encoding="utf-8") == "only copy", text
 
 
+def test_842_zteam_3_worktrees_itself_is_kept_when_it_also_holds_a_clean_checkout(cfg):
+    """The folder walk finds the checkout inside, so only the rule for `.worktrees` itself keeps the unknown folder (the
+    clean checkout is a candidate of its own and goes, as before)."""
+    clean = cfg.repo / ".worktrees" / "clean"
+    _git(cfg.repo, "worktree", "add", "-qb", "clean", str(clean))
+    kept = cfg.repo / ".worktrees" / "half" / "notes.txt"
+    kept.parent.mkdir()
+    kept.write_text("only copy", encoding="utf-8")
+    cfg.repo_dir_families = [".work*"]
+
+    text = janitor.apply(cfg, janitor.build_report(cfg))
+
+    assert kept.read_text(encoding="utf-8") == "only copy", text
+    assert ".worktrees itself is never removed whole" in text, text
+
+
 # --- #856: the work-in-progress save reads Git's answers as UTF-8 ---------------------------------------------------
 
 
