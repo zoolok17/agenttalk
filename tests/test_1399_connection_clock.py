@@ -5,6 +5,7 @@ import pytest
 from agenttalk.wrapper import loop
 from test_1258_allowance_stop_waits import Model, SEAT, Steps, _gate, _question, _store, serve
 from test_1399_notice_memory import failure
+from test_1297_provider_connection import admission, sample
 from test_usage_park_loop import T0
 
 
@@ -45,24 +46,28 @@ def test_connection_after_long_reachable_outage_waits_and_retries(tmp_path, monk
     assert store.cursor(SEAT) >= message.id
 
 
-def test_server_errors_keep_their_existing_connection_deadline(tmp_path):
+def test_server_errors_keep_their_existing_connection_deadline(tmp_path, monkeypatch):
+    monkeypatch.setattr("agenttalk.wrapper.obligations._process_liveness", lambda _pid: "dead")
     store = _store(tmp_path)
-    store.send(sender="alpha", recipient=SEAT, kind="task", body="work", meta={"request_id": "server"})
+    _question(store, "server")
     clock = Steps(T0, step=900)
     connection_starts = []
+    model = Model(tmp_path, "claude", "limit", limit=failure(500))
+    spawn = model.spawn
 
-    def drive(_record):
+    def scripted(argv, stdin):
         if clock.now() < T0 + 12000:
-            return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_INFRA,
-                                     limit_fact="outage", limit_provider="claude")
-        connection_starts.append(clock.now())
-        return loop.DriveOutcome(ok=False, failure_class=loop.CLASS_INFRA, limit_fact="outage",
-                                 limit_detail="connection", limit_provider="claude")
+            model.limit = failure(500)
+        else:
+            connection_starts.append(clock.now())
+            model.limit = sample("dns")
+        return spawn(argv, stdin)
 
-    loop.run_loop(store, SEAT, drive, clock=clock.now, sleep=clock.sleep, now_iso=clock.iso,
-                  max_polls=40, wrapper_generation="gen", usage_limit_park=True)
-    assert len(connection_starts) == 1
-    assert store.dead_lettered_count(SEAT) == 1
+    model.spawn = scripted
+    serve(store, model, clock, "gen", polls=40)
+    assert len(connection_starts) == 2
+    assert connection_starts[1] - connection_starts[0] == 900
+    assert admission(store)["state"] == "delivery_failed"
 
 
 def test_two_server_errors_then_throttle_notifies_on_third_answer_only(tmp_path, monkeypatch):

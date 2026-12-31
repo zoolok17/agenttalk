@@ -366,24 +366,24 @@ def test_a_probe_of_a_usage_limit_that_meets_an_overload_downgrades_it_and_drops
     assert (rec["notice_key"], rec["notice_routed"], rec["notice_tries"]) == ("rev:1", True, 1)
 
 
-def test_a_probe_that_meets_another_fact_changes_the_kind_and_renews_the_notice(tmp_path):
+def test_a_probe_that_meets_another_fact_changes_the_kind_without_another_notice(tmp_path):
     store, spawner, clock, seen = parked_overloaded(tmp_path)
     assert [n["usage_limit"]["kind"] for n in seen.notices] == ["overloaded"]
     clock.t = float(ledger(store)["wake_epoch"])
     seen = go(store, Spawner(made_up_plain_429()), clock, polls=2, seen=seen)
     rec = ledger(store)
     assert (rec["park_kind"], rec["cooldown_step"], rec["park_rev"], rec["notice_key"]) == ("throttled", 0, 2, "rev:2")
-    assert [n["usage_limit"]["kind"] for n in seen.notices] == ["overloaded", "throttled"]
+    assert [n["usage_limit"]["kind"] for n in seen.notices] == ["overloaded"]
 
 
-def test_an_exhausted_or_routed_notice_never_silences_the_next_kind(tmp_path):
+def test_an_exhausted_or_routed_outage_notice_silences_the_next_outage_kind(tmp_path):
     store, spawner, clock, seen = parked_overloaded(tmp_path)
     data = store.dead_letter_attempts(AGENT)
     data["messages"][head(store).id].update(notice_routed=True, notice_tries=park.NOTICE_MAX_TRIES)
     store._write_attempts(AGENT, data)
     clock.t = float(ledger(store)["wake_epoch"])
     seen = go(store, Spawner(made_up_plain_429()), clock, polls=2, seen=seen)
-    assert seen.notices[-1]["usage_limit"]["kind"] == "throttled"
+    assert [n["usage_limit"]["kind"] for n in seen.notices] == ["overloaded"]
 
 
 def test_a_probe_with_no_fact_closes_the_park_and_the_head_is_driven_normally(tmp_path):

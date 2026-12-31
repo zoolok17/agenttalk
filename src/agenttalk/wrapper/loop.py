@@ -1562,6 +1562,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             outage_memory["notice_tries"] = _safe_int(outage_memory.get("notice_tries")) + 1
             outage_memory["notice_routed"] = change == "routed"
             outage_memory["notice_next_at"] = _now_epoch() + usage_park.NOTICE_RETRY_SECONDS
+        elif change == "reachable":
+            outage_memory.pop("connection_at", None)
         elif change == "clear":
             outage_memory = {}
         if change and (data["messages"] or change == "clear"):
@@ -1618,6 +1620,11 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         kind = usage_park.park_kind(rec)
         outage = kind in (usage_park.KIND_OUTAGE, usage_park.KIND_THROTTLED, usage_park.KIND_OVERLOADED)
         outage_state = _outage_state() if outage else {}
+        if outage_state.get("notice_routed") and not rec.get("notice_routed"):
+            try:
+                store.mark_usage_notice(agent, record.get("id"), routed=True, next_at_epoch=None)
+            except OSError:
+                pass
         if outage and (kind == usage_park.KIND_OUTAGE and _safe_int(outage_state.get("tries")) < 3
                        or outage_state.get("notice_routed")):
             return
@@ -1726,6 +1733,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         if outcome.limit_fact in (usage_park.FACT_OUTAGE, usage_park.FACT_THROTTLED, usage_park.FACT_OVERLOADED):
             _outage_state("failed", continued=usage_probe is not None,
                           reachable=outcome.limit_fact != usage_park.FACT_OUTAGE)
+        elif is_usage and _outage_state():
+            _outage_state("reachable")
         _park_usage_limit(record, rec, idle=True)
 
     def _usage_wait(record: dict) -> tuple[bool, dict | None]:
