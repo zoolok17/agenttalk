@@ -1,0 +1,1 @@
+- **Make status and close messages clearer when information is unavailable (#1405).** Health read failures and unverified checkouts are reported accurately, and comprehension status notes when the scan folder was not recorded.

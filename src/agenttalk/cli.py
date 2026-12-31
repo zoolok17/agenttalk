@@ -1099,13 +1099,18 @@ def _gather_status(store: Store) -> dict:
             )
         cfg_agent = sup_agents.get(a) if isinstance(sup_agents.get(a), dict) else {}
         health_timing = _sup.resolve_health_timing(sup_cfg or {}, cfg_agent)
+        health_errors: list[str] = []
         health = store.read_health(
             a,
             now_epoch=now.timestamp(),
             heartbeat=hb,
             ttl_seconds=health_timing["ttl_seconds"],
             heartbeat_skew_seconds=health_timing["heartbeat_skew_seconds"],
+            read_errors=health_errors,
         )
+        if health_errors:
+            health["warnings"] = health_errors
+            health["reason_code"] = "health_unreadable"
         cursor, cursor_error = store.cursor_unknown(a)
         # Same exclusive-cursor semantics as Store.messages_for/unread_for
         # (`since_id and m.id <= since_id` excluded), just computed against
@@ -2543,6 +2548,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         # self-report; the self-report is demoted to a parenthetical.
         seen += " " + _health_column(dec_state, h_state,
                                      _format_age(h_age) if isinstance(h_age, (int, float)) else None)
+        if "health_unreadable" in h.get("warnings", []):
+            seen += " health record unreadable"
         if dec:
             seen += f" supervisor={dec.get('state', '?')}/{dec.get('action', '?')}"
         lpn = a.get("last_progress_note")
@@ -3867,6 +3874,7 @@ def cmd_comprehension(args: argparse.Namespace) -> int:
         except ComprehensionError as exc:
             sys.stderr.write(f"agenttalk: {exc}\n")
             return 2
+        payload["scanned_folder"] = None  # Scan records contain only a one-way root binding.
         if args.json:
             print(json.dumps(payload, indent=2))
         else:
@@ -3876,6 +3884,7 @@ def cmd_comprehension(args: argparse.Namespace) -> int:
             # never the one actually being reported this call). scan_id
             # is the reported run's own id - the same field `validate`'s
             # human output already prints correctly.
+            print("scanned folder: not recorded")
             print(f"scan_id:  {payload['scan_id']}")
             print(f"status:   {payload['status']}")
             print(f"problems: {payload['problem_count']}")
@@ -5600,8 +5609,9 @@ def cmd_close(args: argparse.Namespace) -> int:
         if getattr(args, "json", False):
             print(json.dumps(record, indent=2))
         else:
+            unclean_label = "could not verify clean" if index_reason else "dirty"
             print(f"opened close {close_id} @ {revision[:12]} ({kind}, "
-                  f"{'unknown' if unknown_cleanliness else ('clean' if clean else 'dirty')}); "
+                  f"{'unknown' if unknown_cleanliness else ('clean' if clean else unclean_label)}); "
                   f"{len(record['required_lenses'])} lens(es), "
                   f"{len(record.get('required_signoffs') or [])} signoff(s)")
         return 0
