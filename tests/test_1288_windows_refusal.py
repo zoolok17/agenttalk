@@ -96,7 +96,7 @@ def _recorded_form(script):
 def test_windows_powershell_exe_recognises_a_single_call():
     command = _recorded_form(CALL + "send --from worker --to nobody -m x").replace("pwsh.exe", "powershell.exe")
     assert run._is_one_agenttalk_call(command) is True
-    assert _classify((command, "failed", 1, UNKNOWN_RECIPIENT[3]))["refusal"]["kind"] == "unknown_recipient"
+    assert _classify((command, "failed", 1, UNKNOWN_RECIPIENT[3]))["refusal"]["kind"] == "unknown_receiver"
 
 
 def test_curly_quote_in_program_path_is_not_a_single_call():
@@ -120,7 +120,7 @@ def _drive(tmp_path, event):
                   "correlation_id": None, "request_id": None, "broadcast_id": None})
 
 
-@pytest.mark.parametrize("event,kind", [(UNKNOWN_RECIPIENT, "unknown_recipient"), (UNKNOWN_NUMBER, "unknown_request")])
+@pytest.mark.parametrize("event,kind", [(UNKNOWN_RECIPIENT, "unknown_receiver"), (UNKNOWN_NUMBER, "unknown_request")])
 def test_recorded_refusal_reaches_the_next_turn(tmp_path, event, kind):
     result = _drive(tmp_path, event)
     assert loop._refused_write(result)["kind"] == kind
@@ -383,7 +383,7 @@ def test_non_windows_forms_can_prove_one_call(command, one):
 
 def test_direct_refusal_and_relay_keep_base_results():
     assert classify("agenttalk send --to nobody -m x", R5_UNKNOWN, 1).get("refusal") is None
-    assert classify("agenttalk send --to nobody -m x", R5_UNKNOWN, 2)["refusal"]["kind"] == "unknown_recipient"
+    assert classify("agenttalk send --to nobody -m x", R5_UNKNOWN, 2)["refusal"]["kind"] == "unknown_receiver"
     assert classify(R5_RELAY, ANSWERED[3], 2)["subtype"] == "operator_question_settled"
 
 

@@ -36,7 +36,7 @@ from agenttalk.wrapper.obligations import (
 QUESTION = "What is 19 * 21?"
 ANSWER = "399"
 SECRET = "the-answer-is-399"  # what a careless agent put in a --meta value; the CLI's error quotes it
-KIND = {"request": "unknown_request", "recipient": "unknown_recipient", "empty": "empty_body", "meta": "malformed_meta"}
+KIND = {"request": "unknown_request", "recipient": "unknown_receiver", "empty": "empty_body", "meta": "malformed_meta"}
 
 
 def _store(tmp_path: Path) -> Store:

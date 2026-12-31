@@ -49,7 +49,7 @@ REFUSAL = "agenttalk: peer agent 'ghost' is not in the project roster ['alpha', 
 @pytest.mark.parametrize(
     ("output", "code", "infra", "rejected", "refusal"),
     [
-        (REFUSAL, 2, True, False, {"command": "send", "kind": "unknown_recipient"}),
+        (REFUSAL, 2, True, False, {"command": "send", "kind": "unknown_receiver"}),
         ("agenttalk reply: --to-id x-1 not found: no validated message", 2, False, True, None),
         ("store busy", 1, True, False, None),
     ],

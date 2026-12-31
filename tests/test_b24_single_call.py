@@ -131,7 +131,7 @@ def test_a_plain_argument_list_is_one_call(command):
     """No shell reads a recorded argument list, so it is one call and an honest refused send keeps its second turn."""
     assert run._is_one_agenttalk_call(command) is True
     output = "agenttalk: peer agent 'nobody' is not in the project roster ['liaison', 'worker'].\n"
-    assert (run.classify_bus_execution(command, output, 2).get("refusal") or {}).get("kind") == "unknown_recipient"
+    assert (run.classify_bus_execution(command, output, 2).get("refusal") or {}).get("kind") == "unknown_receiver"
     assert run.classify_bus_execution(command, output, 1).get("refusal") is None
 
 

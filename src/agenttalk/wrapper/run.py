@@ -1335,7 +1335,7 @@ _CLI_REFUSALS = (
         r"agenttalk: --from names .+, but this turn is running as .+; use --from .+ instead")),
     ("unknown_request", re.compile(r"agenttalk reply: --to-request .+?: no validated message addressed to \S+ ")),
     ("unknown_sender", re.compile(r"agenttalk: (?:self|sender) agent '[^']*' is not in the project roster \[")),
-    ("unknown_recipient", re.compile(r"agenttalk: (?:peer|recipient) agent '[^']*' is not in the project roster \[")),
+    ("unknown_receiver", re.compile(r"agenttalk: (?:peer|recipient) agent '[^']*' is not in the project roster \[")),
     ("unknown_escalation_target", re.compile(
         r"agenttalk: escalation target agent '[^']*' is not in the project roster \[")),
     ("empty_body", re.compile(r"agenttalk (?:reply|send|escalate): empty body \(use -m TEXT")),

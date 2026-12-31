@@ -15,7 +15,7 @@ CAPTURED = json.loads((Path(__file__).parent / "fixtures/1273/refusals.json").re
     "case,kind",
     [
         ("sender", "unknown_sender"),
-        ("peer", "unknown_recipient"),
+        ("peer", "unknown_receiver"),
         ("escalation", "unknown_escalation_target"),
         ("multi", "relay_several_askers"),
         ("single", "relay_operator_question_unnamed"),
@@ -36,7 +36,13 @@ def test_real_refusal_is_classified_and_has_safe_explanation(case, kind):
     if case in ("sender", "peer", "escalation"):
         assert {"sender": "sender", "peer": "receiver", "escalation": "escalation target"}[case] in reason
     if case in ("multi", "single"):
-        assert "relay operator-answer --to-id" in reason
+        assert "relay operator-answer --to-request with the same number and --to-id with the question id" in reason
+
+
+def test_legacy_unknown_recipient_is_role_neutral():
+    facts = {"command": "send", "kind": "unknown_recipient"}
+    assert obligations._refused_write_facts(facts) == facts
+    assert obligations.REFUSED_WRITE_REASONS[facts["kind"]] == "that agent is not in the project roster"
 
 
 def test_unknown_role_stays_unrecognized():

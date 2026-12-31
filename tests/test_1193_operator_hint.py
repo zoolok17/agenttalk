@@ -7,6 +7,7 @@ import pytest
 
 from agenttalk import cli
 from agenttalk.store import Store
+from agenttalk.wrapper import obligations
 from agenttalk.wrapper import recv_api
 from agenttalk.wrapper.prompt import assemble_turn_prompt, operator_question_state
 
@@ -272,11 +273,26 @@ def _several_askers_args(store, capsys, one, two):
     return shlex.split(line.split("   #")[0].strip().removeprefix("agenttalk ")) + ["-m", "yes"], one
 
 
+def _refused_write_hint_args(kind, question):
+    hint = obligations.REFUSED_WRITE_REASONS[kind]
+    recipe = re.search(
+        r"use (relay operator-answer --to-request) with the same number and (--to-id) with the question id", hint
+    )
+    assert recipe, hint
+    return [*shlex.split(recipe.group(1)), "esc-two", recipe.group(2), question.id, "-m", "yes"], question
+
+
 # Every place that prints a relay operator-answer command for a seat, and the question that place is about.
 # The sync hint (JSON thread row, JSON escalation row and text) is about the request's earliest open question;
 # a wrapped turn is about its own question. The dead-letter and parked notices reach the lead as a question and
 # are printed by these same places (test_wrapper_notice_printed_answer_command_works).
 RELAY_COMMAND_PLACES = {
+    "wrapper-relay-several-askers": lambda store, capsys, one, two: _refused_write_hint_args(
+        "relay_several_askers", one
+    ),
+    "wrapper-relay-operator-question-unnamed": lambda store, capsys, one, two: _refused_write_hint_args(
+        "relay_operator_question_unnamed", two
+    ),
     "changed-question-refusal": _changed_question_args,
     "several-askers-refusal": _several_askers_args,
     "two-open-refusal-first": lambda store, capsys, one, two: _two_open_args(store, capsys, one, two, one),
@@ -307,7 +323,10 @@ def test_relay_command_places_are_all_listed():
     # One sync hint (with or without a question to name), the bare-number refusal (#1319),
     # one wrapped-turn command.
     # A new printer must be added to RELAY_COMMAND_PLACES above.
-    assert printers == ["cli.py", "cli.py", "store.py", "threads.py", "wrapper/prompt.py"]
+    assert printers == [
+        "cli.py", "cli.py", "store.py", "threads.py", "wrapper/obligations.py", "wrapper/obligations.py",
+        "wrapper/prompt.py",
+    ]
 
 
 @pytest.mark.parametrize("place", sorted(RELAY_COMMAND_PLACES))
