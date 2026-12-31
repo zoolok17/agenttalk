@@ -57,6 +57,18 @@ def _ask(store: Store, body: str = "?"):
     return store.send(sender="lead", recipient="alpha", kind="question", body=body, meta={"request_id": "r-1"})
 
 
+def _answer(capsys, store: Store) -> None:
+    rc, _, err = _run(capsys, store, "reply", "--from", "alpha", "--to-request", "live", "--kind", "task-response",
+                      "--meta", "status=done", "-m", "done")
+    assert rc == 0, err
+
+
+def _assert_only_a_session_number_is_new(store: Store, before: dict) -> None:
+    after = json.loads(store.config_path.read_text(encoding="utf-8"))
+    store_mod.validate_session_id(after["session_id"])
+    assert after == {**before, "session_id": after["session_id"]}
+
+
 def _refuse(monkeypatch, refused) -> None:
     real = store_mod.os.rename
 
@@ -178,9 +190,9 @@ def test_old_mark_a_mark_of_the_older_form_does_not_claim_that_the_list_changed(
 
 @pytest.mark.parametrize("folder", ["messages", "state"], ids=["first-move", "second-move"])
 @pytest.mark.parametrize("number", ["missing", "null"])
-def test_no_session_number_a_refusal_that_changes_nothing_leaves_the_settings_as_they_were(
+def test_no_session_number_a_refusal_that_moves_nothing_adds_only_a_session_number_to_the_settings(
         tmp_path, capsys, monkeypatch, number, folder):
-    """A number left behind would make work finished before it look like work of another session."""
+    """The number that the reset made up stays in the settings. Nothing else changes, and the open work goes on."""
     store = _team(tmp_path)
     cfg = store.load_config()
     if number == "missing":
@@ -189,18 +201,21 @@ def test_no_session_number_a_refusal_that_changes_nothing_leaves_the_settings_as
         cfg["session_id"] = None
     store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
     _ask(store)
+    store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": "live"})
     mark = _mark(_run(capsys, store, "reset")[2])
     with monkeypatch.context() as patch:
         _refuse(patch, lambda source, target: source.name == folder)
         rc, _, err = _run(capsys, store, "reset", "--seen-list", mark)
     assert rc == 2 and "nothing was changed" in err, err
-    assert not list(store.dir.glob("*.reset-*"))
-    assert json.loads(store.config_path.read_text(encoding="utf-8")) == cfg
+    assert not list(store.dir.glob("*.reset-*")) and not (store.dir / "reset-index.json").exists()
+    _assert_only_a_session_number_is_new(store, cfg)
+    _ask(store, "again")
+    _answer(capsys, store)
 
 
 @pytest.mark.parametrize("earlier", [False, True], ids=["first-reset", "after-a-reset"])
 @pytest.mark.parametrize("number", ["missing", "null", "saved"])
-def test_a_list_that_cannot_be_saved_leaves_the_list_and_the_settings_as_they_were(
+def test_a_list_that_cannot_be_saved_stays_as_it_was_and_the_settings_gain_at_most_a_session_number(
         tmp_path, capsys, monkeypatch, number, earlier):
     """A list that names requests which never moved makes agenttalk look for them in the archive: then a live task
     cannot be answered and a question under a listed number is refused."""
@@ -230,13 +245,41 @@ def test_a_list_that_cannot_be_saved_leaves_the_list_and_the_settings_as_they_we
         patch.setattr(store_mod, "_atomic_write_text", write)
         rc, _, err = _run(capsys, store, "reset", "--seen-list", mark)
     assert rc == 2 and index.name in err, err
-    assert json.loads(store.config_path.read_text(encoding="utf-8")) == cfg
+    if number == "saved":
+        assert json.loads(store.config_path.read_text(encoding="utf-8")) == cfg
+    else:
+        _assert_only_a_session_number_is_new(store, cfg)
     assert (index.read_bytes() if index.exists() else None) == before
     assert not store._reset_asides() and [m.id for m in store.valid_messages()] == [question.id, task.id]
     _ask(store, "again")  # accepted: no PreparedMessageRefused
-    rc, _, err = _run(capsys, store, "reply", "--from", "alpha", "--to-request", "live", "--kind", "task-response",
-                      "--meta", "status=done", "-m", "done")
-    assert rc == 0, err
+    _answer(capsys, store)
+
+
+@pytest.mark.parametrize("number", ["missing", "null", "saved"])
+def test_a_list_write_that_reports_an_error_after_the_new_list_arrived_leaves_the_task_answerable(
+        tmp_path, capsys, monkeypatch, number):
+    store = _team(tmp_path)
+    cfg = store.load_config()
+    if number == "missing":
+        del cfg["session_id"]
+    elif number == "null":
+        cfg["session_id"] = None
+    store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
+    store.send(sender="lead", recipient="alpha", kind="task", body="work", meta={"request_id": "live"})
+    index = store.dir / "reset-index.json"
+    mark = _mark(_run(capsys, store, "reset")[2])
+    real = store_mod._atomic_write_text
+
+    def write(path, *args, **kwargs):
+        real(path, *args, **kwargs)
+        if Path(path) == index:
+            raise OSError(5, "the disk reports an error", str(path))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store_mod, "_atomic_write_text", write)
+        rc, _, err = _run(capsys, store, "reset", "--seen-list", mark)
+    assert rc == 2 and "the disk reports an error" in err and "live" in index.read_text(encoding="utf-8"), err
+    _answer(capsys, store)
 
 
 @pytest.mark.parametrize("earlier", [False, True], ids=["first-reset", "after-a-reset"])
