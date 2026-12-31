@@ -831,6 +831,15 @@ the installer's `--fallback-for`. A wrapped Claude agent therefore checkpoints
 as itself through `AGENTTALK_SELF`; the fallback binds only an interactive
 window that lacks that environment variable.
 
+**Name a second window.** If you open another AI window in a project where the
+lead's hooks are installed, for example to try something out, that window has no
+name either, so its hooks also fall back to the lead. Its work then counts as the
+lead's sign of life, so a stuck lead can look active, and when that window
+shortens its conversation it can replace the lead's saved notes. Before you start
+the second window, give it a name that is not in the team: in PowerShell
+`$env:AGENTTALK_SELF = "visitor"`, in Bash `export AGENTTALK_SELF=visitor`. Its
+hooks then leave no sign of life and no notes for the lead.
+
 The checkpoint's conversation figures (`context.pct`, `limit`, `used` and
 `source`) come from the conversation of whoever runs the save, so they are
 recorded only for a save by the agent itself: `AGENTTALK_SELF` names the
