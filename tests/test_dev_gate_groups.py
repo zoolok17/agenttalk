@@ -158,8 +158,9 @@ def test_378_aggregate_refuses_incomplete_or_changed_group_selection(damage, tmp
         other["group_runs"].pop()
     elif damage == "renamed-file":
         old = groups[0]["selection"][0]
-        renamed = old.replace("test_acceptance.py", "test_renamed.py")
-        check["selection"][0] = renamed
+        renamed = old.replace(".py", "_renamed.py")  # from the name really picked, whatever it is
+        assert renamed != old
+        check["selection"][check["selection"].index(old)] = renamed
         groups[0]["selection"].remove(old)
         groups[1]["selection"].append(renamed)
     elif damage == "overlap":
