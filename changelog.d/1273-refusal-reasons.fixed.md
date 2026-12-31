@@ -1,0 +1,1 @@
+- **Explain refused message and relay commands more accurately (#1273, #1275).** Checked agents can tell which name was unrecognised or which operator question needs an exact ID.

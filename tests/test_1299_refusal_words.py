@@ -56,7 +56,7 @@ CASES = {
     "bad work tag": ([*R, "--to-request", "q-1", "--meta", "work_round=abc", "-m", "x"], REFUSED),
     "wrong reply option": ([*R, "--nope"], REFUSED),
     "option without value": ([*R, "--to-request"], REFUSED),
-    "unknown sender": (["reply", "--from", "zed", "--to-request", "q-1", "-m", "x"], "unknown_recipient"),
+    "unknown sender": (["reply", "--from", "zed", "--to-request", "q-1", "-m", "x"], "unknown_sender"),
     "unknown recipient": (["send", "--from", "beta", "--to", "zed", "-m", "x"], "unknown_recipient"),
     "retired recipient": (["send", "--from", "beta", "--to", "gone", "-m", "x"], REFUSED),
     "retired sender": (["send", "--from", "gone", "--to", "alpha", "-m", "x"], REFUSED),

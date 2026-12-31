@@ -1334,13 +1334,21 @@ _CLI_REFUSALS = (
     ("wrong_acting_name", re.compile(
         r"agenttalk: --from names .+, but this turn is running as .+; use --from .+ instead")),
     ("unknown_request", re.compile(r"agenttalk reply: --to-request .+?: no validated message addressed to \S+ ")),
-    ("unknown_recipient", re.compile(r"agenttalk: [a-z ]+ agent '[^']*' is not in the project roster \[")),
+    ("unknown_sender", re.compile(r"agenttalk: (?:self|sender) agent '[^']*' is not in the project roster \[")),
+    ("unknown_recipient", re.compile(r"agenttalk: (?:peer|recipient) agent '[^']*' is not in the project roster \[")),
+    ("unknown_escalation_target", re.compile(
+        r"agenttalk: escalation target agent '[^']*' is not in the project roster \[")),
     ("empty_body", re.compile(r"agenttalk (?:reply|send|escalate): empty body \(use -m TEXT")),
     ("malformed_meta", re.compile(r"agenttalk: --meta expects key=value, got ")),
     ("operator_question_unnamed", re.compile(
         r"agenttalk reply: --to-request .+?: \d+ (?:operator )?questions are open under this number, so name ")),
     ("several_waiting", re.compile(r"agenttalk reply: --to-request .+?: \d+ agents wait for your answer under ")),
     ("several_askers", re.compile(r"agenttalk reply: --to-request .+?: \d+ agents asked the operator under ")),
+    ("relay_several_askers", re.compile(
+        r"agenttalk relay operator-answer: \d+ agents asked the operator under request id ")),
+    ("relay_operator_question_unnamed", re.compile(
+        r"agenttalk relay operator-answer: --to-request .+?: \d+ operator questions are open under this number, "
+        r"so name ")),
     ("no_typed_work", re.compile(r"agenttalk reply: --to-request .+?: no \S+ under that request_id was sent to ")),
 )
 
@@ -1368,6 +1376,8 @@ def _powershell_script(command: object) -> str | None:
 
 def _cli_refusal(verb: str, refused: bool, output: str) -> dict | None:
     kind = next((kind for kind, known in _CLI_REFUSALS if known.match(output.lstrip())), None)
+    if kind and kind.startswith("relay_") and verb != "relay operator-answer":
+        return None
     return {"command": verb, "kind": kind} if kind and refused else None
 
 
@@ -3604,10 +3614,15 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                     elif ev.type == EventType.TOOL_FINISHED:
                         verb = _bus_command_verb(ev.tool)
                         ignored_relay = active_checked and verb in {"relay operator-answer", "relay operator-command"}
+                        relay_bus = (classify_bus_execution(ev.tool, ev.text, ev.exit_code, ev.raw)
+                                     if ignored_relay else None)
+                        if (relay_bus and (relay_bus.get("refusal") or {}).get("kind")
+                                in {"relay_several_askers", "relay_operator_question_unnamed"}):
+                            ignored_relay = False
                         if verb in _REQUIRED_BUS_WRITE_VERBS and not ignored_relay:
                             sig["bus_action_attempted"] = True
                         bus = (_bus_result(BUS_KIND_OK_OR_NO_SIGNAL, "checked_relay", "") if ignored_relay
-                               else classify_bus_execution(ev.tool, ev.text, ev.exit_code, ev.raw))
+                               else relay_bus or classify_bus_execution(ev.tool, ev.text, ev.exit_code, ev.raw))
                         if bus["kind"] == BUS_KIND_CONFIG_BLOCKED:
                             sig["config_blocked"] = True
                             sig["config_blocked_text"] = bus["summary"]

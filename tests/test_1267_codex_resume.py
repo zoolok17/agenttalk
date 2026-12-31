@@ -42,7 +42,7 @@ def _drive(tmp_path, events, *, resumed=True):
     return drive, record
 
 
-REFUSAL = "agenttalk: send agent 'nobody' is not in the project roster [alpha, beta]"
+REFUSAL = "agenttalk: peer agent 'ghost' is not in the project roster ['alpha', 'beta', 'lead', 'worker']."
 
 
 @pytest.mark.parametrize("resumed", [False, True], ids=["fresh", "resume"])
