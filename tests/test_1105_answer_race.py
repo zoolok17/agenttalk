@@ -13,12 +13,16 @@ from pathlib import Path
 
 import pytest
 
-from agenttalk import signing
+from agenttalk import barrier_advice, signing
 from agenttalk import store as store_mod
 from agenttalk.store import Store
 from test_1069_tagged_reask import _team
 
 RECORDED = Path(__file__).with_name("1105_answer_race_today.json")
+# Keep the full warning check without copying the recovery steps into every recorded race.
+RECOVERY = ("Each damaged file may be a withdrawal (rescind), of this request or of another one: "
+            "look into each, or ask the senders. "
+            + barrier_advice.damaged_barrier_steps("leave new requests to the lead").replace("\n", " "))
 KINDS = {"task-response": ("task", "build", "done"), "review-result": ("review-request", "read", "needs-info")}
 POINTS = ("before_first_read", "after_first_read", "after_own_read", "before_lock")
 CHANGES = (
@@ -61,7 +65,7 @@ class World:
             return iterdir(path)
 
         def heard(text):
-            self.warnings.append(self.plain(text))
+            self.warnings.append(self.plain(text).replace(RECOVERY, "<recovery>"))
             return warn(text)
 
         monkeypatch.setattr(Path, "read_text", guarded_read)

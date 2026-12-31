@@ -34,6 +34,7 @@ from agenttalk import powershell_host as psh
 from agenttalk import printed_commands as pc
 from agenttalk import supervisor_lifecycle
 from agenttalk.store import (
+    _ID_RE,
     _SESSION_ID_RE,
     STORE_SCHEMA_CAPABILITIES,
     NoHardLinks,
@@ -118,7 +119,7 @@ class Report:
         }
 
 
-def run(project_root: Path | None = None) -> Report:
+def run(project_root: Path | None = None, *, settings_file: Path | None = None) -> Report:
     """Run every check and return a structured report.
 
     Both ``agenttalk doctor`` and ``agenttalk doctor --json`` consume
@@ -186,14 +187,25 @@ def run(project_root: Path | None = None) -> Report:
     # overlap, #19), so running these would just re-raise the same
     # ValueError and crash `doctor` instead of returning a report. The init
     # error IS the registry-hygiene finding for that case.
-    if store.initialized() and init_check.status != "error":
-        report.checks.append(_check_operator_facing(store))
+    if init_check.status != "error" and store.initialized():
+        try:
+            report.checks.append(_check_operator_facing(store, settings_file=settings_file))
+        except OSError:
+            report.checks.append(Check(name="operator_facing", status="warn", details="Cannot inspect operator status.",
+                                       fix="Check file access and try again."))
         esc_target = _check_escalation_target(store)
         if esc_target is not None:  # additive: absent for solo/healthy rosters
             report.checks.append(esc_target)
         report.checks.append(_check_identity_registry(store))
         history = _read_history(store)
-        report.checks.append(_check_store_hygiene(store, history))
+        try:
+            report.checks.append(_check_store_hygiene(store, history))
+        except OSError as exc:
+            if exc.filename and Path(exc.filename) != store.messages_dir:
+                raise
+            report.checks.append(Check(name="store_hygiene", status="error",
+                                       details=f"Cannot read message folder {pc.line(str(store.messages_dir))}.",
+                                       fix="Check permissions on the messages folder and try again."))
         deadman_config = _check_deadman_config_source(store)
         if deadman_config is not None:
             report.checks.append(deadman_config)
@@ -232,6 +244,7 @@ def run(project_root: Path | None = None) -> Report:
         if external_gate is not None:
             report.checks.append(external_gate)
         report.checks.append(_check_publication_order(store))
+        report.checks.append(_check_half_finished_sends(store))
         kn_check = _check_knowledge(store)
         if kn_check is not None:  # additive: absent unless a knowledge store exists
             report.checks.append(kn_check)
@@ -423,7 +436,8 @@ def _check_publication_order(store: Store) -> Check:
         return Check(name=name, status="warn",
                      details=f"{len(ids)} ordered message(s) not found: {', '.join(ids[:5])}{more}"
                      + ("; anchor absent" if anchor_missing else ""),
-                     fix="Check a backup; do not edit the order.",
+                     fix="Check a backup; do not edit the order. "
+                         "It may also be a send that never finished; doctor cannot tell which.",
                      data={"missing_count": len(ids), "missing_ids": ids})
     if anchor_missing:
         return Check(name=name, status="warn",
@@ -431,6 +445,56 @@ def _check_publication_order(store: Store) -> Check:
                              "(expected transiently after a crash; the next send re-anchors)",
                      fix="run any send to re-anchor, or investigate if this persists")
     return Check(name=name, status="ok", details="durable order and anchor present")
+
+
+_HALF_FINISHED_PAUSE = 1.0  # seconds between the two looks: a normal send's file lives far shorter (#1220)
+_PENDING_NAME_RE = re.compile(r"\A\.([^.]+)\.[0-9a-f]{32}\.pending\Z")  # exactly what Store.send writes
+
+
+def _half_finished_ids(folder: Path, *, absent_is_empty: bool = False) -> dict[str, str]:
+    """The staged files in ``folder`` by name, each with its message id. Reads names only, never a payload.
+
+    Only a folder that cannot be opened because it is absent can count as empty, and only when asked; any failure
+    after opening (while listing or checking an entry) is raised."""
+    found = {}
+    try:
+        listing = os.scandir(folder)
+    except FileNotFoundError:
+        if absent_is_empty:
+            return found
+        raise
+    with listing as entries:
+        for entry in entries:
+            match = _PENDING_NAME_RE.match(entry.name)
+            if match and _ID_RE.match(match.group(1)) and entry.is_file(follow_symlinks=False):
+                found[entry.name] = match.group(1)
+    return found
+
+
+def _check_half_finished_sends(store: Store) -> Check:
+    """#1220, #1233: staged message files seen at both of two looks. Read-only: no lock, no write, no clean-up.
+
+    Every send has such a file for a moment, so one look alone never warns. A file that stays may be a send that is
+    still running or one that stopped; doctor cannot tell which, and never says that an answer was lost."""
+    name = "half-finished sends"
+    try:
+        first = _half_finished_ids(store.messages_dir, absent_is_empty=True)  # no folder yet: nothing is staged
+        if first:
+            time.sleep(_HALF_FINISHED_PAUSE)
+            first = {n: i for n, i in _half_finished_ids(store.messages_dir).items() if n in first}
+    except OSError as exc:
+        return Check(name=name, status="warn",
+                     details=f"inspection incomplete ({type(exc).__name__}); no conclusion about half-finished sends",
+                     fix="Check that the message folder can be read, then run doctor again.", data={})
+    if not first:
+        return Check(name=name, status="ok", details="nothing half-finished")
+    ids = sorted(first.values())
+    more = f" and {len(ids) - 5} more (doctor --json lists all)" if len(ids) > 5 else ""
+    return Check(name=name, status="warn",
+                 details=f"{len(ids)} message file(s) stayed half-finished during this check: {', '.join(ids[:5])}"
+                         f"{more}; a send may still be running, or it may have stopped",
+                 fix="Before you send again, look at every stored message: agenttalk tail --from-start --timeout 1",
+                 data={"half_finished_count": len(ids), "half_finished_ids": ids})
 
 
 @dataclass(frozen=True)
@@ -707,7 +771,9 @@ def _check_detection_commit_gate(store: Store) -> Check:
     has_warn = has_warn or has_legacy_broadcast
     # The record file is one for all agents; when it cannot be read, a close by hand closes nothing (#1165).
     broken = next((row for row in rows if row.get("ledger_error")), None)
-    damaged = broken and f"{damaged_records_text(store, broken.get('ledger_files'))} ({broken['ledger_error']}); "
+    busy = bool(broken and broken.get("ledger_busy"))  # #1351: the system refused the read; free again soon
+    what = broken and damaged_records_text(store, broken.get("ledger_files"), busy=busy)
+    damaged = broken and (f"{what}; " if busy else f"{what} ({broken['ledger_error']}); ")
     has_warn = has_warn or bool(damaged)
     waiting = [q for row in rows for q in row.get("stuck_questions") or []]
     named = {id(q) for q in waiting[:3]}  # --json keeps them all (#1363)
@@ -734,8 +800,10 @@ def _check_detection_commit_gate(store: Store) -> Check:
         fix=(
             f"repair the operator-owned {POLICY_ENV} snapshot before dispatch"
             if has_error else (
-                "agenttalk does not change the record files; while one cannot be read, "
-                "`agenttalk ack --to-request` closes no thread that has a question"
+                "run `agenttalk doctor` again in a moment" if busy else
+                "agenttalk changes nothing in the record files, on purpose; while one cannot be read, "
+                "`agenttalk ack --to-request` closes no thread that has a question. A good copy can come from a "
+                "backup made with `agenttalk backup`"
                 if damaged else
                 "audit and reset the tripped compliance breaker before paid dispatch"
                 if any(
@@ -1125,6 +1193,8 @@ def _check_powershell_host(store: Store) -> Check:
             record = supervisor_lifecycle.read_selected_host_locked(store)
     except NoHardLinks:
         return Check(name="powershell_host", status="warn", details="not checked: see the hard_links finding")
+    except TimeoutError as exc:
+        return _host_unknown_check(str(exc), "Run agenttalk doctor again when the lock is free.")
     except (OSError, supervisor_lifecycle.SupervisorLifecycleError) as exc:
         message = str(exc)
         fix = psh.INSTALL_REMEDIATION
@@ -1150,7 +1220,7 @@ def _check_powershell_host(store: Store) -> Check:
         return Check(
             name="powershell_host",
             status="error",
-            details=f"PowerShell Core host unavailable: {message}{loops}; task status UNKNOWN",
+            details=f"{psh.HANG_EFFECT} because {message}{loops}. Task status UNKNOWN",
             fix=fix,
             data={"status": "error", "task_status": "unknown"},
         )
@@ -1758,16 +1828,7 @@ def _check_attention_dispositions(store) -> Check | None:
 
 
 def _check_reply_refused(store) -> Check | None:
-    """#162: surface wrapper-refused reply drafts; absent when there are none
-    unresolved. WARN that a freeform reply was written but never published
-    (recoverable via `reply-refusal show` + a manual re-publish), and go to a
-    LOUD ERROR when refusals exist but NO escalation target resolves
-    (operator_facing / sole_lead both unset, or the only resolvable target IS
-    the refusing seat itself) - mirrors `_check_dead_letter`'s own escalation
-    logic exactly, but against the SEPARATE reply-refusals sink (a refused
-    reply is an outbound publish failure, not a poison inbound message - see
-    `reply_refusals.py`'s own module docstring for why the two sinks are not
-    the same thing)."""
+    """Warn about answers not confirmed as sent. Report an error if a sender has nobody else to notify."""
     try:
         from agenttalk import reply_refusals
         items = reply_refusals.list_reply_refusals(store)
@@ -1785,28 +1846,20 @@ def _check_reply_refused(store) -> Check | None:
         f"{pc.meta_text(m.get('_agent'))}/{pc.meta_text(m.get('original_message_id'))} "
         f"(reason={pc.line(str(m.get('reason') or '')[:40])})" for m in unresolved[:5])
     target = store.operator_facing() or store.sole_lead()
-    rr_agents = sorted({m.get("_agent") for m in unresolved if m.get("_agent")})
-    self_only = [a for a in rr_agents if target == a]
+    details = f"{n} answer(s) not confirmed as sent. The saved copies are available for review."
     data = {"count": n, "messages": unresolved}
-    if target is None or self_only:
-        if target is None:
-            why = ("NO escalation target resolves (no operator_facing liaison and no sole "
-                   "lead) - the reply-refusal notice cannot route.")
-        else:
-            why = (f"the only escalation target ({target}) is the refusing agent itself "
-                   f"for {', '.join(self_only)} - an agent cannot escalate to itself, so "
-                   "the notice does not route.")
+    if any(not store.stopped_agent_notice_recipient(m.get("_agent")) for m in unresolved):  # the sender's rule
+        why = ("No liaison or sole lead is set to receive the notice." if target is None
+               else f"{target} cannot notify itself. No other recipient is set.")
         return Check(
             name="reply_refused", status="error",
-            details=f"{n} unresolved reply-refusal(s) but {why} " + summary,
-            fix=("Set a DIFFERENT liaison (`agenttalk roster --set-operator-facing "
-                 "<other-agent>`) or add a second non-refusing lead, then review "
-                 "`agenttalk reply-refusal list`."),
+            details=f"{details} {why} {summary}",
+            fix=("Choose a different liaison with `agenttalk roster set-operator-facing <other-agent>`, "
+                 "then review `agenttalk reply-refusal list`."),
             data=data)
     return Check(
         name="reply_refused", status="warn",
-        details=(f"{n} unresolved reply-refusal(s) (a child wrote a reply, the wrapper's "
-                 f"own publish step refused it, the draft is preserved). {summary}"),
+        details=f"{details} {summary}",
         fix="Review with `agenttalk reply-refusal list`; `reply-refusal show --agent A "
             "--id ID` for the reason, draft path and a re-publish recipe; "
             "`reply-refusal resolve --reason ...` once handled to quiet this warning.",
@@ -2058,10 +2111,23 @@ def _interactive_hook_warning(
     descriptor: str,
     heartbeat_state: str,
     hook_state: str,
+    settings_file: Path = Path(".claude/settings.json"),
+    custom_settings: bool = False,
 ) -> Check:
-    base = f"{descriptor} {heartbeat_state}; pending escalations may sit unread"
+    base = f"{descriptor} {heartbeat_state}; pending escalations may sit unread; checked {pc.line(str(settings_file))}"
+    def install_command(token: str) -> str:
+        template = "agenttalk supervise --install-activity-hook --interactive-for {" + token + "}"
+        if custom_settings:
+            from agenttalk.cli import _shell_word  # the one rule for a quoted word; cli imports this module
+            word = _shell_word(str(settings_file))
+            values = {token: target} | ({} if word else {"p": str(settings_file)})
+            return pc.cmd(template + f" --settings-file {word or '{p}'}", **values,
+                          shown_limit=pc.PATH_SHOWN_MAX_CHARACTERS,
+                          source="is in the selected settings path or the roster")
+        return pc.cmd(template, **{token: target})
+
     interactive_fix = (
-        f"run `{pc.cmd('agenttalk supervise --install-activity-hook --interactive-for {n}', n=target)}` "
+        f"run `{install_command('n')}` "
         f"in the interactive Claude project, or have {pc.meta_text(target)} start listening "
         f"(`{pc.cmd('agenttalk wait --for {n}', n=target)}`)"
     )
@@ -2072,7 +2138,7 @@ def _interactive_hook_warning(
             details=(f"{base}; neutral Claude activity heartbeat hook needs "
                      "AGENTTALK_SELF in this window"),
             fix=(f"{pc.cmd('set AGENTTALK_SELF={t}', t=target)} before launching this window, "
-                 f"or run `{pc.cmd('agenttalk supervise --install-activity-hook --interactive-for {t}', t=target)}`"),
+                 f"or run `{install_command('t')}`"),
         )
     if hook_state == "fallback-other":
         return Check(
@@ -2080,7 +2146,7 @@ def _interactive_hook_warning(
             status="warn",
             details=(f"{base}; Claude activity heartbeat hook is bound to the "
                      "wrong identity"),
-            fix=(f"run `{pc.cmd('agenttalk supervise --install-activity-hook --interactive-for {t}', t=target)}` "
+            fix=(f"run `{install_command('t')}` "
                  f"to bind the hook to {pc.meta_text(target)}"),
         )
     if hook_state == "fallback-matching":
@@ -2097,7 +2163,7 @@ def _interactive_hook_warning(
         return Check(
             name="operator_facing",
             status="warn",
-            details=(f"{base}; .claude/settings.json is unreadable, so doctor "
+            details=(f"{base}; {pc.line(str(settings_file))} is unreadable, so doctor "
                      "could not inspect the heartbeat hook"),
             fix=interactive_fix,
         )
@@ -2109,7 +2175,7 @@ def _interactive_hook_warning(
     )
 
 
-def _check_operator_facing(store: Store) -> Check:
+def _check_operator_facing(store: Store, *, settings_file: Path | None = None) -> Check:
     """Liaison designation health (#18). Advisory routing metadata only —
     diagnostics phrase routing/visibility facts, never enforcement."""
     raw = store.operator_facing_raw()
@@ -2166,7 +2232,8 @@ def _check_operator_facing(store: Store) -> Check:
             status="ok",
             details=f"{descriptor}: active",
         )
-    hook_state = sup.classify_claude_activity_hook_state(store.root, resolved)
+    hook_file = Path(settings_file) if settings_file is not None else store.root / ".claude" / "settings.json"
+    hook_state = sup.classify_claude_activity_hook_state(store.root, resolved, hook_file)
     hb = store.read_heartbeat(resolved)
     if hb is None:
         # Never listened (or an unreadable/corrupt heartbeat — read_heartbeat
@@ -2179,6 +2246,8 @@ def _check_operator_facing(store: Store) -> Check:
             heartbeat_state=("is configured but has never listened "
                              "(no readable heartbeat)"),
             hook_state=hook_state,
+            settings_file=hook_file,
+            custom_settings=settings_file is not None,
         )
     age = (datetime.now(timezone.utc) - hb).total_seconds()
     if age > 300:  # same 5-min rule as the heartbeat checks
@@ -2187,6 +2256,8 @@ def _check_operator_facing(store: Store) -> Check:
             descriptor=descriptor,
             heartbeat_state=f"last seen {int(age)}s ago",
             hook_state=hook_state,
+            settings_file=hook_file,
+            custom_settings=settings_file is not None,
         )
     return Check(
         name="operator_facing",
@@ -2452,7 +2523,11 @@ def _check_deadman_config_source(store: Store) -> Check | None:
 
 
 def _check_init(store: Store) -> Check:
-    if not store.initialized():
+    try:
+        initialized = store._init_config_exists()
+    except OSError as exc:
+        return Check(name="store.initialized", status="error", details=str(exc), fix="check rights first")
+    if not initialized:
         # `agenttalk init` refuses to start a team folder inside another one (two teams at different depths talk
         # past each other), so the init advice below would be refused there: name the folder above instead.
         above = find_stores_upward(store.root.parent)
@@ -2485,12 +2560,7 @@ def _check_init(store: Store) -> Check:
             state = "bare"  # a .agenttalk folder with no config.json
             try:
                 parent = Store(above[0])
-                try:
-                    parent.config_path.stat()
-                except (FileNotFoundError, NotADirectoryError):
-                    has_config = False
-                else:
-                    has_config = True
+                has_config = parent._init_config_exists()
             except OSError:  # the reason is not repeated: it is the system's wording, and may carry a path
                 state = "not examined"
             else:
@@ -2556,7 +2626,9 @@ def _check_init(store: Store) -> Check:
         )
     try:
         cfg = store.load_config()
-    except (ValueError, OSError) as e:
+    except OSError as e:
+        return Check(name="store.initialized", status="error", details=str(e), fix="check rights first")
+    except ValueError as e:
         return Check(
             name="store.initialized",
             status="error",

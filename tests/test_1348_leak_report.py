@@ -139,6 +139,19 @@ def test_a_skipped_package_names_the_package_without_saving_its_reason(tmp_path,
     assert "skipped 1 package(s): skipped-package" in screen and "skipped-package" in summary
 
 
+@pytest.mark.parametrize("report", [
+    # The earlier input form (#1356): no longer a report that can be read in full.
+    {"vulnerabilities": [{"id": "PY-1", "description": f"leaks {SECRET}"}]},
+    {"dependencies": [{"name": "libx", "version": "1", "vulns": [{"id": "PY-1", "description": f"leaks {SECRET}"}]},
+                      {"name": "skipped-package", "skip_reason": SECRET}], "fixes": []},
+], ids=["earlier-form", "package-skipped"])
+def test_a_pip_audit_finding_blocks_even_when_its_report_is_incomplete(tmp_path, capsys, no_scanners, report):
+    _, _, artifact = scan(tmp_path, capsys, **{"pip-audit": (json.dumps(report), "", 1)})
+    assert [f["blocking"] for f in artifact["findings"] if f["tool_id"] == "pip-audit"] == [True]
+    assert status(artifact, "pip-audit") == ["error-optional-tool"]
+    assert "SECURE: blocking finding present" in artifact["attestation"]["reasons"]
+
+
 @pytest.mark.parametrize("tool", sorted(assurance.SECURITY_TOOLS))
 @pytest.mark.parametrize("ending", ["found", "failed", "timed out"])
 def test_nothing_a_security_scanner_prints_is_saved_or_shown(tmp_path, capsys, no_scanners, tool, ending):

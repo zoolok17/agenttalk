@@ -329,7 +329,7 @@ def test_gateway_cli_runtime_rebind_final_probe_copy_failure_is_named_unknown(
 
 
 @pytest.mark.parametrize(
-    ("error_factory", "reason", "expected_rc"),
+    ("error_factory", "reason", "expected_rc", "advice"),
     [
         (
             lambda path: ovh_gateway_service.GatewayLifecycleContended(
@@ -345,13 +345,26 @@ def test_gateway_cli_runtime_rebind_final_probe_copy_failure_is_named_unknown(
             ),
             "gateway_lifecycle_contended",
             2,
+            None,
         ),
         (
             lambda path: ovh_gateway_service.GatewayLifecycleUnknown(
-                ovh_gateway_service.LifecycleLockUnknown(path, "metadata is corrupt")
+                ovh_gateway_service.LifecycleLockUnknown(
+                    path, "another lifecycle operation may be starting or finishing, "
+                    "or the lock information may be unreadable"
+                )
             ),
             "gateway_lifecycle_unknown",
             3,
+            "wait",
+        ),
+        (
+            lambda path: ovh_gateway_service.GatewayLifecycleUnknown(
+                ovh_gateway_service.LifecycleLockUnknown(path, "lock metadata is corrupt or unreadable", recovery=True)
+            ),
+            "gateway_lifecycle_unknown",
+            3,
+            "remove",
         ),
     ],
 )
@@ -362,6 +375,7 @@ def test_gateway_cli_runtime_rebind_surfaces_typed_lifecycle_refusal(
     error_factory,
     reason,
     expected_rc,
+    advice,
 ) -> None:
     root = tmp_path / "project"
     Store(root).init(["lead"])
@@ -390,6 +404,15 @@ def test_gateway_cli_runtime_rebind_surfaces_typed_lifecycle_refusal(
     assert output.err.startswith(
         f"agenttalk gateway runtime-rebind: {reason}: "
     )
+    if advice is None:
+        return
+    lock = str(root / ".agenttalk" / "gateway" / "lifecycle.lock")
+    if advice == "remove":  # a damaged lock: name it, and remove it only when nothing runs
+        assert f"if no lifecycle operation is running, remove the lock file {lock} and retry" in output.err
+    else:  # a lock that is changing hands: wait, never remove
+        assert "another lifecycle operation may be starting or finishing" in output.err
+        assert "wait for any lifecycle operation to finish, then retry" in output.err
+        assert "remove" not in output.err and lock not in output.err
 
 
 def test_gateway_cli_rejects_caller_supplied_actual_reconciliation(

@@ -557,7 +557,7 @@ def test_committed_pytest_timeout_has_wheel_leg_headroom() -> None:
     # fast source legs (~9min) and the slow wheel legs (isolated venv + install +
     # full suite, ~30min on loaded Windows runners). At 1800s the wheel leg hit the
     # cap at ~92-99% and forced multi-cycle CI rerun loops. Keep generous headroom
-    # so it cannot silently regress; the CI job allows 90 minutes on Linux and 120 on macOS.
+    # so it cannot silently regress; the CI job allows 90 minutes on Linux and 150 on macOS.
     manifest = _manifest()
     assert manifest["checks"]["pytest"]["timeout_seconds"] >= 2400
 
@@ -1844,19 +1844,23 @@ def test_external_gate_paths_cannot_enter_candidate_or_store(tmp_path: Path) -> 
 
 
 _DURATIONS_ARGS = ["-q", "-rs", "--durations=0", "--durations-min=0"]
+_TRACE_ARGS = ["-o", "faulthandler_timeout=900"]
+_GATE_PYTEST_ARGS = _DURATIONS_ARGS + _TRACE_ARGS
 
 
 def test_committed_pytest_args_add_per_test_durations_and_keep_skip_reasons() -> None:
     """#378 / #234: every pytest run prints every test's setup, call and teardown time into
     the existing, already-bound log; -q and -rs stay as they were."""
     manifest = dev_gate.validate_manifest(_manifest())
-    assert manifest["checks"]["pytest"]["args"] == _DURATIONS_ARGS
+    assert manifest["checks"]["pytest"]["args"] == _GATE_PYTEST_ARGS
 
 
 @pytest.mark.parametrize("args", [
-    ["-q", "-rs"], ["-q", "-rs", "--durations=0"], ["-q", "--durations=0", "--durations-min=0"],
+    ["-q", "-rs", *_TRACE_ARGS], ["-q", "-rs", "--durations=0", *_TRACE_ARGS],
+    ["-q", "--durations=0", "--durations-min=0", *_TRACE_ARGS],
+    _DURATIONS_ARGS,
 ])
-def test_manifest_rejects_pytest_args_without_the_timing_or_skip_flags(args: list[str]) -> None:
+def test_manifest_rejects_pytest_args_missing_required_diagnostics(args: list[str]) -> None:
     manifest = _manifest()
     manifest["checks"]["pytest"]["args"] = args
     with pytest.raises(dev_gate.GateBlock, match="manifest_floor_weakened"):
@@ -1951,7 +1955,7 @@ def test_run_pytest_mode_uses_the_windows_limit_only_on_windows(
     assert calls[-1]["timeout_note"] == dev_gate.PYTEST_DURATIONS_UNAVAILABLE
     argv = list(calls[-1]["argv"])
     start = argv.index("-q")
-    assert argv[start:start + 4] == _DURATIONS_ARGS
+    assert argv[start:start + len(_GATE_PYTEST_ARGS)] == _GATE_PYTEST_ARGS
 
 
 def _many_tests_file(tmp_path: Path, count: int) -> Path:
@@ -1994,6 +1998,72 @@ def test_real_pytest_durations_keep_the_final_result_line_in_the_diagnostic_tail
     assert log.index("slowest durations") < log.index("SKIPPED [1]") < log.rindex(last)
 
 
+def _short_trace_args() -> list[str]:
+    args = _manifest()["checks"]["pytest"]["args"]
+    return [arg.replace("faulthandler_timeout=900", "faulthandler_timeout=0.5") for arg in args]
+
+
+def _bundled_pytest_log(tmp_path: Path, outcome: dev_gate.CommandOutcome, *, grouped: bool) -> str:
+    """Put the real log in a sample run and read the copy saved with the evidence."""
+    manifest = _manifest()
+    artifact = _leg_artifact(manifest, "windows/3.10" if grouped else "linux/3.10")
+    _write_check_logs(artifact, tmp_path / "other-logs")
+    check = next(c for c in artifact["checks"] if c["id"] == "pytest-source-py310")
+    record = check["group_runs"][0] if grouped else check
+    record["log"] = {"path": str(outcome.log_path), "sha256": dev_gate.sha256_bytes(outcome.log_path.read_bytes())}
+    if outcome.status == "timeout":
+        record.update(status="timeout", exit_code=None)
+        check.update(dev_gate._change_record_failure(check, "pytest_group_failed", outcome.diagnostic))
+        artifact.update(verdict="block", blockers=dev_gate._blockers_for_checks(artifact["checks"]))
+        artifact["summary"].update(passed=len(artifact["checks"]) - 1, blocked=1)
+    evidence = tmp_path / "bundle" / "dev-gate-evidence.json"
+    dev_gate.write_run_evidence(evidence, artifact, manifest)
+    return (evidence.parent / record["log"]["artifact_path"]).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("parallel", [False, True], ids=["group", "xdist"])
+@pytest.mark.parametrize("trace", [False, True], ids=["below-limit", "over-limit"])
+def test_gate_log_keeps_thread_locations_and_test_results(tmp_path: Path, parallel: bool, trace: bool) -> None:
+    """A long test reports where both threads are waiting, then finishes normally."""
+    (tmp_path / "test_pause.py").write_text(
+        "import threading, time\n"
+        "def helper():\n"
+        "    time.sleep(1.5)\n"
+        "def test_pause():\n"
+        "    thread = threading.Thread(target=helper)\n"
+        "    thread.start()\n"
+        "    time.sleep(1.5)\n"
+        "    thread.join()\n",
+        encoding="utf-8",
+    )
+    spec = _manifest()["checks"]["pytest"]
+    args = _short_trace_args() if trace else spec["args"]
+    args.extend(["-p", "no:cacheprovider", "--basetemp", str(tmp_path / "temp")])
+    if parallel:
+        argv = dev_gate.isolated_tool_argv(
+            sys.executable, "pytest", *args, *spec["posix_parallel_args"], "test_pause.py",
+        )
+    else:
+        argv = [sys.executable, "-I", "-c", dev_gate._ISOLATED_PYTEST_GROUP_LAUNCHER, "pytest", "",
+                str(tmp_path / "selection.json"), *args, "test_pause.py"]
+    outcome = dev_gate.run_command(
+        check_id="pytest-source-py310", argv=argv, cwd=tmp_path, env=dev_gate._base_env(tmp_path),
+        timeout_seconds=60, logs_dir=tmp_path / "logs",
+    )
+    assert outcome.status == "pass", outcome.diagnostic
+    log = _bundled_pytest_log(tmp_path, outcome, grouped=not parallel)
+    if trace:
+        assert "Timeout (" in log
+        assert 'test_pause.py", line 7 in test_pause' in log
+        assert 'test_pause.py", line 3 in helper' in log
+    else:
+        assert "Timeout (" not in log and "most recent call first" not in log
+    phases = re.findall(r"^(\d+\.\d+)s (\w+) +test_pause\.py::test_pause$", log, re.M)
+    assert sorted(phase for _, phase in phases) == ["call", "setup", "teardown"]
+    assert next(float(seconds) for seconds, phase in phases if phase == "call") >= 1.5
+    assert re.search(r"1 passed in ", outcome.diagnostic.splitlines()[-1])
+
+
 def test_timed_out_pytest_run_states_its_durations_are_unavailable(tmp_path: Path) -> None:
     """A pytest run killed by its time limit never prints durations; the log and the
     diagnostic say they are unavailable, so nothing can read the run as zero seconds."""
@@ -2001,14 +2071,15 @@ def test_timed_out_pytest_run_states_its_durations_are_unavailable(tmp_path: Pat
     test_file.write_text("import time\ndef test_sleeps():\n    time.sleep(60)\n", encoding="utf-8")
     outcome = dev_gate.run_command(
         check_id="pytest-source-py310",
-        argv=[sys.executable, "-m", "pytest", *_manifest()["checks"]["pytest"]["args"],
+        argv=[sys.executable, "-m", "pytest", *_short_trace_args(),
               "-p", "no:cacheprovider", str(test_file)],
         cwd=tmp_path, env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
         timeout_seconds=5, logs_dir=tmp_path / "logs",
         timeout_note=dev_gate.PYTEST_DURATIONS_UNAVAILABLE,
     )
     assert outcome.status == "timeout"
-    log = outcome.log_path.read_text(encoding="utf-8")
+    log = _bundled_pytest_log(tmp_path, outcome, grouped=True)
+    assert 'test_slow.py", line 3 in test_sleeps' in log
     assert "slowest durations" not in log
     assert log.rstrip("\n").endswith(dev_gate.PYTEST_DURATIONS_UNAVAILABLE)
     assert "timed out after 5s" in log

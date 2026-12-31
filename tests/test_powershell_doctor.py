@@ -4,12 +4,16 @@ import contextlib
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
+
+from agenttalk import cli
 from agenttalk import doctor
 from agenttalk import powershell_host as psh
 from agenttalk import supervisor as sup
 from agenttalk import supervisor_lifecycle as lifecycle
-from agenttalk.store import Store
+from agenttalk.store import LockContention, Store
 
 
 PWSH = r"C:\Program Files\PowerShell\7\pwsh.exe"
@@ -175,6 +179,7 @@ def test_doctor_host_warning_and_task_mismatch_are_durable_in_data(
     assert check.status == "error"
     assert check.data["warning"] and "end-of-life" in check.data["warning"]
     assert check.data["task_status"] == "mismatch"
+    assert "hangs" not in check.details
     assert "-Action stop" in check.fix
     assert "--refresh-scripts" in check.fix
 
@@ -195,3 +200,50 @@ def test_doctor_without_selection_reports_task_unknown(
     assert check.status == "error"
     assert check.data["task_status"] == "unknown"
     assert "select-pwsh" in check.fix
+
+
+@pytest.mark.parametrize("command", ["doctor", "status", "status --json"])
+@pytest.mark.parametrize("problem", ["missing", "config only", "loop only", "damaged", "invalid source", "busy"])
+def test_powershell_hang_advice_requires_a_bad_choice(tmp_path, monkeypatch, capsys, command, problem):
+    store = _store(tmp_path)
+    monkeypatch.setattr(doctor.sys, "platform", "win32")
+    monkeypatch.setattr(cli, "os", SimpleNamespace(**{**vars(cli.os), "name": "nt"}))
+    monkeypatch.setattr(doctor, "_found_pwsh_fix", lambda: "")
+    path = store.dir / psh.SELECTION_FILENAME
+    if problem in ("loop only", "busy"):
+        store.health_path("worker").write_text('{"cli":"codex","mode":"wrapper-loop"}', encoding="utf-8")
+    elif problem == "config only":
+        (store.dir / "supervisor.json").write_text("{}", encoding="utf-8")
+    elif problem == "missing":
+        (store.dir / "supervisor.ps1").touch()
+    elif problem == "invalid source":
+        record = {k: v for k, v in _record(store).items() if not k.startswith("_")}
+        record["source"] = []
+        path.write_text(json.dumps(record), encoding="utf-8")
+    else:
+        path.write_text("{", encoding="utf-8")
+    if problem == "busy":
+
+        def busy(self, *, timeout=10.0):
+            assert timeout == (10.0 if command == "doctor" else 1.0)
+            raise LockContention("busy")
+
+        monkeypatch.setattr(Store, "_powershell_selection_lock", busy)
+
+    if command == "doctor":
+        check = doctor._check_powershell_host(store)
+        text = f"{check.details} {check.fix}"
+    else:
+        assert cli.cmd_status(SimpleNamespace(root=tmp_path, json=command == "status --json")) == 0
+        text = capsys.readouterr().out
+        if command == "status --json":
+            text = json.loads(text)["powershell_host"]["warning"]
+    if problem == "busy":
+        assert "busy" in text and "hangs" not in text and "--select-pwsh" not in text
+        if command != "doctor":
+            assert "The PowerShell selection lock was busy. Run agenttalk status again." in text
+    else:
+        assert "A Codex agent that hangs is not stopped automatically because " in text
+        if problem in ("missing", "loop only", "config only"):
+            assert "because no PowerShell host is selected" in text
+        assert "agenttalk supervise --select-pwsh" in text

@@ -79,8 +79,8 @@ the answer:
   before you act on it. The scoped wait waits for the answer if it has not come
   yet, prints it, and leaves it marked unread: `status` and `threads` keep
   reporting it. `python -I -m agenttalk threads --for "$SELF"` only shows which of your
-  questions have an answer waiting (a `REPLY-WAITING` row), not the answer
-  itself. Do not drain just to clear that mark: `drain` consumes every unread
+  questions have a message waiting (a `REPLY-WAITING` row), not the message
+  itself; it may be a signal rather than an answer. Do not drain just to clear that mark: `drain` consumes every unread
   message, not only this answer.
 - Inside a managed wrapper turn (`AGENTTALK_WRAPPER_GENERATION` is set): send
   the question with `--await-reply` and end your turn. The wrapper brings the

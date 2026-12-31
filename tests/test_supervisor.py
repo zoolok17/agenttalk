@@ -15,7 +15,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -30,6 +29,7 @@ from agenttalk import (
     checkpoint,
     cli,
     ephemeral as eph,
+    git_job,
     health as hm,
     launch_admission,
     store as store_mod,
@@ -37,10 +37,69 @@ from agenttalk import (
     wrapper_runtime as wrt,
 )
 from agenttalk.store import Store, _process_alive
+from process_test_helpers import HELPER_LIFETIME, ask_wait_report, ask_wait_report_for_pid_file, wait_for_leave_lines
 
 
 def _run(argv: list[str], root: Path) -> int:
     return cli.main(["--root", str(root), *argv])
+
+
+def _launched_agent_source(lifetime: float = HELPER_LIFETIME) -> str:
+    """The agent the launch test's supervisor starts: it logs its number, then waits for the stop file, and ends by
+    itself after `lifetime` seconds even if the stop file never comes (#859: it is asked to leave, never stopped)."""
+    return "\n".join([
+        "import os",
+        "import time",
+        "from pathlib import Path",
+        "launch_log = Path(os.environ['AGENTTALK_TEST_LAUNCH_LOG'])",
+        "with launch_log.open('a', encoding='utf-8') as stream:",
+        "    stream.write(f'{os.getpid()}\\n')",
+        "stop = Path(os.environ['AGENTTALK_TEST_STOP'])",
+        *wait_for_leave_lines("stop", lifetime=lifetime),
+        "",
+    ])
+
+
+def _pipe_closure_child_source(pid_path: Path, stop_path: Path, lifetime: float = HELPER_LIFETIME) -> str:
+    """The child of the pipe-closure test: it writes its number and one line to each stream, then waits for the stop
+    file, and ends by itself after `lifetime` seconds even if the stop file never comes (#859)."""
+    return "\n".join([
+        "import os",
+        "import sys",
+        "import time",
+        "from pathlib import Path",
+        f"Path({str(pid_path)!r}).write_text(str(os.getpid()) + chr(10), encoding='utf-8')",
+        "print('PIPE-CLOSURE-STDOUT', flush=True)",
+        "print('PIPE-CLOSURE-STDERR', file=sys.stderr, flush=True)",
+        f"stop = Path({str(stop_path)!r})",
+        *wait_for_leave_lines("stop", lifetime=lifetime),
+    ])
+
+
+@pytest.mark.parametrize("helper", ["launched-agent", "pipe-closure-child"])
+def test_859_a_supervisor_helper_that_misses_its_stop_file_still_ends_within_its_cap(tmp_path: Path, helper) -> None:
+    # The two supervisor helpers that are only asked to leave: the real source, with only its cap shortened to half a
+    # second, and a stop file that never comes. Each must still end by itself.
+    stop = tmp_path / "stop-never-written"
+    if helper == "launched-agent":
+        default, code = _launched_agent_source(), _launched_agent_source(lifetime=0.5)
+        launches = str(tmp_path / "launches.txt")
+        env = {**os.environ, "AGENTTALK_TEST_LAUNCH_LOG": launches, "AGENTTALK_TEST_STOP": str(stop)}
+    else:
+        pid_path = tmp_path / "pid.txt"
+        default, code = _pipe_closure_child_source(pid_path, stop), _pipe_closure_child_source(pid_path, stop, 0.5)
+        env = None
+    assert f"range({round(HELPER_LIFETIME / 0.02)})" in default  # the real tests use the full cap of about 120 s
+    child = subprocess.Popen(
+        [sys.executable, "-c", code], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    )
+    try:
+        assert child.wait(timeout=30) == 0
+    finally:
+        if child.poll() is None:
+            child.kill()  # the test's own process object, which the rule allows, and only after a failure
+            child.wait(timeout=30)
+    assert not stop.exists()
 
 
 def _wrapper_log_agent_dir(name: str) -> str:
@@ -4006,6 +4065,32 @@ def test_install_activity_hook_repairs_managed_hook_types(
     assert settings.read_text(encoding="utf-8") == repaired
 
 
+@pytest.mark.parametrize("content", ["{broken", "[]"], ids=["not-json", "not-an-object"])
+@pytest.mark.parametrize(
+    ("flag", "name"),
+    [([], ".claude/settings.json"), (["--codex-only"], ".codex/hooks.json")],
+    ids=["claude", "codex"],
+)
+def test_install_activity_hook_fails_and_names_a_settings_file_it_cannot_read(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture,
+    flag: list[str],
+    name: str,
+    content: str,
+) -> None:
+    s = _team(tmp_path)
+    settings = s.root / name
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(content, encoding="utf-8")
+
+    assert _run(["supervise", "--install-activity-hook", *flag], tmp_path) == 1
+
+    err = capsys.readouterr().err
+    assert f"repair {settings}, which cannot be read" in err
+    assert ("or name another file with --settings-file" in err) == (not flag)
+    assert settings.read_text(encoding="utf-8") == content
+
+
 def test_claude_hook_snippet_includes_all_managed_hooks() -> None:
     hooks = json.loads(sup.claude_hook_snippet())["hooks"]
 
@@ -5160,7 +5245,20 @@ def _wait_for_live_supervisor(
     pytest.fail(f"timed out waiting for live supervisor; log={log!r}")
 
 
-def _stop_live_supervisor(proc: subprocess.Popen) -> None:
+def _stop_live_supervisor(proc: subprocess.Popen, job: git_job.GitJob | None = None) -> None:
+    if job is not None:  # #697: end the host and all it started (its plan run), so nothing keeps the log open
+        try:
+            if not job.stop():
+                proc.kill()
+            proc.wait(timeout=10)
+            left = job.count_after_stop(git_job.Deadline())
+        except BaseException as exc:
+            if not (job.close() or job.close()) and isinstance(exc, Exception):  # keep this error, say what stays open
+                raise AssertionError(f"the live supervisor's job could not be closed either, after {exc!r}") from exc
+            raise
+        closed = job.close() or job.close()  # one more try: close keeps the handle when it fails
+        assert left == 0 and closed, f"the live supervisor's job after its stop: running {left}, closed {closed}"
+        return
     if proc.poll() is not None:
         return
     proc.terminate()
@@ -5207,7 +5305,7 @@ def _replace_text_when_unlocked(path: Path, text: str, *, timeout: float = 5) ->
 def _start_live_generated_supervisor(
     tmp_path: Path,
     shell: str,
-) -> tuple[Store, subprocess.Popen, object, Path]:
+) -> tuple[Store, subprocess.Popen, git_job.GitJob | None, object, Path]:
     store = _team(tmp_path)
     store.set_role("lead", "lead")
     (store.dir / "supervisor.json").write_text(
@@ -5217,34 +5315,37 @@ def _start_live_generated_supervisor(
     assert _init_checkout_supervisor(tmp_path) == 0
     _select_test_powershell(tmp_path, shell)
     log_path = tmp_path / "live-supervisor.log"
+    cmd = [shell, "-NoProfile", "-File", str(store.dir / "supervisor.ps1")]
+    options = {"stderr": subprocess.STDOUT, "text": True, "cwd": str(tmp_path), "env": _checkout_runtime_env()}
     log_handle = log_path.open("w", encoding="utf-8")
-    proc = subprocess.Popen(
-        [shell, "-NoProfile", "-File", str(store.dir / "supervisor.ps1")],
-        stdout=log_handle,
-        stderr=subprocess.STDOUT,
-        text=True,
-        cwd=str(tmp_path),
-        env=_checkout_runtime_env(),
-    )
-    return store, proc, log_handle, log_path
+    try:
+        if os.name == "nt":  # #697: in a job of its own from its first instruction, so its teardown ends the whole tree
+            proc, job = git_job.start_in_job(cmd, stdout=log_handle, **options)  # it ends what it started if it raises
+        else:
+            proc, job = subprocess.Popen(cmd, stdout=log_handle, **options), None
+    except BaseException:
+        log_handle.close()
+        raise
+    return store, proc, job, log_handle, log_path
 
 
 @pytest.mark.source_layout
+@pytest.mark.real_git_job
 def test_generated_ps1_holds_malformed_config_poll_until_refresh_recovers(
     tmp_path: Path,
 ) -> None:
     shell = _pick_powershell()
     if not shell:
         return
-    store, proc, log_handle, log_path = _start_live_generated_supervisor(
+    store, proc, job, log_handle, log_path = _start_live_generated_supervisor(
         tmp_path,
         shell,
     )
     state_path = store.dir / "supervisor-state.json"
     warning = "supervisor.json refresh failed; holding this poll"
     config_path = store.dir / "supervisor.json"
-    valid_config = config_path.read_text(encoding="utf-8")
     try:
+        valid_config = config_path.read_text(encoding="utf-8")
         _wait_for_live_supervisor(
             proc,
             log_path,
@@ -5275,16 +5376,19 @@ def test_generated_ps1_holds_malformed_config_poll_until_refresh_recovers(
             lambda: _state_has_agent(state_path, "lead"),
         )
     finally:
-        _stop_live_supervisor(proc)
-        log_handle.close()
+        try:
+            _stop_live_supervisor(proc, job)
+        finally:
+            log_handle.close()
 
 
 @pytest.mark.source_layout
+@pytest.mark.real_git_job
 def test_generated_ps1_hot_adds_agent_across_live_polls(tmp_path: Path) -> None:
     shell = _pick_powershell()
     if not shell:
         return
-    store, proc, log_handle, log_path = _start_live_generated_supervisor(
+    store, proc, job, log_handle, log_path = _start_live_generated_supervisor(
         tmp_path,
         shell,
     )
@@ -5313,8 +5417,10 @@ def test_generated_ps1_hot_adds_agent_across_live_polls(tmp_path: Path) -> None:
         state = json.loads(state_path.read_text(encoding="utf-8-sig"))
         assert state["agents"]["hot-added"]["pid_alive"] is False
     finally:
-        _stop_live_supervisor(proc)
-        log_handle.close()
+        try:
+            _stop_live_supervisor(proc, job)
+        finally:
+            log_handle.close()
 
 
 @pytest.mark.source_layout
@@ -5794,7 +5900,8 @@ def test_spawned_launch_is_not_acknowledged_when_record_launch_cannot_commit(
         "  }",
         "} finally {",
         "  $lock.Dispose()",
-        "  Stop-Process -Id $child.Id -Force -ErrorAction SilentlyContinue",
+        # #859: through the process object Start-Process returned, never by its number.
+        "  if ($child -and -not $child.HasExited) { $child.Kill() }",
         "}",
         "@{ recorded = [bool]$recorded; marker_present = (Test-Path $MarkerPath) } | "
         "ConvertTo-Json | Set-Content $ResultPath -Encoding utf8",
@@ -5841,18 +5948,7 @@ def test_generated_ps1_two_polls_do_not_duplicate_launch_after_postspawn_content
     stop_path = tmp_path / "postspawn-stop.txt"
     fake_modules = tmp_path / "fake-launch-modules"
     fake_modules.mkdir()
-    child_source = "\n".join([
-        "import os",
-        "import time",
-        "from pathlib import Path",
-        "launch_log = Path(os.environ['AGENTTALK_TEST_LAUNCH_LOG'])",
-        "with launch_log.open('a', encoding='utf-8') as stream:",
-        "    stream.write(f'{os.getpid()}\\n')",
-        "stop = Path(os.environ['AGENTTALK_TEST_STOP'])",
-        "while not stop.exists():",
-        "    time.sleep(0.02)",
-        "",
-    ])
+    child_source = _launched_agent_source()
     (fake_modules / "legacy_agent.py").write_text(child_source, encoding="utf-8")
     fake_agenttalk = fake_modules / "agenttalk"
     fake_agenttalk.mkdir()
@@ -6054,17 +6150,9 @@ def test_generated_ps1_two_polls_do_not_duplicate_launch_after_postspawn_content
                 for line in launch_log.read_text(encoding="utf-8").splitlines()
                 if line.strip()
             ]
-        for pid in set(launched_pids):
-            subprocess.run(
-                [
-                    shell, "-NoProfile", "-Command",
-                    f"Wait-Process -Id {pid} -Timeout 5 -ErrorAction SilentlyContinue; "
-                    f"Stop-Process -Id {pid} -Force -ErrorAction SilentlyContinue",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
+        # #859: the launched agents are known only by the numbers in the launch log, so they are asked to leave (the
+        # stop file above) and waited for, never stopped; one that has not left is reported.
+        ask_wait_report(set(launched_pids), stop_path)
 
 
 def test_ps_state_helpers_recover_backup_and_refuse_two_corrupt_copies(tmp_path: Path) -> None:
@@ -8376,18 +8464,7 @@ def test_ps_wrapper_redirect_closes_supervisor_capture_pipes_before_child_exit(
     stop_path = tmp_path / "stop"
     pid_path = tmp_path / "child-pid.txt"
     result_path = tmp_path / "launch-result.json"
-    code = "\n".join([
-        "import os",
-        "import sys",
-        "import time",
-        "from pathlib import Path",
-        f"Path({str(pid_path)!r}).write_text(str(os.getpid()), encoding='utf-8')",
-        "print('PIPE-CLOSURE-STDOUT', flush=True)",
-        "print('PIPE-CLOSURE-STDERR', file=sys.stderr, flush=True)",
-        f"stop = Path({str(stop_path)!r})",
-        "while not stop.exists():",
-        "    time.sleep(0.02)",
-    ])
+    code = _pipe_closure_child_source(pid_path, stop_path)
     script = tmp_path / "capture-pipe-closure.ps1"
     script.write_text(
         "\n".join([
@@ -8483,15 +8560,9 @@ def test_ps_wrapper_redirect_closes_supervisor_capture_pipes_before_child_exit(
         assert "PIPE-CLOSURE-STDERR" in captured_stderr
     finally:
         stop_path.write_text("stop", encoding="utf-8")
-        # Best-effort teardown only: kill in-process (no auxiliary PowerShell
-        # spawn to add its own timeout risk) and never let cleanup fail a
-        # test that already passed its actual assertions.
-        if pid_path.exists():
-            try:
-                child_pid = int(pid_path.read_text(encoding="utf-8"))
-                os.kill(child_pid, signal.SIGTERM)
-            except (OSError, ValueError):
-                pass
+        # #859: the child is known only by the number in its file, so it is asked to leave (the stop file) and waited
+        # for, never stopped; one that has not left is reported.
+        ask_wait_report_for_pid_file(pid_path, stop_path)
 
 
 def test_manual_restart_marker_clears_only_after_readiness(tmp_path: Path) -> None:

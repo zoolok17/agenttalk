@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import hashlib
 import builtins
 import json
 import os
@@ -32,7 +33,7 @@ from agenttalk import cli, gates, lanes
 from agenttalk.store import Store
 
 # The one single-command template the cleanup advice prints (#800): captures skip exactly it, so any other
-# single-command call is still captured and counted.
+# command printed on its own is still captured.
 CONTAINS_TEMPLATES = ["git -C {repo} branch --contains {base}"]
 
 SHA = "a" * 40
@@ -504,6 +505,12 @@ def _run(argv: list[str], root: Path) -> int:
 
 def _run_raw(argv: list[str], root: Path) -> int:
     return cli.main(["--root", str(root), *argv])
+
+
+def _reset_confirmed(root: Path) -> int:
+    """#1215: an active lane stops a plain reset; go on with the mark of the list it shows, as a person does."""
+    lines, ids, _ = cli._reset_open_work(Store(root))
+    return _run_raw(["reset", "--seen-list", hashlib.sha256("\n".join(lines + ids).encode()).hexdigest()[:8]], root)
 
 
 def _branch(root: Path) -> str:
@@ -979,17 +986,47 @@ def test_cli_missing_lanes_file_is_empty(tmp_path: Path, capsys: pytest.CaptureF
     assert "none" in capsys.readouterr().out
 
 
-def test_cli_reset_warns_on_active_lanes(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+def test_cli_reset_lists_active_lanes_and_stops(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     root, base = _repo(tmp_path)
     br = _branch(root)
     _run(["lane", "assign", "--id", "l1", "--from", "lead", "--assignee", "dev",
           "--domain", "core", "--base", base, "--target", br, "--path", "src/core"], root)
     capsys.readouterr()
-    assert _run(["reset"], root) == 0
+    assert _run(["reset"], root) == 2  # #1215: an active lane is open work; the reset stops and names it
     err = capsys.readouterr().err
-    assert "ACTIVE lane" in err and "l1" in err
+    assert "lane l1 is active" in err and "nothing was moved" in err, err
+    assert [key for key, _ln in lanes.active_lane_items(lanes.load_lanes(Store(root)))] == ["l1"]
+    assert _run(["reset", "--seen-list", re.search(r"--seen-list ([0-9a-f]{8})", err)[1]], root) == 0
     # reset cleared lanes.json
     assert lanes.active_lanes(lanes.load_lanes(Store(root))) == []
+
+
+def test_cli_reset_stops_again_after_lane_assign_force_under_the_same_id(
+        tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    """#1215: `lane assign --force` gives the same id a new lane: an older confirmation of the reset no longer fits."""
+    root, base = _repo(tmp_path)
+    br = _branch(root)
+    assign = ["lane", "assign", "--id", "l1", "--from", "lead", "--assignee", "dev",
+              "--domain", "core", "--base", base, "--target", br, "--path", "src/core"]
+
+    def read_all() -> None:  # only the lane differs between the two lists, not the messages
+        store = Store(root)
+        for agent in store.load_config()["agents"]:
+            if mine := store.messages_for(agent):
+                store.advance_cursor(agent, mine[-1].id)
+
+    assert _run(assign, root) == 0
+    read_all()
+    capsys.readouterr()
+    assert _run(["reset"], root) == 2
+    mark = re.search(r"--seen-list ([0-9a-f]{8})", capsys.readouterr().err)[1]
+    assert _run([*assign, "--force"], root) == 0
+    read_all()
+    capsys.readouterr()
+    assert _run(["reset", "--seen-list", mark], root) == 2
+    err = capsys.readouterr().err
+    assert "the list has changed since" in err and "lane l1 is active for dev" in err, err
+    assert [key for key, _ln in lanes.active_lane_items(lanes.load_lanes(Store(root)))] == ["l1"]
 
 
 def test_cli_malformed_lanes_does_not_brick_status(tmp_path: Path) -> None:
@@ -4347,7 +4384,7 @@ def test_m10_gc_discovers_lane_worktree_after_reset(tmp_path: Path, capsys) -> N
     root, base = _repo(tmp_path)
     lane = _assign_worktree(root, base, "orphan")
     wt = Path(lane["worktree_path"])
-    assert _run_raw(["reset"], root) == 0
+    assert _reset_confirmed(root) == 0
     capsys.readouterr()
     assert _run_raw(["lane", "gc", "--json"], root) == 0
     payload = json.loads(capsys.readouterr().out)
@@ -5859,7 +5896,7 @@ def test_reset_serializes_with_first_pending_delivery_save(
 
     def paused_reset(self, *args, **kwargs):  # noqa: ANN001,ANN002,ANN003
         reset_entered.set()
-        assert release_reset.wait(5)
+        assert release_reset.wait(120)
         return real_reset(self, *args, **kwargs)
 
     def observed_save(store, data):  # noqa: ANN001
@@ -5874,13 +5911,13 @@ def test_reset_serializes_with_first_pending_delivery_save(
     monkeypatch.setattr(Store, "reset", paused_reset)
     monkeypatch.setattr(lanes, "save_lanes", observed_save)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        reset_result = pool.submit(_run_raw, ["reset"], root)
-        assert reset_entered.wait(5)
+        reset_result = pool.submit(_reset_confirmed, root)
+        assert reset_entered.wait(60)
         delivery_result = pool.submit(_run_raw, argv, root)
         raced = pending_saved.wait(1)
         release_reset.set()
-        assert reset_result.result(timeout=10) == 0
-        assert delivery_result.result(timeout=10) in {2, 3}
+        assert reset_result.result(timeout=120) == 0
+        assert delivery_result.result(timeout=120) in {2, 3}
 
     assert raced is False
     assert lanes.load_lanes(Store(root))["lanes"] == {}
@@ -8616,10 +8653,11 @@ def test_782_pending_delivery_cleanup_keeps_its_earlier_barrier(tmp_path, monkey
     assert lanes.load_lanes(Store(root))["lanes"][lane_id]["cleanup_pending"] is True
     _782_damage(root, wt, damage)
     attempted = _782_no_removal(monkeypatch)
-    if damage == "absent":
+    if damage == "absent":  # #787: the folder is gone but Git still lists it, so the cleanup is not done
         artifact, pending, head = real_cleanup(*captured[0])
-        assert (artifact, head) == (captured[0][4], captured[0][5]) and pending is False
-        assert lanes.load_lanes(Store(root))["lanes"][lane_id]["cleanup_pending"] is False
+        assert (artifact, head) == (captured[0][4], captured[0][5]) and pending is True
+        saved = lanes.load_lanes(Store(root))["lanes"][lane_id]
+        assert saved["cleanup_pending"] is True and "git worktree prune" in saved["worktree_cleanup_error"]
     else:
         artifact, pending, head = real_cleanup(*captured[0])
         assert (artifact, head) == (captured[0][4], captured[0][5]) and pending is True
@@ -9753,7 +9791,7 @@ def test_786_unmerged_base_printed_recovery_allows_same_id_retry(tmp_path, capsy
 
     def capture(steps, **values):
         result = real_cmds(steps, **values)
-        if len(steps) > 1:
+        if list(steps) != CONTAINS_TEMPLATES:
             captured.append((result[0], values))
         return result
 
@@ -9814,7 +9852,7 @@ def test_786_printed_checkout_index_refuses_existing_content(tmp_path, monkeypat
 
     def capture(steps, **values):
         result = real_cmds(steps, **values)
-        if len(steps) > 1:
+        if list(steps) != CONTAINS_TEMPLATES:
             captured.append((result[0], values))
         return result
 

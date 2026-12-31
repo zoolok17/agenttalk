@@ -225,11 +225,19 @@ Look first. This command removes nothing:
 agenttalk janitor                          # report only (default)
 ```
 
-The preview names at most 15 candidates for deletion, files included. If it says "and N more", some
-names are missing. Only working folders Git still lists get the checks for `.agenttalk` and the chance
-to save changes as a commit. An unlisted folder can be deleted with its messages and work
-([#1366](https://github.com/zoolok17/agenttalk/issues/1366)). Do not use `--apply` while anything it could remove might contain work or messages
-you need.
+The preview shows the 15 oldest candidates, or all of them if there are fewer. It also reports the ones
+it keeps beyond those 15. Kept items can fill all 15 places, so even the only item due for removal can be
+missing. If it says "and N more", some names are missing. It keeps a leftover working folder under `.worktrees/` that holds agenttalk data
+(`.agenttalk`) or a `.env` file. Other ignored files alone do not protect
+a folder that Git no longer lists. When looking for old tasks, it skips
+a folder directly under the shared scratch root if the folder itself is named `.git` or `.agenttalk` or
+contains either name at its top level. A `.env` file alone does not protect the project there.
+Only working folders Git still lists get the chance to save changes as a commit. An old lane folder in
+another place can still be deleted with its data ([#1380](https://github.com/zoolok17/agenttalk/issues/1380)).
+Do not use `--apply` while anything it could remove might contain work or messages you need.
+Keep the scratch and temporary folders separate, with neither inside the other. If they overlap, one check
+can say it kept a folder while another selects that folder or its contents for deletion. Do not run `--apply`
+in that case.
 
 Then, to clean up with the configured age window:
 
@@ -269,8 +277,9 @@ In order:
 
 1. **Report mode** (default): lists scratch candidates under the
    repository root (allow-listed name families only, configurable),
-   `.worktrees/` (**every** directory there is a candidate, regardless of
-   name - that location IS the family, unlike the repository root), the
+   `.worktrees/` (no name pattern is required there, unlike the repository
+   root, but the janitor skips entries named `.agenttalk`, `.claude`, `docs` or `tools` and
+   names starting with `launch-`, `MANUAL-` or `.wt-`), the
    OS temp root (a narrower, case-SENSITIVE family list, matching files
    and directories alike, every entry individually gated by an age window
    - `tmp_keep_days`, comfortably longer than a normal task/gate duration
@@ -294,16 +303,21 @@ In order:
    worktrees are left alone. The main checkout is never WIP-committed, even
    when reached through a link or a path containing `..`. Worktree identity
    uses the physical folder; the original path is retained for link checks.
-   A linked scanned root still refuses deletion; use its physical path instead.
+   Use real paths for folders you set yourself: a linked scanned root refuses deletion.
+   The one exception is the system's default temporary folder, see Report mode.
    A candidate inside a registered worktree is kept unless the whole worktree
    is a removal candidate; the janitor does not commit an active checkout just
    to delete one folder inside it.
 
-   Worktrees with ignored content are kept unless every ignored file is inside
-   a known cache directory: `__pycache__`, `.pytest_cache`, `.ruff_cache`, or
-   `*.egg-info`. This shared list lives in `janitor.IGNORED_CACHE_DIR_PATTERNS`.
-   A `.env` file or `.agenttalk` directory anywhere inside a worktree Git still lists keeps it,
-   even inside a cache or when not ignored by Git. The report gives the keep
+   In a working folder Git still lists, `--apply` keeps the folder if it finds
+   `.agenttalk`, `.env` or an ignored file outside the known cache directories:
+   `__pycache__`, `.pytest_cache`, `.ruff_cache`, or `*.egg-info`. This shared
+   list lives in `janitor.IGNORED_CACHE_DIR_PATTERNS`. `.agenttalk` and `.env`
+   count even inside a cache or when not ignored by Git. Under the project's own
+   `.worktrees/`, it also checks unlisted folders for `.agenttalk` and `.env`.
+   Other ignored files alone do not protect an unlisted folder. The search for
+   `.agenttalk` and `.env` does not look inside `.git` and does not follow links.
+   The report gives the keep
    reason, and no WIP commit is made there. An unreadable contents check also
    keeps the worktree. Cache names are an explicit cleanup policy: do not put
    irreplaceable files inside those directories.
@@ -349,7 +363,7 @@ In order:
    worktree list` here and gets exactly the same protection as if it
    were. This ownership check is NOT limited to the scratch root or the
    repository root - it applies inside `.worktrees/` too: that location's
-   "every directory there is a candidate, regardless of name" design (see
+   "no name pattern is required" design (see
    Report mode, above) means the family filter is absent, not that
    ownership stops mattering; an unregistered tree dropped there is
    refused exactly like one found anywhere else. When git itself cannot
@@ -367,6 +381,9 @@ In order:
    the scanned root it was found in (`[repo]`, `[tmp]` or `[scratch]`,
    the roots on the report's first line). The janitor only ever uses the
    ordinary delete:
+   - For `scratch.root` and `scratch.tmp_root`, use ordinary paths without `\\?\` or `\\.\` — preview and `--apply`
+     stop before listing anything (exit 2) if a setting uses either prefix, points to a folder containing
+     `.git` or `.agenttalk`, names or leads into `.git`, `.agenttalk` or `.worktrees`, or cannot be checked.
    - **Before scanning,** it checks the repo, scratch and temp roots themselves
      and every parent, starting at the drive or filesystem root. Each existing
      root and parent must be a plain folder with a readable file identity.
@@ -375,10 +392,16 @@ In order:
      a junction. The report names the failed ancestor; no root is scanned and
      no cleanup runs when this check fails. Configure the actual destination
      path if cleanup there is intended, rather than a path through a link.
-     On macOS, `/var` is commonly a link: configure `scratch.tmp_root` with
-     the physical temp path (usually under `/private/var`) and choose physical
-     repo and scratch paths too. A share that supplies no file identity is
-     refused; choose a filesystem that provides stable file identities.
+     The one exception is the temp folder the system names, used when
+     `scratch.tmp_root` is not set. It is first resolved to its real place, so
+     a macOS temp folder under the `/var` link, or a Windows temp folder that
+     is a junction, is scanned there. The system takes that name from `TMPDIR`,
+     `TEMP` or `TMP` when one is set, so a link named by one of those is
+     resolved too. A path saved in `scratch.tmp_root` is checked as written,
+     and so are the repo and scratch paths: give their real places. A link
+     inside the temp folder is still never followed. A share that supplies no
+     file identity is refused; choose a filesystem that provides stable file
+     identities.
      A root that does not exist yet is recorded as absent; if it appears before
      apply, cleanup is refused. The default scratch location is the sibling of
      the physical repository, even when the repository path contains `..`.
@@ -421,31 +444,43 @@ In order:
    single-user local tool, and the janitor runs while no other process
    rewrites that tree, so such a swap is out of scope.
 
-   After this change is reviewed, merged and installed, `--apply` can be used again on paths
-   whose roots and parents pass these checks, while no other process is moving or
-   replacing those folders. Review the report first. Linked ancestors require
-   an explicit choice of the actual destination path; they are never silently
-   followed by the scan. This includes the protections against committing the
-   main checkout through a link, deleting ignored work, and committing active
-   worktrees that are outside the removal candidates.
+   Use `--apply` only on paths whose roots and parents pass these checks, while no
+   other process is moving or replacing those folders. Review the report first.
+   Use real paths for folders you set yourself. The janitor follows the system's
+   default temporary folder to its real location. It never commits the main
+   checkout through a link, and it does not commit active worktrees that are
+   outside the removal candidates. Save ignored files yourself before cleanup.
+
+   **Keep the scratch and temporary folders separate, with neither inside the other. If they overlap, one check
+   can say it kept a folder while another selects that folder or its contents for deletion. Do not run `--apply`
+   in that case.**
 
    A refused scan or any `FAILED` item returns a non-zero exit code, including
    a failure reported during apply. Expected keeps (such as ignored work) are
-   reported as `REFUSED (kept)` and are not removal failures.
+   reported as `REFUSED (kept)` and are not removal failures. An
+   unlisted folder under `.worktrees/` that contains `.agenttalk` or `.env` (a
+   file or a folder) is kept; the inside of `.git` is not checked. If the initial
+   scan cannot list a subfolder, it leaves the folder in place, reports
+   `FAILED to list` and exits 1.
+   This protects only lanes under `.worktrees/`: an old lane elsewhere, used as
+   the scratch folder, can still be deleted with its data (#1380). A folder
+   directly under scratch that is, or directly holds, `.git` or `.agenttalk` is
+   skipped and reported.
+   The janitor protects what it sees when it looks, so
+   stop programs that write there before you run `--apply` (#1366).
    Look at each `FAILED` path and do what the report says next to it: where it
    says not to remove something by hand, do not. The command is idempotent:
    re-running after fixing permissions removes what's left.
 
-**Git does not protect a file from this command.** A file or folder at the top of the main project whose
-name matches a family (for example `.review-notes.md`) can be deleted even when Git tracks it, together
-with changes you have not committed. Before you use `--apply`, rename such a file so that it no longer matches
-a cleanup pattern, or commit it, so that you can get it back.
+Throughout the main project except under `.worktrees/`, `agenttalk janitor` keeps items Git tracks and folders containing
+tracked files (even ones just added with `git add`), and if Git cannot list them, it keeps every cleanup candidate
+there and reports it as not checked.
 
-The janitor never touches: the main checkout's `.agenttalk/` (the bus), a
-configured `"foreign"` folder under the temp root (`scratch.foreign` in
-config - reported and kept, never removed), or the target behind a
-symlink/junction candidate. Outside `.worktrees/` (where every directory
-is in scope) and the scratch root (where old task folders can qualify without
+The janitor never touches the main checkout's `.agenttalk/` (the bus) or the
+target behind a symlink/junction candidate. The check of the temp root also
+keeps and reports a configured `"foreign"` folder (`scratch.foreign` in config);
+this holds for that check only (see above, on overlapping folders). Outside
+`.worktrees/` (where no name pattern is required) and the scratch root (where old task folders can qualify without
 matching a name family), it never removes something that doesn't match an
 allow-listed name family.
 

@@ -1,9 +1,15 @@
 from __future__ import annotations
 
 import copy
+import ctypes
 import json
+import os
 import subprocess
 import sys
+import threading
+import time
+import venv
+from ctypes import wintypes
 from pathlib import Path
 
 import pytest
@@ -575,6 +581,7 @@ def test_run_probe_closes_containment_job_before_retrying_on_base_exception(
 
     monkeypatch.setattr(psh.subprocess, "Popen", _fake_popen)
     monkeypatch.setattr(psh, "_attach_kill_on_close_job", lambda proc: (object(), _close))
+    monkeypatch.setattr(psh, "_open_probe_gate", lambda proc, job: None)
 
     with pytest.raises(SystemExit):
         psh._run_probe("pwsh", timeout=5.0)
@@ -785,3 +792,362 @@ def test_run_probe_job_attach_failure_cleanup_is_bounded_when_kill_also_fails(
     proc = created[0]
     assert proc.kill_called is True
     assert proc.wait_calls == 1
+
+
+# ------------------------------------------------- #652: the probe joins its job before it can run
+_HOLD_SECONDS = 2.0
+
+
+def _base_python() -> str:
+    return getattr(sys, "_base_executable", None) or sys.executable
+
+
+def _short_child(monkeypatch: pytest.MonkeyPatch, marker: Path) -> None:
+    """A probe that finishes at once and marks that it ran."""
+    python = _base_python()  # read now: a test may change the base interpreter afterwards
+    code = f"import pathlib; pathlib.Path({str(marker)!r}).write_text('ran')"
+    monkeypatch.setattr(psh, "probe_argv", lambda _path: [python, "-c", code])
+
+
+def _hold_before_attach(monkeypatch, marker: Path, seen: dict, refuse: OSError | None = None) -> None:
+    """Hold the parent between the start and the assignment, long enough for a running short probe to finish."""
+    real_attach = psh._attach_kill_on_close_job
+
+    def held(proc):
+        seen["proc"] = proc
+        try:
+            proc.wait(timeout=_HOLD_SECONDS)
+            seen["exited_first"] = True
+        except subprocess.TimeoutExpired:
+            seen["exited_first"] = False
+        seen["ran_first"] = marker.exists()
+        if refuse is not None:
+            raise refuse
+        return real_attach(proc)
+
+    monkeypatch.setattr(psh, "_attach_kill_on_close_job", held)
+
+
+@WINDOWS_ONLY
+def test_652_a_short_probe_cannot_finish_before_it_is_assigned(tmp_path, monkeypatch) -> None:
+    marker, seen = tmp_path / "ran.txt", {}
+    _short_child(monkeypatch, marker)
+    _hold_before_attach(monkeypatch, marker, seen)
+
+    completed = psh._run_probe("unused", timeout=10.0)
+
+    assert (seen["exited_first"], seen["ran_first"]) == (False, False)
+    assert completed.returncode == 0 and marker.read_text() == "ran"
+
+
+@WINDOWS_ONLY
+def test_652_a_refused_assignment_ends_a_probe_that_never_ran(tmp_path, monkeypatch) -> None:
+    marker, seen = tmp_path / "ran.txt", {}
+    _short_child(monkeypatch, marker)
+    refusal = OSError(5, "AssignProcessToJobObject failed")
+    _hold_before_attach(monkeypatch, marker, seen, refuse=refusal)
+
+    with pytest.raises(psh.PowerShellHostError, match="probe process containment failed") as caught:
+        psh._run_probe("unused", timeout=10.0)
+
+    assert caught.value.__cause__ is refusal
+    assert seen["proc"].poll() is not None and not marker.exists()
+
+
+@WINDOWS_ONLY
+def test_652_a_refusal_with_a_failed_kill_still_ends_the_waiting_bootstrap(tmp_path, monkeypatch) -> None:
+    marker, seen = tmp_path / "ran.txt", {}
+    _short_child(monkeypatch, marker)
+    refusal = OSError(5, "AssignProcessToJobObject failed")
+
+    def refused(proc):
+        def no_kill():
+            raise PermissionError("kill failed")
+
+        proc.kill = no_kill
+        seen["proc"] = proc
+        raise refusal
+
+    monkeypatch.setattr(psh, "_attach_kill_on_close_job", refused)
+    started = time.monotonic()
+
+    with pytest.raises(psh.PowerShellHostError, match="probe process containment failed"):
+        psh._run_probe("unused", timeout=10.0)
+
+    assert time.monotonic() - started < 5.0  # the closed gate ended it; the 25 s fallback was not needed
+    assert seen["proc"].poll() is not None and not marker.exists()
+
+
+@WINDOWS_ONLY
+def test_652_a_failed_gate_ends_the_probe_and_closes_the_job(tmp_path, monkeypatch) -> None:
+    marker, seen = tmp_path / "ran.txt", {}
+    _short_child(monkeypatch, marker)
+    _hold_before_attach(monkeypatch, marker, seen)
+    failure = OSError("the gate could not be opened")
+
+    def no_gate(_proc, _job):
+        raise failure
+
+    monkeypatch.setattr(psh, "_open_probe_gate", no_gate)
+
+    with pytest.raises(psh.PowerShellHostError, match="gate could not be opened") as caught:
+        psh._run_probe("unused", timeout=10.0)
+
+    assert caught.value.__cause__ is failure
+    assert seen["proc"].poll() is not None and not marker.exists()
+
+
+@WINDOWS_ONLY
+@pytest.mark.parametrize("when", ["before_assignment", "after_assignment"])
+def test_652_a_dead_parent_leaves_no_probe_behind(tmp_path, when) -> None:
+    marker, pid_file, go = tmp_path / "ran.txt", tmp_path / "pid.txt", tmp_path / "go.txt"
+    script = f"""
+import os, pathlib, sys, time
+from agenttalk import powershell_host as psh
+
+marker, pid_file, go = (pathlib.Path(p) for p in ({str(marker)!r}, {str(pid_file)!r}, {str(go)!r}))
+code = f"import pathlib; pathlib.Path({{str(marker)!r}}).write_text('ran')"
+psh.probe_argv = lambda _p: [{_base_python()!r}, "-c", code]
+real, kept = psh._attach_kill_on_close_job, []
+
+def die_here(proc):
+    if {when == "after_assignment"}:
+        kept.append(real(proc))
+    pid_file.write_text(str(proc.pid))
+    while not go.exists():
+        time.sleep(0.01)
+    os._exit(73)
+
+psh._attach_kill_on_close_job = die_here
+psh._run_probe("unused", timeout=30.0)
+"""
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.WaitForSingleObject.restype = wintypes.DWORD
+    kernel.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    parent = subprocess.Popen([sys.executable, "-c", script])
+    try:
+        for _ in range(1500):
+            if pid_file.exists() and pid_file.read_text():
+                break
+            time.sleep(0.01)
+        rescue = kernel.OpenProcess(0x00100000 | 0x0001, False, int(pid_file.read_text()))  # independent of the parent
+        assert rescue
+        try:
+            go.write_text("x")
+            assert parent.wait(timeout=15) == 73
+            assert kernel.WaitForSingleObject(rescue, 10_000) == 0  # a native wait: it really ended
+        finally:
+            kernel.TerminateProcess(rescue, 1)
+            kernel.CloseHandle(rescue)
+        assert not marker.exists()
+    finally:
+        go.write_text("x")
+        parent.kill()
+        parent.wait(timeout=15)
+
+
+@WINDOWS_ONLY
+def test_652_the_candidate_runs_inside_the_job(tmp_path, monkeypatch) -> None:
+    pid_file, go, seen = tmp_path / "pid.txt", tmp_path / "go.txt", {}
+    code = (
+        "import os, pathlib, time\n"
+        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        "for _ in range(600):\n"
+        f"    if pathlib.Path({str(go)!r}).exists(): break\n"
+        "    time.sleep(0.01)\n"
+    )
+    monkeypatch.setattr(psh, "probe_argv", lambda _path: [_base_python(), "-c", code])
+    real_attach = psh._attach_kill_on_close_job
+
+    def ask_the_job(job):
+        """Asks this job's own handle: the harness may already hold pytest in another job."""
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel.IsProcessInJob.argtypes = (wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL))
+        kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+        try:
+            for _ in range(800):
+                if pid_file.exists() and pid_file.read_text():
+                    break
+                time.sleep(0.01)
+            handle = kernel.OpenProcess(0x1000, False, int(pid_file.read_text()))
+            inside = wintypes.BOOL()
+            seen["asked"] = bool(kernel.IsProcessInJob(handle, job, ctypes.byref(inside)))
+            seen["inside"] = bool(inside.value)
+            kernel.CloseHandle(handle)
+        finally:
+            go.write_text("x")
+
+    def attach(proc):
+        time.sleep(0.5)  # long enough for a launcher to have started its real interpreter
+        job, close = real_attach(proc)
+        threading.Thread(target=ask_the_job, args=(job,), daemon=True).start()
+        return job, close
+
+    monkeypatch.setattr(psh, "_attach_kill_on_close_job", attach)
+
+    completed = psh._run_probe("unused", timeout=20.0)
+
+    assert completed.returncode == 0
+    assert seen == {"asked": True, "inside": True}
+
+
+def test_652_the_job_comes_first_then_the_gate(monkeypatch) -> None:
+    order, launched = [], {}
+
+    class _Proc:
+        args, returncode = ["bootstrap"], 0
+
+        def communicate(self, timeout=None):
+            return "", ""
+
+        def poll(self):
+            return 0
+
+    def popen(argv, **kw):
+        launched.update(kw, argv=argv)
+        return _Proc()
+
+    def attached(_p):
+        order.append("attach")
+        return object(), lambda: order.append("close")
+
+    monkeypatch.setattr(psh.subprocess, "Popen", popen)
+    monkeypatch.setattr(psh, "_attach_kill_on_close_job", attached)
+    monkeypatch.setattr(psh, "_open_probe_gate", lambda _p, _j: order.append("gate"))
+
+    completed = psh._run_probe("pwsh", timeout=5.0)
+
+    assert order == ["attach", "gate", "close"] and completed.args == psh.probe_argv("pwsh")
+    if sys.platform == "win32":
+        assert launched["argv"] == psh._bootstrap_argv(psh.probe_argv("pwsh")) and launched["stdin"] == subprocess.PIPE
+    else:
+        assert launched["argv"] == psh.probe_argv("pwsh") and launched["stdin"] is None
+
+
+def _through_the_bootstrap(argv: list[str], gate: bytes | None = None, **kw) -> subprocess.CompletedProcess[bytes]:
+    """Run it as ``_run_probe`` would; by default the gate carries the process's own number."""
+    pipes = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
+    proc = subprocess.Popen(psh._bootstrap_argv(argv), **pipes, **kw)
+    out, err = proc.communicate(f"{proc.pid}\n".encode() if gate is None else gate, timeout=30)
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+@pytest.mark.parametrize(("gate", "code"), [(b"", 125), (b"0\n", 126), (b"1", 126)])
+def test_652_the_bootstrap_runs_nothing_unless_the_gate_names_it(tmp_path, gate, code) -> None:
+    marker = tmp_path / "ran.txt"
+
+    done = _through_the_bootstrap([_base_python(), "-c", f"open({str(marker)!r}, 'w').close()"], gate)
+
+    assert done.returncode == code and not marker.exists()
+
+
+def test_652_the_bootstrap_passes_on_the_exit_code_and_arguments() -> None:
+    text = 'a "quoted" word\\'
+
+    done = _through_the_bootstrap([_base_python(), "-c", "import sys; print(sys.argv[1]); sys.exit(3)", text])
+
+    assert done.returncode == 3 and done.stdout.decode().strip() == text
+
+
+def test_652_the_bootstrap_reports_a_candidate_that_cannot_start(tmp_path) -> None:
+    done = _through_the_bootstrap([str(tmp_path / "absent.exe")])
+
+    assert done.returncode == 127 and b"could not start" in done.stderr
+
+
+def test_652_the_bootstrap_ignores_the_folder_and_path_it_is_given(tmp_path) -> None:
+    marker = tmp_path / "hijacked.txt"
+    (tmp_path / "subprocess.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+
+    env = {**os.environ, "PYTHONPATH": str(tmp_path)}
+    done = _through_the_bootstrap([_base_python(), "-c", "pass"], cwd=tmp_path, env=env)
+
+    assert done.returncode == 0 and not marker.exists()
+
+
+@WINDOWS_ONLY
+@pytest.mark.parametrize("hold", [0.0, 0.75])
+def test_652_a_launcher_is_refused_and_nothing_starts(tmp_path, monkeypatch, hold) -> None:
+    """A virtual environment's python.exe starts the real interpreter as a child, which the job may never hold."""
+    venv.EnvBuilder(with_pip=False).create(tmp_path / "env")
+    launcher = tmp_path / "env" / "Scripts" / "python.exe"
+    marker, seen = tmp_path / "ran.txt", {}
+    _short_child(monkeypatch, marker)
+    monkeypatch.setattr(sys, "_base_executable", str(launcher))
+    real_attach = psh._attach_kill_on_close_job
+
+    def late(proc):
+        seen["proc"] = proc
+        time.sleep(hold)  # with 0.75 s the launcher has already started the real interpreter, outside the job
+        return real_attach(proc)
+
+    monkeypatch.setattr(psh, "_attach_kill_on_close_job", late)
+
+    completed = psh._run_probe("unused", timeout=20.0)
+
+    assert completed.returncode == 126 and "not the process placed in the job" in completed.stderr
+    assert seen["proc"].poll() is not None and not marker.exists()
+
+
+@WINDOWS_ONLY
+def test_652_a_base_interpreter_that_cannot_start_is_a_plain_start_failure(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(sys, "_base_executable", str(tmp_path / "absent" / "python.exe"))
+
+    with pytest.raises(OSError):
+        psh._run_probe("unused", timeout=5.0)
+
+
+class _JobKernel:
+    """``IsProcessInJob``, recording which job it was asked about."""
+
+    def __init__(self, answered=1, inside=1):
+        self.answered, self.inside, self.asked = answered, inside, []
+
+    def IsProcessInJob(self, handle, job, ref):
+        self.asked.append((handle.value, job))
+        ref._obj.value = self.inside
+        return self.answered
+
+
+class _GateProc:
+    _handle, pid = 77, 1234
+
+    def __init__(self):
+        self.written, self.closed = [], False
+        self.stdin = self
+
+    def write(self, text):
+        self.written.append(text)
+
+    def close(self):
+        self.closed = True
+
+
+@WINDOWS_ONLY
+@pytest.mark.parametrize(
+    ("double", "words"),
+    [({"answered": 0}, "IsProcessInJob failed"), ({"inside": 0}, "is not in its job")],
+)
+def test_652_the_gate_stays_shut_unless_this_job_holds_the_process(double, words) -> None:
+    proc = _GateProc()
+
+    with pytest.raises(OSError, match=words):
+        psh._open_probe_gate(proc, 55, _JobKernel(**double))
+
+    assert proc.written == [] and proc.closed is False
+
+
+@WINDOWS_ONLY
+def test_652_the_gate_asks_this_job_and_names_the_process() -> None:
+    proc, kernel = _GateProc(), _JobKernel()
+
+    psh._open_probe_gate(proc, 55, kernel)
+
+    assert kernel.asked == [(77, 55)]  # this job's own handle, never "any job"
+    assert proc.written == ["1234\n"] and proc.closed is True

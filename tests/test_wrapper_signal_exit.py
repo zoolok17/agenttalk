@@ -207,8 +207,24 @@ def _question(tmp_path: Path, monkeypatch) -> tuple[Store, DetectionCommitGate, 
     return store, gate, inbound
 
 
+DRAFT = "the signalled turn's draft"
+STOPPED_DRAFT = "the stopped turn's draft"
+
+
 def _replies(store: Store) -> list:
     return [m for m in store.messages_for("alpha") if m.sender == "beta"]
+
+
+def _assert_one_notice_and_no_draft(store: Store, inbound, draft_text: str) -> None:
+    """The clean re-run ended without an answer, so beta sends alpha one notice that says so. It is not an answer."""
+    [notice] = _replies(store)
+    assert (notice.kind, notice.subject) == ("note", "missing answer")
+    assert notice.meta == {"missing_answer_request_id": "q-677", "missing_answer_message_id": inbound.id,
+                           "missing_answer_kind": "question", "missing_answer_agent": "beta",
+                           "missing_answer_checked": "yes"}
+    assert f"agenttalk found question {inbound.id} (request q-677) from alpha to beta still open." in notice.body
+    # The failed turn's text is in no stored message: not as a reply, not inside the notice, not in a pending file.
+    assert not [p.name for p in store.messages_dir.iterdir() if draft_text.encode() in p.read_bytes()]
 
 
 def _run(store, gate, drive, scoped: bool, polls: int = 1) -> None:
@@ -259,7 +275,7 @@ def test_a_failed_turns_draft_is_never_published(tmp_path, monkeypatch, code, st
     def spawn(_argv, _stdin):
         runs.append(1)
         if len(runs) == 1:  # the signalled turn writes a draft; the clean re-run writes none
-            draft.write_text("the signalled turn's draft\n", encoding="utf-8")
+            draft.write_text(f"{DRAFT}\n", encoding="utf-8")
             return _Stream(_lines(stream), code)
         return _Stream(_lines("completed"), 0)
 
@@ -275,7 +291,9 @@ def test_a_failed_turns_draft_is_never_published(tmp_path, monkeypatch, code, st
         assert int(attempt.get("poison_eligible_failures") or 0) == 0
         assert int(attempt.get("interrupted_watchdog_consecutive") or 0) == 0
     _run(store, gate, drive, scoped)  # the next attempt re-drives; the old draft must not become its answer
-    assert len(runs) == 2 and _replies(store) == []
+    _run(store, gate, drive, scoped)  # and a later poll neither drives nor tells again
+    assert len(runs) == 2
+    _assert_one_notice_and_no_draft(store, inbound, DRAFT)
 
 
 # ------------------------------------------------------------------ T4: a stop the wrapper made itself
@@ -315,7 +333,7 @@ def test_a_stop_the_wrapper_made_keeps_its_cause_and_a_restart_never_reruns_a_de
             store.send(sender="beta", recipient="alpha", kind="message", body="the answer",
                        meta={"request_id": "q-677", "in_reply_to": inbound.id})
         else:
-            draft.write_text("the stopped turn's draft\n", encoding="utf-8")
+            draft.write_text(f"{STOPPED_DRAFT}\n", encoding="utf-8")
         real = run._ProcStream(_child_argv("completed", "hold", "stdin"), stdin,
                                on_exit=lambda _pid, _start, rc: codes.append(rc))
         return _stopping_after_completed_output(real)
@@ -329,7 +347,10 @@ def test_a_stop_the_wrapper_made_keeps_its_cause_and_a_restart_never_reruns_a_de
     assert len(_replies(store)) == (1 if reply == "sent" else 0)
     _run(store, gate, drive, scoped=False)  # the restart
     assert len(runs) == (1 if reply == "sent" else 2)  # a delivered reply is never run again
-    assert len(_replies(store)) == (1 if reply == "sent" else 0)  # and the stopped turn's draft is never published
+    if reply == "sent":
+        assert [m.body for m in _replies(store)] == ["the answer"]
+    else:
+        _assert_one_notice_and_no_draft(store, inbound, STOPPED_DRAFT)  # the stopped turn's draft is never published
 
 
 # ------------------------------------------------------------------ T5 and T6: runtime record, cadence, logs, journal

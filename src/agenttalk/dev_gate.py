@@ -49,19 +49,29 @@ REQUIRED_MODES = ("source", "wheel")
 # #1070: B is every test file not listed here, including new files.
 WINDOWS_LISTED_GROUPS = {
     "A": [
+        "tests/test_1122_question_senders.py",
+        "tests/test_894_pending_gc.py",
         "tests/test_acceptance.py",
         "tests/test_attention_liaison_handover.py",
         "tests/test_cli.py",
         "tests/test_console2_browser.py",
         "tests/test_coordination.py",
+        "tests/test_dev_gate_parts.py",
         "tests/test_ovh_gateway_service.py",
         "tests/test_owed_action_detection.py",
+        "tests/test_project_setup_wizard.py",
         "tests/test_stop_retries_off_golden.py",
         "tests/test_work_board_facts.py",
         "tests/test_worktree_release.py",
         "tests/test_wrapper_lock_contention.py",
     ],
     "C": [
+        "tests/test_1069_untagged_parity.py",
+        "tests/test_1104_rescinded_resend.py",
+        "tests/test_1260_provider_outage.py",
+        "tests/test_1311_1312_moves.py",
+        "tests/test_428_pending_janitor.py",
+        "tests/test_790_by_hand_advice.py",
         "tests/test_acceptance_policy.py",
         "tests/test_acceptance_staging.py",
         "tests/test_close.py",
@@ -75,7 +85,10 @@ WINDOWS_LISTED_GROUPS = {
         "tests/test_ovh_gateway_binding.py",
     ],
     "D": [
+        "tests/test_1258_held_file_table.py",
+        "tests/test_1310_blocked_answer.py",
         "tests/test_console2_web.py",
+        "tests/test_dev_gate_groups.py",
         "tests/test_experiment_record.py",
         "tests/test_gateway_port_guard.py",
         "tests/test_janitor_active_lanes.py",
@@ -89,6 +102,8 @@ WINDOWS_LISTED_GROUPS = {
         "tests/test_web.py",
     ],
     "E": [
+        "tests/test_154_remainder.py",
+        "tests/test_879_safety.py",
         "tests/test_cli_body.py",
         "tests/test_coverage_producer.py",
         "tests/test_dev_gate_experiment.py",
@@ -99,6 +114,7 @@ WINDOWS_LISTED_GROUPS = {
         "tests/test_lanes.py",
         "tests/test_ovh_gateway_front.py",
         "tests/test_ovh_gateway_report.py",
+        "tests/test_project_setup_wizard_new.py",
         "tests/test_supervisor_spawn_seam.py",
         "tests/test_wrapper_loop.py",
     ],
@@ -475,7 +491,8 @@ def validate_manifest(data: Any) -> dict[str, Any]:
             # time of every setup, call and teardown, printed into this same
             # bound log before the summary lines (#378, #234's design: no new
             # file, write path or upload).
-            "args": ["-q", "-rs", "--durations=0", "--durations-min=0"],
+            # After 15 minutes in one test, log every thread's stack and let the test continue.
+            "args": ["-q", "-rs", "--durations=0", "--durations-min=0", "-o", "faulthandler_timeout=900"],
             # --max-worker-restart=0 (#582): a test that crashes its worker ends
             # the run at once; without it xdist hands the same test to each
             # replacement worker (nine runs with two workers).

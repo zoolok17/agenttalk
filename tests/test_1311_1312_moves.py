@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -50,6 +52,10 @@ def hold(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
 
 
 def _run(root: Path, *argv: str) -> int:
+    if argv[:1] == ("reset",):  # #1215: these resets go on after the list of open work, with its mark
+        lines, ids, _ = cli._reset_open_work(Store(root))  # the mark covers the lines and the open messages' ids
+        work = "\n".join(lines + ids)
+        argv = (*argv, "--seen-list", hashlib.sha256(work.encode()).hexdigest()[:8])
     try:
         return cli.main(["--root", str(root), *argv])
     except SystemExit as exc:
@@ -76,7 +82,7 @@ def _checks(root: Path, name: str) -> list:
 
 def _content(store: Store) -> dict[str, bytes]:
     paths = [*store.messages_dir.glob("*"), *store.state_dir.glob("*.cursor"), *(store.dir / "checkpoints").glob("*"),
-             *store.sessions_dir.glob("*"), store.config_path]
+             *store.sessions_dir.glob("*"), store.config_path, store.dir / "reset-index.json"]  # #1215: the list too
     return {p.relative_to(store.dir).as_posix(): p.read_bytes() for p in paths if p.is_file()}
 
 
@@ -110,7 +116,7 @@ def test_a_reset_that_is_refused_changes_nothing(
 
     release()
     assert _run(tmp_path, "reset", *mode) == 0
-    assert len(_copies(store, asked)) == (1 if mode else 0) and not _asides(store)
+    assert len(_copies(store, asked)) == 1 and not _asides(store)  # #1215: a plain reset keeps it too
 
 
 class _Killed(BaseException):
@@ -157,18 +163,13 @@ def test_a_reset_stopped_at_any_step_is_finished_by_the_next_one(
             break
         if first:
             assert len(_copies(store, asked)) == 1, step            # somewhere, whatever the step
-        committed = store.load_config()["session_id"] != old
 
         assert _run(store.root, "reset", *second) == 0
 
         assert not _asides(store), step
         assert store.all_messages() == [] and store.load_config()["session_id"] != old
         archived = [c.split("/")[0] for c in _copies(store, asked)]
-        unsaved = step > 0 and not committed                        # at step 0 nothing had happened yet
-        if unsaved or (first and committed) or (second and step == 0):
-            assert archived == ["archived"], step                   # a reset that was never saved deletes nothing
-        elif not second:
-            assert archived == [], step
+        assert archived == ["archived"], step                       # #1215: no reset deletes anything
         if first and step > 0:      # asked to keep it: the whole old session is kept, not only what had been moved
             assert [p.name for p in store.dir.glob("archived/*/checkpoints/alpha.json")], step
             assert [p.name for p in store.dir.glob("archived/*/sessions/transcript-old.md")], step
@@ -353,22 +354,12 @@ def test_a_reset_that_cannot_clear_away_everything_says_partly(
 ) -> None:
     store, _ = _team(tmp_path)
     old = store.load_config()["session_id"]
-    if mode:
-        _refuse_renames(monkeypatch, lambda source, target: source.name.startswith("messages.reset-"))
-    else:
-        real = store_module.shutil.rmtree
-
-        def rmtree(path, *args, **kwargs):
-            if Path(path).name.startswith("messages.reset-"):
-                raise PermissionError(errno.EACCES, "refused [by the test]", str(path))
-            return real(path, *args, **kwargs)
-
-        monkeypatch.setattr(store_module.shutil, "rmtree", rmtree)
+    _refuse_renames(monkeypatch, lambda source, target: source.name.startswith("messages.reset-"))
 
     assert _run(tmp_path, "reset", *mode) == 0
 
     said = capsys.readouterr()
-    assert "only partly " + ("archived" if mode else "deleted") in said.out and _asides(store)[0] in said.out
+    assert "only partly archived" in said.out and "nothing was deleted" in said.out and _asides(store)[0] in said.out
     assert _asides(store) == [f"messages.reset-{'keep' if mode else 'drop'}.{old}"]
     assert "starting an agent finishes this" in said.err
 
@@ -400,7 +391,6 @@ def test_only_an_asked_and_saved_reset_deletes(tmp_path: Path, sid: str, archive
             if sid == "null":
                 cfg["session_id"] = None
             store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
-        before = cfg.get("session_id")
         if how == "stopped":
             if not _reset_and_die_at(store, where, archive):
                 continue
@@ -408,7 +398,7 @@ def test_only_an_asked_and_saved_reset_deletes(tmp_path: Path, sid: str, archive
             with pytest.MonkeyPatch.context() as patch:
                 assert _refused_and_not_undone(store, patch, where, archive)
         ran += 1
-        saved = store.load_config().get("session_id") != before
+        saved = bool(store.load_config().get("replaced_session_id"))  # a new session was saved
         still_live = (store.messages_dir / f"{asked}.json").exists()      # a new plain reset may delete that one
         deletion_asked = (not archive and saved) or (then == "reset" and still_live)
 
@@ -465,7 +455,7 @@ def test_a_finishing_run_says_kept_only_after_it_kept(
     assert bool(_asides(store)) == refused
 
 
-def test_a_plain_reset_without_a_session_id_still_deletes(tmp_path: Path) -> None:
+def test_a_plain_reset_without_a_session_id_still_keeps_everything(tmp_path: Path) -> None:
     store, asked = _team(tmp_path)
     cfg = store.load_config()
     cfg.pop("session_id")
@@ -473,4 +463,211 @@ def test_a_plain_reset_without_a_session_id_still_deletes(tmp_path: Path) -> Non
 
     store.reset()
 
-    assert _copies(store, asked) == [] and not _asides(store)
+    (copy,) = _copies(store, asked)  # #1215: kept under a new name for the session
+    assert copy.startswith("archived/") and not _asides(store)
+
+
+@pytest.mark.parametrize("aside", [None, "state", "checkpoints"], ids=["control", "state-aside", "checkpoints-aside"])
+def test_a_reset_that_finishes_a_stopped_one_leaves_old_request_numbers_usable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, aside: str | None,
+) -> None:
+    store, asked = _team(tmp_path)
+    old = store.load_config()["session_id"]
+    if aside:  # one folder cannot be renamed, and the one renamed just before it cannot go back
+        stuck, mode = {"state": ("checkpoints", []), "checkpoints": ("sessions", ["--archive"])}[aside]
+        with monkeypatch.context() as patch:
+            _refuse_renames(patch, lambda source, target: source.name == stuck
+                            or (source.name.startswith(f"{aside}.reset-") and target.name == aside))
+            assert _run(tmp_path, "reset", *mode) == 2
+        assert [name.split(".")[0] for name in _asides(store)] == [aside]
+
+    assert _run(tmp_path, "reset") == 0
+
+    store.send(sender="alpha", recipient="beta", kind="question", body="again", meta={"request_id": "q-1"})
+    index = json.loads((store.dir / "reset-index.json").read_text(encoding="utf-8"))
+    assert [session for session, rids in index.items() if "q-1" in rids] == [old] and index[old]["q-1"] == [asked]
+
+
+def _listed(store: Store) -> dict:
+    index = json.loads((store.dir / "reset-index.json").read_text(encoding="utf-8"))
+    return {session: {rid: sorted(ids) for rid, ids in rids.items()} for session, rids in index.items()}
+
+
+def _on_disk(store: Store) -> dict:
+    """What the list has to say: every archived message with a request number, by session."""
+    found: dict = {}
+    for file in sorted(store.dir.glob("archived/*/messages*/*.json")):
+        message = json.loads(file.read_text(encoding="utf-8"))
+        rids = found.setdefault(file.parts[-3], {})
+        if rid := message["meta"].get("request_id"):
+            rids.setdefault(rid, []).append(file.stem)
+    return found
+
+
+def _stop_reset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, store: Store, aside: str) -> None:
+    """One folder cannot be renamed, and the one renamed just before it cannot go back."""
+    stuck, mode = {"state": ("checkpoints", []), "checkpoints": ("sessions", ["--archive"]),
+                   "messages": ("state", [])}[aside]
+    with monkeypatch.context() as patch:
+        _refuse_renames(patch, lambda source, target: source.name == stuck
+                        or (source.name.startswith(f"{aside}.reset-") and target.name == aside))
+        assert _run(tmp_path, "reset", *mode) == 2
+    assert [name.split(".")[0] for name in _asides(store)] == [aside]
+
+
+def _withdraw(tmp_path: Path, store: Store) -> str:
+    sent = store.send(sender="alpha", recipient="beta", kind="task", body="mid", meta={"request_id": "q-mid"}).id
+    assert _run(tmp_path, "rescind", "--from", "alpha", "--to-request", "q-mid", "-m", "cancelled") == 0
+    return sent
+
+
+def _repeat(store: Store) -> str:
+    """What the sender of the withdrawn number is told."""
+    with pytest.raises(ValueError) as refused:
+        store.send(sender="alpha", recipient="beta", kind="task", body="again", meta={"request_id": "q-mid"})
+    return re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+Z", "<time>", str(refused.value))  # when it was withdrawn
+
+
+def _finish(tmp_path: Path, store: Store, how: str) -> None:
+    if how == "start":
+        store.finish_stopped_reset()
+    else:
+        assert _run(tmp_path, "reset", *(["--archive"] if how == "archive" else [])) == 0
+    assert not _asides(store)
+    store.send(sender="alpha", recipient="beta", kind="question", body="again", meta={"request_id": "q-1"})
+
+
+@pytest.mark.parametrize("how", ["reset", "archive", "start"])
+@pytest.mark.parametrize("aside", ["state", "checkpoints"])
+def test_a_finished_reset_lists_what_was_withdrawn_since_it_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, aside: str, how: str,
+) -> None:
+    plain, _ = _team(tmp_path / "uninterrupted")
+    _withdraw(plain.root, plain)
+    assert _run(plain.root, "reset") == 0
+    store, _ = _team(tmp_path / "stopped")
+    old = store.load_config()["session_id"]
+    _stop_reset(store.root, monkeypatch, store, aside)
+    _withdraw(store.root, store)
+
+    _finish(store.root, store, how)
+
+    # `q-1` was sent again after the reset: that file is live, not archived
+    assert _listed(store)[old] == _on_disk(store)[old] and len(_listed(store)[old]["q-mid"]) == 2
+    assert _repeat(store) == _repeat(plain)
+
+
+@pytest.mark.parametrize("how", ["reset", "start"])
+def test_a_finish_with_the_messages_aside_keeps_the_saved_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str,
+) -> None:
+    store, asked = _team(tmp_path)
+    old = store.load_config()["session_id"]
+    _stop_reset(tmp_path, monkeypatch, store, "messages")
+
+    _finish(tmp_path, store, how)
+
+    assert _listed(store)[old] == {"q-1": [asked]}
+
+
+@pytest.mark.parametrize("how", ["reset", "archive", "start"])
+@pytest.mark.parametrize("kind", ["task", "task-response"])
+def test_a_task_in_the_new_messages_folder_can_be_repeated_or_answered_after_recovery(
+    tmp_path: Path, how: str, kind: str,
+) -> None:
+    store, asked = _team(tmp_path)
+    old = store.load_config()["session_id"]
+    assert _reset_and_die_at(store, 4, True)  # all four folders moved, just before saving the new session
+    assert store.load_config()["session_id"] == old and store.messages_dir.is_dir()
+    assert _copies(store, asked) == [f"messages.reset-keep.{old}/{asked}.json"]
+    store.send(sender="alpha", recipient="beta", kind="task", body="new", meta={"request_id": "q-new"})
+
+    _finish(tmp_path, store, how)
+
+    if kind == "task":
+        store.send(sender="alpha", recipient="beta", kind="task", body="again", meta={"request_id": "q-new"})
+    else:
+        store.send(sender="beta", recipient="alpha", kind="task-response", body="done",
+                   meta={"request_id": "q-new", "status": "done", "verdict": "done"})
+    assert _listed(store) == _on_disk(store)
+
+
+@pytest.mark.parametrize("trouble", ["refused-again", "killed", "stops-twice"])
+def test_a_finish_that_is_itself_stopped_keeps_the_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trouble: str,
+) -> None:
+    store, _ = _team(tmp_path)
+    old = store.load_config()["session_id"]
+    _stop_reset(tmp_path, monkeypatch, store, "state")
+    _withdraw(tmp_path, store)
+
+    if trouble == "stops-twice":  # the finishing succeeds, and the reset after it stops too
+        store.finish_stopped_reset()
+        checkpoint.save_checkpoint(store, "alpha", {"agent": "alpha", "session_id": "s"})  # a folder to refuse
+        _stop_reset(tmp_path, monkeypatch, store, "state")
+    else:
+        with monkeypatch.context() as patch:
+            if trouble == "refused-again":  # messages goes aside, checkpoints does not, and messages cannot go back
+                _refuse_renames(patch, lambda source, target: source.name == "checkpoints"
+                                or (source.name.startswith("messages.reset-") and target.name == "messages"))
+                with pytest.raises(store_module.ResetRefused):
+                    store.finish_stopped_reset()
+            else:  # the computer goes off after the list is written, before a folder moves
+                real = os.rename
+
+                def off(source, target):
+                    if Path(source).parent == store.dir and Path(source).name in store_module._RESET_FOLDERS:
+                        raise _Killed
+                    return real(source, target)
+
+                patch.setattr(store_module.os, "rename", off)
+                with pytest.raises(_Killed):
+                    store.finish_stopped_reset()
+    _finish(tmp_path, store, "start")
+
+    assert _listed(store)[old] == _on_disk(store)[old] and len(_listed(store)[old]["q-mid"]) == 2
+    assert "request q-mid" in _repeat(store) and "<time>" in _repeat(store)
+
+
+def test_a_file_that_cannot_be_read_at_the_finish_stays_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, asked = _team(tmp_path)
+    old = store.load_config()["session_id"]
+    _stop_reset(tmp_path, monkeypatch, store, "state")
+    (store.messages_dir / f"{asked}.json").write_text("{half", encoding="utf-8")
+
+    store.finish_stopped_reset()
+
+    assert _listed(store)[old] == {"q-1": [asked]}
+    with pytest.raises(ValueError, match="Cannot read the archived files of request q-1"):
+        store.send(sender="alpha", recipient="beta", kind="question", body="again", meta={"request_id": "q-1"})
+
+
+def test_a_damaged_list_does_not_stop_the_finishing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, _ = _team(tmp_path)
+    _stop_reset(tmp_path, monkeypatch, store, "state")
+    (store.dir / "reset-index.json").write_text("{half", encoding="utf-8")
+
+    store.finish_stopped_reset()
+
+    assert not _asides(store) and (store.dir / "reset-index.json").read_text(encoding="utf-8") == "{half"
+    with pytest.raises(ValueError, match="reset-index.json"):
+        store.send(sender="alpha", recipient="beta", kind="question", body="again", meta={"request_id": "q-new"})
+
+
+@pytest.mark.parametrize("sid", ["missing", "null"])
+def test_a_stopped_reset_without_a_session_number_keeps_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sid: str,
+) -> None:
+    store, asked = _team(tmp_path)
+    cfg = store.load_config()
+    cfg.pop("session_id")
+    if sid == "null":
+        cfg["session_id"] = None
+    store.config_path.write_text(json.dumps(cfg), encoding="utf-8")
+    _stop_reset(tmp_path, monkeypatch, store, "state")
+
+    _finish(tmp_path, store, "reset")
+
+    assert [rids["q-1"] for rids in _listed(store).values() if "q-1" in rids] == [[asked]]

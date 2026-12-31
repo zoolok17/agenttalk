@@ -7,11 +7,13 @@ from datetime import datetime, timezone
 import pytest
 
 from agenttalk import cli
+from agenttalk import supervisor as sup
 from agenttalk.store import Store
 from agenttalk.wrapper import recv_api
 from agenttalk.wrapper.loop import CLASS_POISON, DriveOutcome
 from test_1342_first_three import failing_notice
 from test_dead_letter import _always, _runloop
+from test_supervisor import _plan, _ready, _report, _snap
 
 
 def _team(tmp_path) -> Store:
@@ -202,7 +204,8 @@ def _restart_command(body: str) -> list[str]:
 
 def test_the_older_notices_give_a_restart_command_that_works_when_copied(tmp_path, capsys, monkeypatch):
     store = _team(tmp_path)
-    monkeypatch.setattr(cli, "_supervisor_running", lambda store: True)  # the launch notice gives the command then
+    monkeypatch.setattr(cli, "_supervisor_running", lambda store: True)
+    (store.dir / "supervisor.json").write_text('{"agents": {"beta": {"auto_restart": true}}}', encoding="utf-8")
     info = {"msg_id": "20990101-000000-000000-AbCd", "agent": "beta", "from": "lead", "kind": "message"}
     assert cli._dead_letter_notifier(store, "beta")(
         {**info, "attempts": 3, "failure_class": "config_blocked", "summary": "python not found"}, disposed=False
@@ -528,3 +531,90 @@ def test_the_refusal_keeps_the_acknowledgement_and_the_reason(tmp_path, capsys):
     [stored] = list(store.state_dir.glob("*.restart-request"))
     marker = store.read_restart_request("chief")
     assert marker["acknowledge_live_protected_kill_authorized"] is True and marker["reason"] == "repaired"
+
+
+# While a protected agent has reported in lately, the supervisor also wants the live-kill acknowledgement (#1342).
+
+KILL = "--acknowledge-live-protected-kill"
+
+
+def _card_command(tmp_path, capsys, held, asker):
+    capsys.readouterr()
+    assert _run(tmp_path, "attention", "--for", asker) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    found = re.search(rf"agenttalk (request-restart --for {held} --from {asker}(?: --force-protected)?)", out)
+    assert found, out
+    return found[1].split(), out
+
+
+def _decides(store, held, *, stale, running=True):
+    """The supervisor's own decision on the request now stored for ``held``: (action, state, kill first).
+    ``stale`` is the heartbeat, the only thing it looks at; ``running`` keeps the program in the process list."""
+    marker = sup._restart_request_with_live_authority(store, store.read_restart_request(held))
+    report = _report(protected=held in store.protected_agents(), heartbeat_stale=stale, restart_request=marker)
+    state = {"agents": {"worker": _ready(backoff_next_epoch=0)}}
+    plan = _plan(report, state, snapshot=_snap() if running else [])
+    return plan["action"], plan["state"], plan.get("kill_first", False)
+
+
+REFUSED = (sup.REFUSE_PROTECTED, "LIVE_PROTECTED_REFUSED", False)
+
+
+def _advice(card):
+    """The card's advice from its first word: nothing unconditional may come before the restart command."""
+    return card.split(" rec: ", 1)[1]
+
+
+@pytest.mark.parametrize("held", ["chief", "lead"], ids=["lead", "liaison"])
+def test_the_card_names_the_acknowledgement_that_a_running_protected_agent_needs(tmp_path, capsys, held):
+    store = _protected_team(tmp_path)
+    store.write_config_blocked_hold(held, summary="python not found")
+
+    command, card = _card_command(tmp_path, capsys, held, "lead")
+
+    choice = f"Repair what it names. Only if you want {held} to restart, run agenttalk request-restart --for {held} "
+    assert _advice(card).startswith(choice), card
+    assert f"As long as {held} has reported in lately (a fresh heartbeat), only a liaison can" in card, card
+    assert f"stays waiting: once {held}'s last report gets old, it may stop {held}'s program, if one" in card, card
+    assert "still stops" not in card and "Ask for a restart" not in card, card
+    assert f"While {held} runs" not in card and KILL not in command and "no liaison yet" not in card, card
+    assert _run(tmp_path, *command) == 0
+    # the heartbeat decides, not the program: fresh without a program is refused, old with one is stopped
+    assert _decides(store, held, stale=False) == _decides(store, held, stale=False, running=False) == REFUSED
+    assert _decides(store, held, stale=True) == (sup.RELAUNCH, "MANUAL_RESTART", True)
+    assert _decides(store, held, stale=True, running=False)[0] == sup.RELAUNCH
+    assert _run(tmp_path, *command, KILL) == 0
+    assert _decides(store, held, stale=False)[0] == sup.RELAUNCH
+
+
+def test_the_card_of_an_ordinary_agent_has_no_acknowledgement(tmp_path, capsys):
+    store = _protected_team(tmp_path)
+    store.write_config_blocked_hold("beta", summary="python not found")
+
+    command, card = _card_command(tmp_path, capsys, "beta", "lead")
+
+    assert KILL not in card
+    assert _advice(card).startswith("Repair what it names, then run agenttalk request-restart --for beta "), card
+    assert _run(tmp_path, *command) == 0
+    assert _decides(store, "beta", stale=False)[0] == sup.RELAUNCH
+
+
+@pytest.mark.parametrize("named", ["chief", "beta"], ids=["the-lead-itself", "another-agent"])
+def test_a_sole_lead_is_told_to_name_a_liaison_and_to_put_it_after_from(tmp_path, capsys, named):
+    store = Store(tmp_path)
+    store.init(["chief", "beta"])
+    store.set_role("chief", "lead")
+    store.write_config_blocked_hold("chief", summary="python not found")
+
+    command, card = _card_command(tmp_path, capsys, "chief", "chief")
+
+    hint = "There is no liaison yet: agenttalk roster set-operator-facing <agent>, then use that agent after --from."
+    assert card.count(hint) == 1, card
+    assert _advice(card).startswith("Repair what it names. Only if you want chief to restart, run agenttalk "), card
+    assert _run(tmp_path, *command, KILL) == 0
+    assert _decides(store, "chief", stale=False) == REFUSED
+    assert _run(tmp_path, "roster", "set-operator-facing", named) == 0
+    command[command.index("--from") + 1] = named  # what the card says to do
+    assert _run(tmp_path, *command, KILL) == 0
+    assert _decides(store, "chief", stale=False)[0] == sup.RELAUNCH
+    assert _card_command(tmp_path, capsys, "chief", named)[0] == command  # the card shown again names it too

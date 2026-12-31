@@ -159,7 +159,7 @@ def test_never_started_recipient_is_named_without_missing_file_retries(
     assert "has not started yet" in err and "no heartbeat and no health record" in err
     assert "(has not started yet (" not in err
     if not force and not broadcast:
-        assert "record; start it first, or use --force" in err
+        assert "Two ways on:" in err and "then send the same task again with --force" in err
     assert "could not read" not in err and "try again" not in err and "predates" not in err
     assert len(store.messages_for("beta")) == int(force)
 

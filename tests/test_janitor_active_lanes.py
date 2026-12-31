@@ -944,12 +944,15 @@ def probe(repo, cfg, name, direction):
     lane, and returns it. A checkout that holds the candidate is there before the report; one inside the candidate is
     registered after it (a report never offers a folder that already holds a checkout), so the caller decides when."""
     if direction == "checkout-contains-candidate":
-        lane = cfg.scratch_root / name  # the agent folder of the scratch layout, `<agent>/<task>` below it
-        candidate, unsaved = lane / "task", lane / "task" / "unsaved.txt"
+        lane = cfg.scratch_root / name
+        # A checkout directly under scratch is kept whole. Put the task scan inside this checkout.
+        cfg.scratch_root = lane / "scratch"
+        candidate = cfg.scratch_root / "seat/task"
+        unsaved = candidate / "unsaved.txt"
 
         def add_checkout():
             git(repo, "worktree", "add", "-q", "-b", "lane/holder", str(lane))
-            candidate.mkdir()
+            candidate.mkdir(parents=True)
             unsaved.write_text("only copy")
             for path in (unsaved, candidate):
                 os.utime(path, (1_000_000_000, 1_000_000_000))  # a stale task: the sweep finds it

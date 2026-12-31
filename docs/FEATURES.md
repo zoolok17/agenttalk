@@ -2,7 +2,7 @@
 
 This page lists agenttalk's features in plain words: what it does today (Part 1) and what the team plans to build (Part 2). The [roadmap](https://github.com/zoolok17/agenttalk/blob/master/docs/ROADMAP.md) holds the detail: the order of the work, who builds it, and why.
 
-**Which version this describes.** Part 1 describes release 0.111.0, from 2026-12-31; the [change log](https://github.com/zoolok17/agenttalk/blob/master/CHANGELOG.md) lists every change.
+**Which version this describes.** Part 1 describes release 0.112.0, from 2027-01-04; the [change log](https://github.com/zoolok17/agenttalk/blob/master/CHANGELOG.md) lists every change.
 
 **Upgrading.** Upgrade everyone using the project together: every assistant and program. An assistant on an older version still has the faults that the newer one repairs. Never run a version older than 0.108.0 on a project that 0.108.0 or later has opened. To go back, restore the backup made before upgrading; what was written since then is lost. The steps are in [operations](https://github.com/zoolok17/agenttalk/blob/master/docs/OPERATIONS.md).
 
@@ -39,7 +39,7 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 - **One message to a whole group.** Send the same message to every member of a group or a role, or to everyone. Each member gets its own copy, and a send that stopped halfway can be finished later. Each member who gets a task this way has a separate thread. Finishing or declining it closes that member's thread. Withdrawing the request closes all of them. A review request sent this way stays open until every member has answered. When you broadcast a replacement, choose everyone who should get it.
   Start with: `agenttalk broadcast`.
   Details: [new-user manual, broadcast](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md#broadcast).
-- **See who owes whom.** List every open request from one assistant's point of view, with whether the other side has answered yet. A question stays open when only another question, proposal, task or review request comes back. After a restart, a short digest shows an assistant what it still owes and what is owed to it. A message can name requests on which its sender expects a later decision (`waiting_on`); agenttalk looks for the message that started each of those requests. If it is not among the messages that are still in the team's active message folder and pass its checks, your message is still sent, with a warning. A request that has already been answered does not cause a warning by itself.
+- **See who owes whom.** List every open request from one assistant's point of view, with whether a message has come back. A question stays open when only another question, proposal, task or review request comes back, or a wake, release or end signal. After a restart, a short digest shows an assistant what it still owes and what is owed to it. A message can name requests on which its sender expects a later decision (`waiting_on`); agenttalk looks for the message that started each of those requests. If it is not among the messages that are still in the team's active message folder and pass its checks, your message is still sent, with a warning. A request that has already been answered does not cause a warning by itself.
   Start with: `agenttalk threads` and `agenttalk sync`.
   Details: [user manual, section 5](https://github.com/zoolok17/agenttalk/blob/master/docs/USER-MANUAL.md#5-bus-basics-send-reply-threads-sync-and-status).
 - **Read your messages.** Show the messages waiting for one assistant. By default they stay unread, so you can look again; one option marks them as read up to the last one shown. You can also show only a number of them, or only those after a given message. When you mark messages as read and the output goes to a file or another program, agenttalk also says how many it marked, which were the first and last, and how to read them again. Your place is the last message marked as read. To move it forward by a message's ID (its number), the ID must belong to an unread message addressed to you. An ID at or before your place is accepted and changes nothing. `agenttalk reply` also reminds you when an answer to your own question is still marked unread.
@@ -91,7 +91,7 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 - **Sign-offs by specialists.** When a project has a sign-off policy, a release verdict can require sign-offs that depend on the kinds of risk and the files changed.
   Start with: `agenttalk close signoffs plan`.
   Details: [new-user manual, section 13](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md#13-gates-close-records-and-assurance).
-- **A safety scan of a project.** A scanner runs the project's quality, security and dependency checks that are installed and gathers their results into one file. Checks that need the internet stay off unless you allow them; a release scan still builds the package, and that build can download what it needs. A password that it finds normally counts as blocking with the default settings, and is named with its file and line; which passwords it can find depends on the tools you have installed. It also searches a project that is not written in Python. The command ends with success also then, so read its result.
+- **A safety scan of a project.** A scanner runs the project's quality, security and dependency checks that are installed and gathers their results into one file. Checks that need the internet stay off unless you allow them; a release scan still builds the package, and that build can download what it needs. A password that it finds normally counts as blocking with the default settings, and is named with its file and line; which passwords it can find depends on the tools you have installed. It also searches a project that is not written in Python. The command ends with success also then, so read its result. `SECURE` stays `unknown` when a security check did not finish or its report cannot be read; read the named checks and any blocking findings. There is no built-in JavaScript or TypeScript check yet.
   Start with: `python -m agenttalk.assurance`, or the `assurance-scan` skill.
   Details: [README, what reaches the network](https://github.com/zoolok17/agenttalk/blob/master/README.md#local-first-what-reaches-the-network).
 
@@ -106,7 +106,7 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 - **Waiting out a busy AI company.** When the AI company answers "too busy" or slows the assistant down, the wrapper keeps the message, tries again after 15 minutes, then after 30, then every 60 minutes, and says so.
   Start with: nothing to do; it is on by default.
   Details: [README, the cool-down](https://github.com/zoolok17/agenttalk/blob/master/README.md#when-the-ai-provider-is-overloaded-or-throttling-the-cool-down).
-- **Messages that keep failing are set aside.** A message that makes the assistant fail again and again is moved out of the way, so it does not block the rest. A person can read it, send it again or mark it handled. A set-aside message can no longer be sent again twice by accident: repeating it is refused unless the person adds `--again` and a reason, which are recorded. A reply that the wrapper refused to publish is kept the same way.
+- **Messages that keep failing are set aside.** A message that makes the assistant fail again and again is moved out of the way, so it does not block the rest. A person can read it, send it again or mark it handled. A set-aside message can no longer be sent again twice by accident: repeating it is refused unless the person adds `--again` and a reason, which are recorded. A reply whose delivery is not confirmed is kept too. Look at the request before you send it again: [lead guide, drive the supervisor](https://github.com/zoolok17/agenttalk/blob/master/docs/LEAD-GUIDE.md#3-drive-the-supervisor-day-to-day).
   Start with: `agenttalk dead-letter list` and `agenttalk reply-refusal list`.
   Details: [new-user manual, section 15](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md#15-recovery-and-troubleshooting).
 - **Unfinished answers are handled with care.** An answer that was written but not sent is offered to the assistant again only if its request still waits for an answer and agenttalk can show that a turn which ended safely wrote exactly that text. Otherwise the lead is told that such a file exists. A finished answer to an older task that was never sent is brought to a continuously running assistant's attention on a later turn.
@@ -151,13 +151,21 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 - **A practice store for trying commands.** Make a throwaway store in your scratch folder and point one terminal at it, so experiments never touch the team's real records.
   Start with: `agenttalk scratch store`.
   Details: [new-user manual, trying commands](https://github.com/zoolok17/agenttalk/blob/master/docs/AGENTTALK-NEW-USER-MANUAL.md#trying-commands-without-touching-the-live-store).
-- **Finding and clearing leftovers.** The janitor lists stray temporary folders and old working folders. When you ask it to clean up, it first saves unfinished work in a working folder that Git still lists as a commit on that folder's own branch, then removes what its rules allow. It keeps a working folder that an active lane, a launch or a running session still uses, and says why. When Git cannot list the registered working folders, the report says "unknown" instead of zero, and `--apply` then removes nothing. When it cannot check whether a folder is in use, it keeps the folder, says "could not check" and ends with an error. It refuses to run when a Git setting points it at another repository, or when the team's folder sits inside another project's repository without one of its own.
+- **Finding and clearing leftovers.** The janitor lists stray temporary folders and old working folders. When you ask it to clean up, it removes only what its rules allow. A working folder that Git lists, and that it is about to remove, first gets its unfinished work saved as a commit on that folder's own branch. Other folders get no such commit, so read the preview first. It checks working folders Git still lists for use by an active lane, a launch or a running session and says why it keeps them. When Git cannot list the registered working folders, the report says "unknown" instead of zero, and `--apply` then removes nothing. When it cannot check whether a folder is in use, it keeps the folder, says "could not check" and ends with an error. It refuses to run when a Git setting points it at another repository, or when the team's folder sits inside another project's repository without one of its own.
   Start with: `agenttalk janitor`. This is the preview; it removes nothing.
-  The preview names at most 15 candidates for deletion, files included. If it says "and N more", some
-  names are missing. Only working folders Git still lists get the checks for `.agenttalk` and the chance
-  to save changes as a commit. An unlisted folder can be deleted with its messages and work
-  ([#1366](https://github.com/zoolok17/agenttalk/issues/1366)). Do not use `--apply` while anything it could remove might contain work or messages
-  you need.
+  The preview shows the 15 oldest candidates, or all of them if there are fewer. It also reports the ones
+  it keeps beyond those 15. Kept items can fill all 15 places, so even the only item due for removal can be
+  missing. If it says "and N more", some names are missing. It keeps a leftover working folder under `.worktrees/` that holds agenttalk data
+  (`.agenttalk`) or a `.env` file. Other ignored files alone do not protect
+  a folder that Git no longer lists. When looking for old tasks, it skips
+  a folder directly under the shared scratch root if the folder itself is named `.git` or `.agenttalk` or
+  contains either name at its top level. A `.env` file alone does not protect the project there.
+  Only working folders Git still lists get the chance to save changes as a commit. An old lane folder in
+  another place can still be deleted with its data ([#1380](https://github.com/zoolok17/agenttalk/issues/1380)).
+  Do not use `--apply` while anything it could remove might contain work or messages you need.
+  Keep the scratch and temporary folders separate, with neither inside the other. If they overlap, one check
+  can say it kept a folder while another selects that folder or its contents for deletion. Do not run `--apply`
+  in that case.
   Only then: `agenttalk janitor --apply`.
   Details: [scratch hygiene](https://github.com/zoolok17/agenttalk/blob/master/docs/ops/scratch-hygiene.md).
 
@@ -208,7 +216,7 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
 - **Keeping the store small.** Move old, finished messages into an archive folder (cold storage). Unread messages are never moved.
   Start with: `agenttalk compact`.
   Details: [README, command reference](https://github.com/zoolok17/agenttalk/blob/master/README.md#command-reference-by-category).
-- **Starting over without losing history.** Clear the active messages while keeping past transcripts and the team list, or keep a full copy of what is cleared.
+- **Starting over without losing history.** Start with an empty set of messages. The old ones are moved aside, not deleted; past transcripts and the team list stay, and `--archive` moves the transcripts aside too.
   Start with: `agenttalk reset`, or `agenttalk reset --archive`.
   Details: [README, command reference](https://github.com/zoolok17/agenttalk/blob/master/README.md#command-reference-by-category).
 

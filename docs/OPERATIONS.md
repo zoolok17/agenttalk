@@ -2,7 +2,7 @@
 
 For the person who installs agenttalk, keeps a team running, pays for model
 service and recovers the machine when something fails. This is a collection of
-operating procedures for agenttalk 0.111.0, primarily on Windows.
+operating procedures for agenttalk 0.112.0, primarily on Windows.
 
 ## In plain words
 
@@ -19,7 +19,7 @@ If agenttalk is already installed, start with this check in your operator shell:
 agenttalk --version
 ```
 
-For this guide's release, the expected output is `agenttalk 0.111.0`. If the command is
+For this guide's release, the expected output is `agenttalk 0.112.0`. If the command is
 missing or reports another version, use the explicit Python path below; do not
 assume the first command found on `PATH` is the team's runtime.
 
@@ -94,14 +94,14 @@ tool interpreter; they are not model-service credentials:
 
 ```powershell
 $Project = '<checkout>'
-$ToolPy = '<runtime-root>\v0.111.0\Scripts\python.exe'
+$ToolPy = '<runtime-root>\v0.112.0\Scripts\python.exe'
 ```
 
 In bash or zsh:
 
 ```bash
 Project='<checkout>'
-ToolPy='<runtime-root>/v0.111.0/bin/python'
+ToolPy='<runtime-root>/v0.112.0/bin/python'
 ```
 
 In this guide, the full form of an operating command is:
@@ -136,7 +136,7 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    restrictions. These example values select this guide's release:
 
    ```powershell
-   $Version = '0.111.0'
+   $Version = '0.112.0'
    $Source = '<source-checkout>'
    $BuildTree = '<scratch>\agenttalk-release-source'
    $Builder = '<scratch>\agenttalk-wheel-builder'
@@ -148,7 +148,7 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    In bash or zsh:
 
    ```bash
-   Version='0.111.0'
+   Version='0.112.0'
    Source='<source-checkout>'
    BuildTree='<scratch>/agenttalk-release-source'
    Builder='<scratch>/agenttalk-wheel-builder'
@@ -464,6 +464,19 @@ everything stopped and ask.
 Follow this one path to its end. Set `$Project`, `$ToolPy` and, with a
 supervisor, the values named in "Switch the team's tool runtime".
 
+**Going back from 0.112.0? Read this first.** Have you run `agenttalk reset` with 0.112.0? Then never use
+a request number from before that reset again. 0.111.0 can accept a task that was withdrawn, or a finished
+task that belongs to a work item. Back on 0.112.0, such a task can look open even though no final answer to
+it can be sent. Look into `.agenttalk/archived/<session id>/` before you give out work.
+**Before you go back, look in `.agenttalk` for folders with `.reset-` in their name.** Such a folder means that
+a reset could not move everything into the archive. If you find any, close any program that holds the files open.
+Start one agent with 0.112.0, using `agenttalk wrap`, to retry the move to `.agenttalk/archived/`. If any folder
+remains, resolve the warning and retry the start. Go back only when none is left and the files are in the archive:
+0.111.0 can delete these folders, with the messages in them.
+Do not run `janitor --apply` with 0.111.0: it can delete leftover working folders that 0.112.0 keeps
+([#1366](https://github.com/zoolok17/agenttalk/issues/1366)). A question that got only a `wake`, `release` or `end` message can look closed again
+([#1168](https://github.com/zoolok17/agenttalk/issues/1168)); get a real answer to it first.
+
 **Going back from 0.111.0? Do this first, while the agents still run.** With 0.111.0, for each sender, run
 `& $ToolPy -I -m agenttalk --root $Project threads --for <sender>` (bash or zsh: `"$ToolPy"` for
 `& $ToolPy`), and finish the open group reviews, shown for example as `responded=1/2`. 0.110.0 tracks only
@@ -483,7 +496,7 @@ answered.
    step 13 at the latest: step 1 above put the kill switch back, and the agents do not
    start while it is there. Bring back any stopped gateway and check both readiness
    fields before restarting the team.
-   **Going back one version** (0.111.0 to 0.110.0, 0.110.0 to 0.109.0, or 0.109.0 to 0.108.0): in every case tried, the older
+   **Going back one version** (0.112.0 to 0.111.0, 0.111.0 to 0.110.0, 0.110.0 to 0.109.0, or 0.109.0 to 0.108.0): in every case tried, the older
    version could go on with the project. The safe way back is still the copy made before the upgrade;
    what was written since then is lost. Going back also brings back the faults that the newer one repairs.
    From 0.110.0, first get an answer to each question to which only a question, proposal, task or
@@ -718,6 +731,8 @@ $TaskHelper = "$Project\.agenttalk\supervisor-task.ps1"
    & $ToolPy -I -m agenttalk --root $Project request-restart --for '<protected-agent>' --from '<liaison-or-sole-lead>' --force-protected --reason 'operator repaired launch settings'
    ```
 
+   A request that a recent heartbeat blocks stays queued, and can take effect
+   once the heartbeat grows old. Ask only if you want the restart.
    If that agent still has a fresh heartbeat, restarting it ends a live seat, and
    the supervisor also requires `--acknowledge-live-protected-kill` on the same
    command. Only the liaison can give that acknowledgement; with no liaison
@@ -727,6 +742,8 @@ $TaskHelper = "$Project\.agenttalk\supervisor-task.ps1"
    longer for some wrapped agents) before you resume the supervisor. Stopping the
    process does not make the heartbeat stale at once, and the supervisor refuses
    while it is fresh.
+   If a refused restart prints a command without your reason, add your own
+   `--reason`.
    The command refuses either flag together with `--clear-restart-budget`. The
    request is handled by the supervisor when actions resume. Automatic
    relaunches have a restart budget (default four in one hour). A manual restart
@@ -809,7 +826,9 @@ for that guarantee; agenttalk does not supply them merely by generating the help
     a program the agent started has been alive for 10. Those are the defaults:
     `turn_watchdog` in `supervisor.json` changes them, and can switch the watchdog
     on for Claude agents, where it is off by default. The watchdog needs a list of
-    running processes. On Linux it uses `ps`. On Windows it uses the PowerShell
+    running processes. It leaves a program, and all it started, alone when that
+    program is older than its supposed parent or a start time is unknown.
+    Programs started in the same second can still look related. On Linux it uses `ps`. On Windows it uses the PowerShell
     selected for this project when its supervisor was set up. When it cannot get
     that list, it does nothing.
   - **On macOS the watchdog never ends a turn today.** Apple's `ps` lacks a field
@@ -1161,6 +1180,9 @@ evidence before any rollback; never restore an older ledger merely to regain roo
    sockets bindable. Be aware that `gateway start` removes `gateway.kill` before it
    starts the service, so the stop file protects a stopped gateway only until the next
    `start`.
+   If it says another gateway operation is taking or releasing the lock, wait and
+   try again. Remove only the lock file that a message tells you to remove, after
+   you have made sure that no such operation is running.
    It never kills a process just because it owns a port. A forced stop can leave
    an uncertain charge to reconcile.
 3. If the old runtime is unavailable, create
@@ -1281,7 +1303,7 @@ also use `$ToolPy`, the full path of the Python that runs your agenttalk. In a n
 shell, set these again:
 
 ```powershell
-$ToolPy = '<runtime-root>\v0.111.0\Scripts\python.exe'
+$ToolPy = '<runtime-root>\v0.112.0\Scripts\python.exe'
 $SupervisorTask = '<your-task-name>'
 $GatewayTask = '<task_name-from-gateway-status>'
 ```
@@ -1290,7 +1312,7 @@ In bash or zsh (the two task names are for Windows):
 
 ```bash
 Project='<checkout>'
-ToolPy='<runtime-root>/v0.111.0/bin/python'
+ToolPy='<runtime-root>/v0.112.0/bin/python'
 ```
 
 1. Pause dispatch. Stop the supervisor, the wrappers and other bus writers. Skip the
@@ -2013,17 +2035,23 @@ background “free space” job.
    Scratch age uses the newest nested file, not just the directory timestamp.
    Read `FAILED to list` and keep/refusal reasons too: incomplete discovery is not
    proof that nothing remains. A shared scratch root can include other seats' work.
-3. Review every candidate and the roots shown. The report names at most 15 things it would remove,
-   files included. If it says "and N more", some names are missing. An unlisted working folder can be
-   deleted with its messages and work ([#1366](https://github.com/zoolok17/agenttalk/issues/1366)). Do not run `--apply` while anything it could
-   remove might contain messages or work that you need. Commit or save wanted work yourself.
+3. Review every candidate and the roots shown. The report shows the 15 oldest candidates, or all of them if there are fewer. It also reports the ones
+   it keeps beyond those 15. Kept items can fill all 15 places, so even the only item due for removal can be
+   missing. If it says "and N more", some names are missing. An old lane folder outside
+   `.worktrees/` can still be deleted with its data ([#1380](https://github.com/zoolok17/agenttalk/issues/1380)).
+   Do not run `--apply` while anything it could remove might contain messages or work that you need. Commit or save wanted work yourself.
+   Keep the scratch and temporary folders separate, with neither inside the other. If they overlap, one check
+   can say it kept a folder while another selects that folder or its contents for deletion. Do not run `--apply`
+   in that case.
    Stop other processes from changing or beginning to use those trees before
    allowing deletion. Do not widen name families simply to silence leftovers.
 4. If approved, run `janitor --apply` in that quiet window. A dirty worktree selected
    for removal may have tracked **and untracked** changes WIP-committed to its own
    branch. Default-branch and detached dirty worktrees are refused; commit failures
-   keep the work. Protected bus/secret contents and unknown ignored files in a worktree Git still lists cause
-   keeps. Known cache directories are disposable, so never store evidence there.
+   keep the work. In a working folder Git still lists, `--apply` keeps the folder if it finds
+   `.agenttalk`, `.env` or an ignored file outside the known cache directories. Under the project's own
+   `.worktrees/`, it also checks unlisted folders for `.agenttalk` and `.env`. Other ignored files alone do
+   not protect an unlisted folder. Known cache directories are disposable, so never store evidence there.
    A registered checkout that an active or pending lane, a launch or supervisor record,
    or a held lane session still names is kept too, by the same activity rules as
    `janitor --release` (#858); the report says `KEPT` with the reason (the sweep says

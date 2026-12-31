@@ -204,9 +204,7 @@ def _records(root, option, *, env=None):
         "core.fsmonitor=false",
         "ls-files",
         "--cached",
-        option,
-        "-z",
-        "--full-name",
+        *([option, "-z", "--full-name"] if option else ["-z"]),  # Plain names stay relative to the requested folder.
     ]
     # Fixed read-only Git command, with no shell or user-selected operation.
     result = subprocess.run(  # noqa: S603  # nosec B603
