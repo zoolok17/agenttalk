@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from agenttalk import git_index_safety as index_safety
 from agenttalk import janitor
 from test_janitor import _git, _init_repo
 
@@ -171,6 +172,22 @@ def test_842_zteam_3_worktrees_itself_is_kept_when_it_also_holds_a_clean_checkou
 
     assert kept.read_text(encoding="utf-8") == "only copy", text
     assert ".worktrees itself is never removed whole" in text, text
+
+
+@pytest.mark.parametrize("line", ["M", "MM", "XY file.txt", "?? "])
+def test_842_point_2_a_successful_status_line_in_the_wrong_form_refuses_the_save(cfg, monkeypatch, line):
+    """Fix round 1: only `XY <path>` lines are understood; any other successful answer could hide a staged version."""
+    wt = _checkout(cfg.repo, cfg.repo / ".worktrees" / "odd", "odd")
+    real, asked = janitor._run_git_checked, []
+
+    def answer(repo, *args, **kwargs):
+        asked.append(args)
+        return (0, line + "\n", "") if list(args) == index_safety.STATUS_ARGS else real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(janitor, "_run_git_checked", answer)
+    result = janitor.wip_commit_dirty_worktree(wt, default_branches=cfg.default_branches)
+    assert result.refused is True and "not in the expected form" in result.message, result.message
+    assert ("add", "-A") not in asked, asked
 
 
 # --- #856: the work-in-progress save reads Git's answers as UTF-8 ---------------------------------------------------

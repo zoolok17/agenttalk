@@ -460,6 +460,8 @@ def _ignored_listing(worktree: Path, *more: str) -> tuple[list[str], str | None]
     if rc != 0 or not isinstance(out, bytes):
         why = err.strip() or (f"Git failed with exit code {rc}" if rc else "Git gave no list")
         return [], f"could not check ignored files: {why}"
+    if out and (not out.endswith(b"\0") or out.startswith(b"\0") or b"\0\0" in out):  # -z ends each entry with one NUL
+        return [], "could not check ignored files: Git's list was not in the expected form"
     try:
         return [name for name in out.decode("utf-8").split("\0") if name], None
     except UnicodeDecodeError as exc:
@@ -1038,11 +1040,15 @@ def wip_commit_dirty_worktree(path: Path, *, default_branches: list[str]) -> Wip
             refused=True,
         )
     rc, status, err = _run_git_checked(path, *index_safety.STATUS_ARGS)
-    if rc != 0 or any(len(line) > 3 and line[0] in "MARC" and line[1] in "MD" for line in status.splitlines()):
-        return WipCommitResult(  # #842 point 2: `git add -A` would replace the staged version (MM, AM, MD, AD)
-            message=f"  REFUSED dirty worktree on {branch} (" + (f"git status failed: {err.strip()}" if rc != 0 else (
-                "a file has a staged version and newer changes that are not staged; `git add -A` would overwrite the "
-                "staged version: commit or unstage it by hand")) + f"): {path}", refused=True)
+    lines = status.splitlines() if rc == 0 else []
+    why = (f"git status failed: {err.strip()}" if rc != 0
+           else "Git's status answer was not in the expected form, so it is not known what `git add -A` would change"
+           if any(not re.fullmatch(r"[ MTADRCU?!]{2} .+", line) for line in lines)  # porcelain v1: "XY <path>"
+           else "a file has a staged version and newer changes that are not staged; `git add -A` would overwrite the "
+           "staged version: commit or unstage it by hand"
+           if any(line[0] in "MARC" and line[1] in "MD" for line in lines) else None)
+    if why:  # #842 point 2: `git add -A` would replace the staged version (MM, AM, MD, AD)
+        return WipCommitResult(message=f"  REFUSED dirty worktree on {branch} ({why}): {path}", refused=True)
     add_rc, _out, add_err = _run_git_checked(path, "add", "-A")  # #856: read as UTF-8
     if add_rc != 0:
         return WipCommitResult(

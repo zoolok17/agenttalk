@@ -2697,3 +2697,11 @@ def test_856_every_caller_keeps_the_checkout_when_git_output_cannot_be_read(tmp_
     assert janitor.worktree_head_reachable(tmp_path) is False
     assert janitor.worktree_branch(tmp_path) is None
     assert janitor.get_registered_worktrees(tmp_path) == []
+
+
+@pytest.mark.parametrize("output", [b"\0", b"a.local", b"a.local\0\0b.local\0"],
+                         ids=["only-nul", "unterminated", "empty-entry"])
+def test_842_a_successful_ignored_listing_in_the_wrong_form_keeps_the_checkout(tmp_path, monkeypatch, output):
+    """Fix round 1: `-z` ends every entry with one NUL. Any other successful answer is not a list to trust."""
+    _fake_git(monkeypatch, output=output)
+    assert (janitor.ignored_worktree_keep_reason(tmp_path) or "").startswith("could not check ignored files: ")
