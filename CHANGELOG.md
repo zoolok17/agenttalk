@@ -191,13 +191,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that a reset was interrupted, names the folders that lie aside, and stops; starting an agent with `agenttalk wrap`, or going on, takes up
   the rest.
   Every reset also writes a small index of which archived messages belong to which request number, before it moves
-  anything. With it, agenttalk still recognises finished and withdrawn requests after the reset: it refuses a repeat
-  under their number, as it did before, and it refuses an answer to withdrawn work that carries the number
-  (`agenttalk reply` adds it). Other checks look only at the messages of the new session. So some messages that were
-  refused before the reset can go out after it, for example an answer that only names the old message (`in_reply_to`)
-  and no number, an answer to a tagged task or review from the wrong agent or of the wrong kind, and a repeat of a
-  request when a damaged message or a withdrawal without a number came after it. The other way round, an answer that
-  repeats the work tags of a task or review from before the reset is refused. If the
+  anything. With it, agenttalk still checks for finished and withdrawn work by request number after the reset. For
+  example, it refuses a repeat of a withdrawn request, or of a finished task or review with work tags, to the same
+  agent under the same number. It also refuses a task response, review result or proposal response from the assigned
+  agent to the requester when it matches the withdrawn request and carries its number. A plain message can still go
+  through. Other checks look only at the messages of the new session. So some messages that were refused before the
+  reset can go out after it, for example an answer that only names the old message (`in_reply_to`) and no number, an
+  answer to a tagged task or review from the wrong agent or of the wrong kind, and a repeat of a request when a
+  damaged message or a withdrawal without a number came after it. The other way round, an answer that repeats the work
+  tags of a task or review from before the reset is refused. If the
   index itself does not have exactly the shape agenttalk writes (for example a number with an empty list, an entry that
   is not a list, an id of the wrong length or shape, the same id twice, a request number that is empty or only blanks,
   or a session name agenttalk does not make), every send that carries a request number is refused, whatever its kind,
