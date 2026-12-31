@@ -389,18 +389,21 @@ def test_status_mode_normal_for_yes_no_checks(tmp_path, monkeypatch, site):
         monkeypatch.setattr(janitor, "worktree_branch", lambda path: "feature")
         monkeypatch.setattr(janitor.shutil, "which", lambda name: "git")
         assert janitor.wip_commit_dirty_worktree(tmp_path, default_branches=["main"]).refused is False
-    assert calls == [
-        [
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.untrackedCache=false",
-            "status",
-            "--porcelain",
-            "--untracked-files=normal",
-            "--ignore-submodules=none",
-        ]
+    status = [
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.untrackedCache=false",
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        "--ignore-submodules=none",
     ]
+    if site == "post-commit":  # #842: the save asks status before `git add -A` too, with the same options
+        assert [calls[0], calls[1], calls[2][:2], calls[3]] == [status, ["add", "-A"], ["commit", "-q"], status]
+        assert len(calls) == 4, calls
+    else:
+        assert calls == [status]
     assert len(index_calls) == (4 if site == "post-commit" else 1)
 
 

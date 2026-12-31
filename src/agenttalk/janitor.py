@@ -328,8 +328,12 @@ def _run_git_checked(repo: Path, *args: str, raw: bool = False) -> tuple[int | N
     try:  # #856: Git writes UTF-8, so its text is read as UTF-8, never with the console's code page
         result = subprocess.run(  # nosec B603 - resolved executable, argv list
             [git, "-C", str(repo), *args],
-            capture_output=True, text=not raw, check=False, **({} if raw else {"encoding": "utf-8"}),
+            capture_output=True, text=not raw, check=False,
+            **({} if raw else {"encoding": "utf-8", "errors": "surrogateescape"}),  # never a decoding error in a thread
         )
+        if not raw:  # a byte that is not UTF-8 makes the answer unknown, and is shown as \xe9 in the error text
+            result.stdout.encode("utf-8")
+            result.stderr = result.stderr.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
     except UnicodeError as exc:  # never "git is not resolvable": Git ran, and its answer could not be read
         return None, b"" if raw else "", f"Git's answer could not be read as UTF-8 ({exc})"
     return result.returncode, result.stdout, result.stderr
@@ -379,7 +383,7 @@ def _find_git_entries(root: Path) -> tuple[list[Path], bool]:
         return found, True
     unlistable = False
     for entry in entries:
-        if entry.name == ".git":
+        if entry.name.casefold() == ".git":  # Windows finds `.git` in any spelling
             found.append(entry)
             continue
         if is_link_like(entry):
@@ -1402,6 +1406,9 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                         if keep:
                             break
                         branch = worktree_branch(w)
+                        if branch is None:  # #842: Git names a detached HEAD "HEAD"; None is a look that failed
+                            keep = "the branch could not be read, so it is not known whether it may be committed"
+                            break
                         unsafe_branch = (branch in cfg.default_branches
                                          or branch in _NEVER_AUTO_COMMIT_BRANCHES_SENTINELS)
                         if unsafe_branch and is_dirty_worktree(w):
@@ -1447,7 +1454,8 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                     keep = None
                     # #842: a commit hook can make ignored files in any checkout of the candidate (zteam point 1)
                     for w in worktrees:
-                        keep = index_safety.keep_reason(w) or ignored_worktree_keep_reason(w)
+                        keep = (index_safety.keep_reason(w) or ignored_worktree_keep_reason(w)
+                                or is_dirty_worktree(w) and f"{w} changed after the save (a commit hook can do that)")
                         if keep:
                             break
                     if keep:

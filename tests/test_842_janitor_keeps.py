@@ -331,3 +331,69 @@ def test_856_a_wip_save_names_a_file_outside_the_code_page_as_git_wrote_it(cfg, 
     result = janitor.wip_commit_dirty_worktree(wt, default_branches=["master"])
 
     assert result.refused is True and name in result.message, result.message
+
+
+# --- the maintainers' six points on da8aedc9 -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_842_six_1_a_hook_message_that_is_not_utf_8_never_stops_the_save(cfg, code):
+    """A real hook prints the byte E9 (a code-page letter) to stderr. On Windows the reading runs in a thread, where a
+    decoding error is lost and the error text comes back empty; the save must still answer, with the hook's words."""
+    wt = _checkout(cfg.repo, cfg.repo / ".worktrees" / "left", "left")
+    _hook(cfg.repo, f"printf 'hook: caf\\351\\n' >&2\nexit {code}\n")
+
+    result = janitor.wip_commit_dirty_worktree(wt, default_branches=["master"])
+
+    assert result.refused is bool(code), result.message
+    assert not code or ("git commit failed" in result.message and "hook: caf\\xe9" in result.message), result.message
+
+
+@pytest.mark.parametrize("change", ["tracked", "new"])
+def test_842_six_2_a_second_save_that_changes_the_first_checkout_keeps_the_folder(cfg, tmp_path, change):
+    """The commit hook of the second save changes a tracked file of the first checkout, or writes a new ordinary file
+    there, after the first checkout's own look has passed: the look after the last save must see it."""
+    cfg.scratch_root, cfg.keep_days = tmp_path / "scratch", 0
+    task = cfg.scratch_root / "agent" / "task"
+    task.mkdir(parents=True)
+    first, second = _checkout(cfg.repo, task / "one", "one"), _checkout(cfg.repo, task / "two", "two")
+    target, write = ("wip.txt", ">>") if change == "tracked" else ("new.txt", ">")
+    _hook(cfg.repo, (
+        f'if [ -f ../hook-ran ]; then for d in ../one ../two; do [ "$d" = "../$(basename "$PWD")" ] || '
+        f'echo "made by the hook" {write} "$d/{target}"; done; fi\ntouch ../hook-ran\n'))
+
+    text = janitor.apply(cfg, janitor.build_report(cfg))
+
+    assert (task / "hook-ran").exists() and first.is_dir() and second.is_dir(), text
+    assert "REFUSED (kept)" in text, text
+
+
+def test_842_six_3_a_repository_whose_git_folder_is_spelled_otherwise_is_kept(cfg):
+    """Windows finds `.git` in any spelling, so `.GiT` is a repository there: it is not a candidate to delete."""
+    odd = cfg.repo / ".worktrees" / "odd"
+    _show(cfg.repo, "init", "-q", str(odd))
+    (odd / ".git").rename(odd / ".GiT")
+    (odd / "notes.txt").write_text("only copy", encoding="utf-8")
+
+    text = janitor.apply(cfg, janitor.build_report(cfg))
+
+    assert (odd / "notes.txt").read_text(encoding="utf-8") == "only copy", text
+    assert (odd / ".GiT").is_dir(), text
+
+
+def test_842_six_4_a_branch_that_could_not_be_read_keeps_the_checkout(cfg, monkeypatch):
+    """A failed look at the branch is not "no branch": the clean checkout is kept, and the reason says so."""
+    clean = cfg.repo / ".worktrees" / "clean"
+    _git(cfg.repo, "worktree", "add", "-qb", "clean", str(clean))
+    real = janitor._run_git_checked
+
+    def branch_look_fails(repo, *args, **kwargs):
+        if list(args) == ["rev-parse", "--abbrev-ref", "HEAD"]:
+            return 128, "", "fatal: the branch look failed here"
+        return real(repo, *args, **kwargs)
+
+    monkeypatch.setattr(janitor, "_run_git_checked", branch_look_fails)
+
+    text = janitor.apply(cfg, janitor.build_report(cfg))
+
+    assert clean.is_dir() and "the branch could not be read" in text, text

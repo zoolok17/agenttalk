@@ -7404,7 +7404,7 @@ def _lane_worktree_remove_safe(store, lane_id: str, lane: dict | None,
     except lane_mod.LaneError as e:
         return False, f"worktree is not clean/verifiable: {e}"
     if ignored := _lane_ignored_files_refusal(_lane_checkout_folder(worktree_path)):  # #842: gc says it (a dry run too)
-        return False, ignored  # before anything is removed; the removal guard judges it again at the removal
+        return False, _GuardRefusal(ignored)  # before anything is removed; the removal guard asks again
     return True, "worktree is clean and idle"
 
 
@@ -9685,6 +9685,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                                "left behind when Git removed the checkout, or its Git record was pruned, or it was "
                                "moved). Check the folder by hand; once it is finished with, remove it yourself. Then "
                                "`lane gc --delete` may suggest a command to delete the branch")
+            if safe and wt_path and isinstance(wt_reason, _GuardRefusal):  # #842: what it holds keeps it, said as such
+                safe, reason = False, wt_reason
             if safe and wt_path and not wt_safe:
                 safe, reason = False, kept_reason
             if safe and registered is None:

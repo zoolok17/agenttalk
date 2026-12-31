@@ -6565,6 +6565,7 @@ def test_842_a_lane_removal_refuses_a_checkout_that_holds_an_ignored_file(tmp_pa
     if command == "gc":
         item = _gc_item(shown, selected)
         assert item["worktree_remove_safe"] is False and _IGNORED in item["worktree_reason"]
+        assert item["reason"] == item["worktree_reason"], item  # six, point 6: the same words, no removal advice
     if command == "deliver":  # said now, not only saved for `lane status`; the delivery itself stays finished
         assert _IGNORED in shown.err
         row = lanes.load_lanes(store)["lanes"][selected]
@@ -6793,6 +6794,7 @@ def test_842_point_1_a_lane_removal_keeps_a_checkout_that_holds_another_lanes_ch
     if command.startswith("gc"):
         item = _gc_item(shown, selected)
         assert item["worktree_remove_safe"] is False and _INNER in item["worktree_reason"]
+        assert item["reason"] == item["worktree_reason"], item  # six, point 6: the same words, no removal advice
 
 
 # --- point 3: what counts as a cache is read from each file's full path -----------------------------------------------
