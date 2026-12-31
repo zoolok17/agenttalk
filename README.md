@@ -1719,14 +1719,14 @@ switch controls it together with the usage-limit park above.
   a wrong address or broken DNS looks the same. The clock starts at the first server error or lost
   connection. A quota, throttling or overload wait resets it, as does a successful try; for a checked
   question, another try that ends without a provider failure also resets it. The clock then starts again
-  with the next server error or lost connection. Then one more try is made, and if the connection still
-  fails, the failure is handled as any other. Codex connection errors are not covered.
+  with the next server error or lost connection. After the two hours, one more try is made, and if the
+  connection still fails, the failure is handled as any other. Codex connection errors are not covered.
 
   A lost connection on a task or a review request is waited for in the same way, also without the
   commit-gate policy. Such a request is set aside at its third lost connection, or earlier if the two
-  hours run out first, even if a quota wait restarted the clock in between. If a wait could not be saved
-  and the wrapper restarts, the count can start over. If its answer has already arrived, or the request
-  was withdrawn, it is closed instead.
+  hours run out first, even if a quota wait restarted the clock in between. If the waits cannot be saved,
+  the count can start over. If its answer has already arrived, or the request was withdrawn, it is closed
+  instead.
 
 **What you will notice**
 
