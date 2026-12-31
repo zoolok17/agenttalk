@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import json
+import os
 import sys
 import time
 
@@ -114,6 +115,143 @@ def _escalate(tmp_path: Path, **kw) -> str:
         args += [f"--{k.replace('_', '-')}", v]
     cli.main(args)
     return _esc_meta(tmp_path)["request_id"]
+
+
+@pytest.mark.parametrize("another_question", [False, True])
+def test_attention_warns_while_a_question_is_locked(tmp_path, capsys, monkeypatch, another_question):
+    store = _team(tmp_path)
+    _escalate(tmp_path, decision="ship or hold?")
+    locked = next(store.messages_dir.glob("*.json"))
+    if another_question:
+        _escalate(tmp_path, decision="start the review?")
+    capsys.readouterr()
+    read_text = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path == locked:
+            raise PermissionError("locked", str(path))
+        return read_text(path, *args, **kwargs)
+
+    cmd = [*_root(tmp_path), "attention"]
+    warning = "Some messages may not have been read; this list may be incomplete."
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", read)
+        assert cli.main(cmd) == 0
+        out = capsys.readouterr().out
+        assert warning in out.splitlines()[2]
+        assert "nothing needs the operator" not in out
+        assert locked.name not in out
+        if another_question:
+            assert "start the review?" in out
+        for flags in ([], ["--stats"]):
+            assert cli.main([*cmd, *flags, "--json"]) == 0
+            result = json.loads(capsys.readouterr().out)
+            assert result["warnings"][0] == {"messages": warning}
+    assert cli.main(cmd) == 0
+    recovered = capsys.readouterr().out
+    assert "ship or hold?" in recovered
+    assert warning not in recovered
+
+
+def test_attention_keeps_read_questions_when_the_folder_look_is_refused(tmp_path, capsys, monkeypatch):
+    store = _team(tmp_path)
+    _escalate(tmp_path, decision="ship or hold?")
+    _escalate(tmp_path, decision="start the review?")
+    capsys.readouterr()
+    valid_messages, is_dir, isdir = Store.valid_messages, Path.is_dir, os.path.isdir
+    refused = []
+
+    def read_then_refuse(self):
+        messages = valid_messages(self)
+        refused.append(True)
+        return messages
+
+    def look(path):
+        if refused and path == store.messages_dir:  # Python 3.10
+            raise PermissionError("refused", str(path))
+        return is_dir(path)
+
+    monkeypatch.setattr(Store, "valid_messages", read_then_refuse)
+    monkeypatch.setattr(Path, "is_dir", look)
+    # os.path.isdir swallows the refusal and answers no.
+    monkeypatch.setattr(os.path, "isdir", lambda p: not (refused and Path(p) == store.messages_dir) and isdir(p))
+    for flags in ([], ["--json"], ["--stats"], ["--stats", "--json"]):
+        refused.clear()
+        assert cli.main([*_root(tmp_path), "attention", *flags]) == 0
+        out = capsys.readouterr().out
+        assert out.count("Some messages may not have been read; this list may be incomplete.") == 1, flags
+        if "--stats" not in flags:
+            assert "ship or hold?" in out and "start the review?" in out, flags
+        elif "--json" in flags:
+            assert json.loads(out)["stats"]["operator_questions_pending"] == 2
+        else:
+            assert "needs_operator  2" in out
+
+
+def test_attention_marks_both_count_lines_while_a_note_is_locked(tmp_path, capsys, monkeypatch):
+    store = _team(tmp_path)
+    question = _escalate(tmp_path, decision="ship or hold?")
+    assert cli.main([*_root(tmp_path), "attention", "defer", "--from", "claude", "--item",
+                     f"needs_operator:{question}", "--until", "2099-01-01T00:00:00Z", "--reason", "later"]) == 0
+    store.write_config_blocked_hold("beta", summary="held")
+    before = set(store.messages_dir.glob("*.json"))
+    store.send(sender="beta", recipient="claude", body="ordinary note", kind="message")
+    (note,) = set(store.messages_dir.glob("*.json")) - before
+    capsys.readouterr()
+    read_text = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path == note:
+            raise PermissionError("locked", str(path))
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    assert cli.main([*_root(tmp_path), "attention"]) == 0
+    out = capsys.readouterr().out
+    mark = " - counted from what could be read"
+    assert "  Questions waiting for an answer: 0. Failed messages: 0. Held agents: 1." + mark in out.splitlines()
+    assert "  1 operator question(s) pending (including hidden cards)" + mark in out.splitlines()
+    assert "nothing needs the operator" not in out
+
+
+def test_attention_warns_when_the_message_folder_is_missing(tmp_path, capsys):
+    store = _team(tmp_path)
+    store.messages_dir.rename(store.dir / "offline")
+    assert cli.main([*_root(tmp_path), "attention"]) == 0
+    out = capsys.readouterr().out
+    assert "Some messages may not have been read" in out
+    assert "nothing needs the operator" not in out
+
+
+@pytest.mark.parametrize("fault", ["malformed", "bad_signature", "cleaned_up"])
+def test_attention_does_not_warn_for_rejected_or_removed_files(tmp_path, capsys, monkeypatch, fault):
+    from agenttalk import signing
+
+    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "test.key"))
+    store = _team(tmp_path)
+    signing.init_key(store.project_id())
+    _escalate(tmp_path, decision="ship or hold?")
+    question = next(store.messages_dir.glob("*.json"))
+    capsys.readouterr()
+    if fault == "malformed":
+        question.write_text("{", encoding="utf-8")
+    elif fault == "bad_signature":
+        data = json.loads(question.read_text(encoding="utf-8"))
+        data["body"] = "changed"
+        question.write_text(json.dumps(data), encoding="utf-8")
+    else:
+        read_text = Path.read_text
+
+        def clean_up(path, *args, **kwargs):
+            if path == question:
+                path.unlink()
+            return read_text(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", clean_up)
+    assert cli.main([*_root(tmp_path), "attention", "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert not result.get("warnings")
+    assert not result["items"]
 
 
 def test_attention_view_and_liaison_disposition_flow(tmp_path: Path) -> None:
