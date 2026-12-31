@@ -1715,10 +1715,12 @@ switch controls it together with the usage-limit park above.
 - **The provider cannot be reached, or has a server error** (Claude only, and only for a question the
   wrapper checks an answer for, under the commit-gate policy). This covers a server error from 500 to
   599, 529 included, and a lost connection that Claude reports. The question stays waiting and is tried
-  again after 15, 30 and then every 60 minutes. A lost connection is waited for at most two hours from
-  the first failure, because a wrong address or broken DNS looks the same. Then one more try is made,
-  and if the connection still fails, the failure is handled as any other. Codex connection errors are
-  not covered.
+  again after 15, 30 and then every 60 minutes. A lost connection is waited for at most two hours because
+  a wrong address or broken DNS looks the same. The clock starts at the first lost-connection failure;
+  a quota, throttling or overload wait resets it, and it starts again with the next lost-connection failure.
+  Then one more try is made, and if the connection still fails, the failure is handled as any other.
+  A task or review request is normally set aside on its third lost connection, even if a quota wait
+  restarted the clock. Codex connection errors are not covered.
 
 **What you will notice**
 
@@ -1735,8 +1737,9 @@ switch controls it together with the usage-limit park above.
 - The seat's health is the existing `rate_limited_or_outage` state with the reason
   `provider_wait_parked`. The cause is in `reason_detail` (`status_529` or `status_429`, plus the
   subtype when it is one the wrapper knows) when there is a fitting word, and absent otherwise.
-- The liaison (your operator-facing agent), or else the only lead, gets one notice when a message starts
-  cooling down, and one more each time the kind changes, in plain words. Not one per try. Its subject is
+- During a continuing provider problem, the liaison (your operator-facing agent), or else the only lead,
+  gets one shared notice for overload, throttling, and a server error or lost connection; a used-up quota
+  and the final give-up each have their own notice, in plain words. Not one per try. Its subject is
   "provider-wait park notice" (a proven usage limit keeps "usage-limit park notice"), and it names only the
   saved next try, never a schedule after it. For a server error or a lost connection, the wrapper first
   tries to send this notice on the third failed try.
