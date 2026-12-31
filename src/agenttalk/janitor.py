@@ -516,7 +516,8 @@ def is_dirty_worktree(path: Path) -> bool:
 
 
 def worktree_branch(path: Path) -> str | None:
-    out = _run_git(path, "rev-parse", "--abbrev-ref", "HEAD").strip()
+    rc, out, _err = _run_git_checked(path, "rev-parse", "--abbrev-ref", "HEAD")
+    out = out.strip() if rc == 0 else ""  # #842: a failed look names no branch, whatever Git printed (None)
     return out or None
 
 

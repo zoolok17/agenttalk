@@ -381,19 +381,48 @@ def test_842_six_3_a_repository_whose_git_folder_is_spelled_otherwise_is_kept(cf
     assert (odd / ".GiT").is_dir(), text
 
 
-def test_842_six_4_a_branch_that_could_not_be_read_keeps_the_checkout(cfg, monkeypatch):
-    """A failed look at the branch is not "no branch": the clean checkout is kept, and the reason says so."""
-    clean = cfg.repo / ".worktrees" / "clean"
-    _git(cfg.repo, "worktree", "add", "-qb", "clean", str(clean))
+def _branch_look_fails(monkeypatch, printed: str) -> None:
+    """Git's look at the branch exits 128; with `printed`, it still wrote something on stdout first."""
     real = janitor._run_git_checked
 
     def branch_look_fails(repo, *args, **kwargs):
         if list(args) == ["rev-parse", "--abbrev-ref", "HEAD"]:
-            return 128, "", "fatal: the branch look failed here"
+            return 128, printed, "fatal: the branch look failed here"
         return real(repo, *args, **kwargs)
 
     monkeypatch.setattr(janitor, "_run_git_checked", branch_look_fails)
 
+
+@pytest.mark.parametrize("printed", ["", "feature\n"], ids=["no-output", "with-output"])
+def test_842_six_4_a_branch_that_could_not_be_read_keeps_the_checkout(cfg, monkeypatch, printed):
+    """A failed look at the branch is not "no branch", nor the branch it printed: the clean checkout is kept, and the
+    reason says so."""
+    clean = cfg.repo / ".worktrees" / "clean"
+    _git(cfg.repo, "worktree", "add", "-qb", "clean", str(clean))
+    _branch_look_fails(monkeypatch, printed)
+
     text = janitor.apply(cfg, janitor.build_report(cfg))
 
     assert clean.is_dir() and "the branch could not be read" in text, text
+
+
+def test_842_six_4_a_save_never_commits_on_a_branch_look_that_failed_with_output(cfg, monkeypatch):
+    wt = _checkout(cfg.repo, cfg.repo / ".worktrees" / "left", "left")
+    _branch_look_fails(monkeypatch, "feature\n")
+
+    result = janitor.wip_commit_dirty_worktree(wt, default_branches=["master"])
+
+    assert result.refused is True and "an unresolvable HEAD" in result.message, result.message
+    assert _show(wt, "status", "--porcelain").stdout.strip() == "?? wip.txt", result.message
+
+
+def test_842_six_4_a_checkout_with_no_commit_yet_is_kept_as_unreadable(cfg):
+    """Real Git: with no commit yet, `rev-parse --abbrev-ref HEAD` prints "HEAD" and exits 128."""
+    fresh = cfg.repo / ".worktrees" / "fresh"
+    _git(cfg.repo, "worktree", "add", "-q", "--orphan", "-b", "fresh", str(fresh))
+    looked = _show(fresh, "rev-parse", "--abbrev-ref", "HEAD")
+    assert (looked.returncode, looked.stdout.strip()) == (128, "HEAD"), looked
+
+    text = janitor.apply(cfg, janitor.build_report(cfg))
+
+    assert fresh.is_dir() and "the branch could not be read" in text, text
