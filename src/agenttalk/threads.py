@@ -385,7 +385,8 @@ def wrapper_notice_has_canonical_row(store, meta: dict, sender: str, resolutions
         return False
     try:
         if str(meta.get("config_blocked", "")).lower() == "true":
-            return sender is not None and store.read_config_blocked_hold(sender) is not None
+            hold = store.read_config_blocked_hold(sender) if sender is not None else None
+            return hold is not None and hold.get("state") == "config_blocked"
         if str(meta.get("dl_disposed", "")).lower() == "true":
             dl_id = str(meta.get("dl_msg_id") or "")
             from agenttalk import attention as A

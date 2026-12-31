@@ -2155,8 +2155,8 @@ def supervisor_agent_assessment(name: str, rpt: dict, plan: dict | None, *,
             ),
         },
         "config_blocked_hold": {
-            "present": hold is not None,
-            "summary_code": "config_blocked" if hold is not None else None,
+            "present": None if hold and hold.get("state") == "unreadable" else hold is not None,
+            "summary_code": hold.get("state") if hold is not None else None,
         },
         "usage_limit_park": _usage_limit_park_row(_park_view_after_plan(rpt, plan), consulted=isinstance(plan, dict)),
         "session_id": rpt.get("session_id"),
@@ -2225,8 +2225,8 @@ def _redacted_report_agent(rpt: dict) -> dict:
             rpt.get("waiting_deadline_epoch")),
         "restart_request": _redacted_restart_request(rpt.get("restart_request")),
         "config_blocked_hold": {
-            "present": hold is not None,
-            "summary_code": "config_blocked" if hold is not None else None,
+            "present": None if hold and hold.get("state") == "unreadable" else hold is not None,
+            "summary_code": hold.get("state") if hold is not None else None,
         },
         "usage_limit_park": _usage_limit_park_row(rpt.get("usage_limit_park"), consulted=False),
         "session_id": _redacted_observation_value(rpt.get("session_id")),
@@ -9958,6 +9958,17 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
                            reason=f"restart {rid} reached readiness; clearing marker")
         # consumed but still stale -> relaunch failed; fall through (no re-bypass).
 
+    hold = rpt.get("config_blocked_hold")
+    if isinstance(hold, dict) and hold.get("state") == "unreadable":
+        since, last = _epoch(st.get("hold_unreadable_since")), st.get("hold_unreadable_last")
+        if (next_wrapper_generation != prior_wrapper_generation or since is None or type(last) not in (int, float)
+                or not 0 <= since <= last <= now_epoch or now_epoch - last > budget_max_gap):
+            since = now_epoch
+        nxt["hold_unreadable_since"], nxt["hold_unreadable_last"] = since, now_epoch
+        if since == now_epoch or now_epoch - since < stuck_after:
+            return _result(NONE, state="CONFIG_HOLD_UNREADABLE",
+                           reason=f"Cannot read the hold of {name}; waiting until about {_event_now(since + stuck_after)}.")
+
     child_recovery_reason: str | None = None
     child_recovery_state: str | None = None
     if wrapped:
@@ -10285,7 +10296,7 @@ def _plan_one(name: str, rpt: dict, st: dict, config: dict, cfg_agent: dict,
             rpt.get("config_blocked_hold")
             if isinstance(rpt.get("config_blocked_hold"), dict) else None
         )
-        if config_blocked_hold is not None:
+        if config_blocked_hold is not None and config_blocked_hold.get("state") != "unreadable":
             return _result(NONE, state="CONFIG_BLOCKED",
                            reason="durable config_blocked hold marker is present; "
                                   "HOLDING until operator repair or request-restart")
@@ -15248,7 +15259,7 @@ $pollNum = 0
     if (-not $Quiet) {
       if (($p.action -ne 'none') -and ('warn_only','suspect_warn','refuse_protected','snapshot_unavailable','readiness_gave_up','restart_budget_exhausted' -notcontains $p.action)) {
         Write-Host ("supervisor: {0}: {1} -> {2}: {3}" -f $name, $p.state, $p.action, $p.reason)
-      } elseif ($p.state -eq 'HEARTBEAT_UNREADABLE') {
+      } elseif ($p.state -in @('HEARTBEAT_UNREADABLE','CONFIG_HOLD_UNREADABLE')) {
         if ($lastLogged[$name] -ne $p.reason) { Write-Host ("supervisor: {0}" -f $p.reason) }
       } elseif (($p.action -eq 'none') -and ($lastLogged[$name] -ne $p.state)) {
         Write-Host ("supervisor: {0}: {1} ({2})" -f $name, $p.state, $p.reason)
@@ -15258,7 +15269,7 @@ $pollNum = 0
     # state (which also covers launch grace, child-unknown, and rate-limited
     # ACTIVE_OR_BUSY).
     $total++; if ($p.state -in 'HEALTHY_IDLE','HEALTHY_WORKING') { $healthy++ }
-    $lastLogged[$name] = if ($p.state -eq 'HEARTBEAT_UNREADABLE') { $p.reason } else { $p.state }
+    $lastLogged[$name] = if ($p.state -in @('HEARTBEAT_UNREADABLE','CONFIG_HOLD_UNREADABLE')) { $p.reason } else { $p.state }
     switch ($p.action) {
       { $_ -in 'relaunch','stuck_recover' } {
         # Validate the exact typed admission before barrier-state writes, tree

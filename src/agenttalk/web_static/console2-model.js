@@ -782,7 +782,7 @@
     if (src === 'escalation') { kind = 'DECISION'; tone = 'info'; }
     else if (src === 'gate') { kind = 'GATE HOLD'; tone = 'warn'; }
     else { kind = label || (src === 'other' ? 'OTHER' : src.toUpperCase()); tone = 'warn'; }
-    var evidence = str(item.detail, 600);
+    var evidence = str(item.detail, typeof item.id === 'string' && item.id.indexOf('source_error:config_blocked:') === 0 ? 1000 : 600);
     // A parked seat's card carries the two ways to act (restart it, or skip the message) as CLI steps.
     // A held-back agent's card (config_blocked, sent as a gate hold) carries its repair-and-restart advice (#1342).
     var advised = src === 'usage_limit_park' || src === 'startup_unconfirmed' ||

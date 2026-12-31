@@ -3179,7 +3179,8 @@ def build_attention(desc: RootDescriptor,
             # console for the exact same store).
             wire_source, source_label, severity = (
                 _ATTENTION_SOURCE_MAP.get(src) or _ATTENTION_SOURCE_FALLBACK)
-            if it.get("item_id") == "source_error:messages":
+            if (it.get("item_id") == "source_error:messages"
+                    or str(it.get("item_id") or "").startswith("source_error:config_blocked:")):
                 severity = "med"
             title = it.get("title") or "attention needed"
             detail = it.get("why_it_matters") or ""
@@ -3190,7 +3191,8 @@ def build_attention(desc: RootDescriptor,
                 "severity": severity,
                 "title": _envelope_str(title),
                 "agent": _attention_agent(it),
-                "detail": _envelope_str(detail),
+                "detail": (_operator_command_str(detail) if str(it.get("item_id") or "").startswith(
+                    "source_error:config_blocked:") else _envelope_str(detail)),
                 "age_seconds": float(it.get("age_seconds") or 0),
                 # Build round (#273), finding 6: never let a HOLD's age read as
                 # "just happened" - every consumer must check this flag, same
