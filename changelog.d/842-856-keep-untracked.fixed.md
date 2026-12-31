@@ -9,9 +9,10 @@
     then run the command again". Up to three items are named, with the total; folders are marked "(a folder)". For a
     checkout inside: "the checkout holds another checkout at build/lane-2 (a nested repository), which removing it
     would delete". If the ignored files cannot be listed, or Git's list is not in the form agenttalk expects, the
-    checkout is kept too, and the message says why. `lane gc` gives the same words in `worktree_reason`, without
-    advice to remove the folder by hand; `reason` has them only when nothing else keeps the branch (an extra commit,
-    for example). A delivery stays delivered; only its folder clean-up waits.
+    checkout is kept too, and the message says why. When ignored files or a nested checkout prevent removal,
+    `lane gc` names them in `worktree_reason`, without advice to remove the folder by hand. The `reason` field may
+    instead explain why the branch stays, for example when it has an extra commit. A delivery stays delivered; only
+    its folder clean-up waits.
   - A failed `lane assign` keeps the folder and tells you how to inspect it.
   - Python's own cache folders (`__pycache__`, `.pytest_cache`, `.ruff_cache` and `*.egg-info` folders) do not count:
     a checkout that holds only those is removed as before. `worktree release` and the janitor use the same rule
