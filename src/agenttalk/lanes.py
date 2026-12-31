@@ -1275,7 +1275,10 @@ def publication_pending(lane: dict) -> bool:
 
 
 def folder_kept_for_inspection(lane: dict) -> bool:  # #849: a saved leftover, or a delivery still to publish
-    return str(lane.get("worktree_cleanup_error")).startswith(LEFTOVER) or publication_pending(lane)
+    return (str(lane.get("worktree_cleanup_error")).startswith(LEFTOVER) or publication_pending(lane)
+            or lane.get("worktree_state") == STATUS_CLEANUP_FAILED
+            or (lane.get("worktree_state") in (STATUS_DELIVERED, STATUS_ABANDONED)
+                and lane.get("worktree_state") == lane.get("status") and lane.get("cleanup_pending") is True))
 
 
 def delivery_recovery_required(lane: dict) -> bool:

@@ -678,6 +678,15 @@ def _free_lanes(cfg: janitor.JanitorConfig, target: Path, claim) -> list[str]:
     return named
 
 
+def _lane_folder(row: dict, repo: Path) -> Path | None:
+    short, full = row.get("worktree_path"), row.get("worktree_toplevel_canonical")
+    if isinstance(short, str) and Path(short).is_absolute():
+        return Path(short)
+    if isinstance(full, str) and full:
+        return Path(full.replace("{ROOT}", str(repo)))
+    return repo / short if isinstance(short, str) and short else None
+
+
 def _activity(cfg: janitor.JanitorConfig, target: Path) -> dict | None:
     """Refuses a checkout something is using; returns the lane records it read, if the store has any."""
     store = cfg.repo / ".agenttalk"
@@ -701,10 +710,10 @@ def _activity(cfg: janitor.JanitorConfig, target: Path) -> dict | None:
     for lane_id, row in lane_rows.items():
         if (held := lanes.folder_kept_for_inspection(row)) or row.get("status") not in {"delivered", "abandoned"}:
             source = f"lanes.json lane {lane_id}"
-            saved = (row.get("worktree_path"), row.get("worktree_toplevel_canonical"))  # #849: short or full path
-            full = [Path(v.replace("{ROOT}", str(cfg.repo))) for v in saved if isinstance(v, str)]
+            full = row.get("worktree_toplevel_canonical")
+            paths = (_lane_folder(row, cfg.repo), _lane_folder({"worktree_toplevel_canonical": full}, cfg.repo))
             if _names_checkout(row, target, cfg.repo, lane_id=lane_id, source=source, lane=True) or held and any(
-                    p.is_absolute() and janitor._contains_worktree(p, target) for p in full):  # a folder inside it too
+                    p is not None and p.is_absolute() and janitor._contains_worktree(p, target) for p in paths):
                 reason = ("a lane with unfinished or damaged delivery" if lanes.publication_pending(row)
                           else "a lane that keeps this folder for inspection" if held else "an active lane")
                 advice = "; run `lane status`" if held else ""
@@ -1009,9 +1018,14 @@ def release(cfg: janitor.JanitorConfig, target: Path | None, origin: str = "orig
         if target is None and (state := cfg.repo / ".agenttalk" / "state").exists():  # #849: Git does not list
             with contextlib.suppress(Refused):  # the folders lanes keep for inspection (unreadable: each is kept)
                 rows = _read_record(cfg, state / "lanes.json").get("lanes", {})
-                paths += [Path(r["worktree_path"]) for r in (rows.values() if isinstance(rows, dict) else ())
-                          if isinstance(r, dict) and lanes.folder_kept_for_inspection(r)
-                          and isinstance(r.get("worktree_path"), str) and Path(r["worktree_path"]) not in paths]
+                for key, row in (rows.items() if isinstance(rows, dict) else ()):
+                    if not isinstance(row, dict) or not lanes.folder_kept_for_inspection(row):
+                        continue
+                    folder = _lane_folder(row, cfg.repo)
+                    if folder is not None and not folder.is_absolute():
+                        lines.append(f"KEPT {folder}: lanes.json lane {key} has an unreadable full path")
+                    elif folder is not None and folder not in paths:
+                        paths.append(folder)
         failed = 0  # the report's checks that broke with an unexpected error (#909)
         for path in paths:
             try:

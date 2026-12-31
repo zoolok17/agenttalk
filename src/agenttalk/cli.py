@@ -7460,11 +7460,12 @@ def _lane_publication_hold(lane: dict, store=None) -> str | None:
     if state == "final_pending_marker" and _lane_row_delivery_unlocatable(store, lane):
         return f"{hold}; its final record is written, but no step finishes it: {_LANE_CANNOT_COMPLETE_REPORT}."
     if state == "final_pending_marker":
-        return hold + f", then `{deliver}`; its final record is already written, so delivering finishes it."
+        return (hold + f", then `{deliver}`; its final record is already written, so delivering finishes it. "
+                "<you> is your agent name, typed without < and >.")
     if state in ("marker_corrupt", "marker_missing", "transaction_invalid"):
         return hold + ", then `lane recover --id <lane> --reason <why>`, which makes the lane active again."
     return hold + (f", then `lane recover --id <lane> --reason <why>`, then `{deliver}` or `lane abandon --id <lane>`. "
-                   f"If `recover` refuses, run `{deliver}`.")
+                   f"If `recover` refuses, run `{deliver}`. <you> is your agent name, typed without < and >.")
 
 
 def _lane_branch_gc_allowed(lane: dict | None, store=None) -> tuple[bool, str]:
@@ -7924,7 +7925,8 @@ def _lane_checkpoint_cleanup(store, lane_id: str, pending: dict, *,
             else lane_mod.STATUS_CLEANUP_FAILED
         )
         if error:
-            lane["worktree_cleanup_error"] = error[:500]
+            if not _lane_saved_leftover(lane):
+                lane["worktree_cleanup_error"] = error[:500]
         else:
             lane.pop("worktree_cleanup_error", None)
         lane_mod.save_lanes(store, data)
@@ -8257,7 +8259,8 @@ def _lane_terminal_boundary_error(error: str, conflicts: list[str], lane_id: str
             f"({error}); no consumable evidence was published. The lane remains delivered "
             "in a nonconsumable terminal HOLD because restoring it ACTIVE would overlap "
             f"lane(s) {conflict_ids}. Resolve or abandon the conflicting lane(s), then "
-            f"retry `{pc.cmd('lane deliver --id {i} --from <you> --head <head>', i=lane_id)}` with the same head.\n"
+            f"retry `{pc.cmd('lane deliver --id {i} --from <you> --head <head>', i=lane_id)}` with the same head. "
+            "<you> is your agent name, typed without < and >.\n"
         )
     return (
         "agenttalk lane deliver: terminal inputs changed at the delivery boundary "
@@ -8646,7 +8649,10 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
     if cleanup_lane.get("worktree_state") == lane_mod.STATUS_DELIVERED:  # #841: a gc started removing it, not saved
         sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: a "
                          "`lane gc --delete` started removing the checkout and could not save its end, so what stands "
-                         f"in {pc.line(wt_raw)} now may be somebody else's and was left alone; check it by hand.\n")
+                         f"in {pc.line(wt_raw)} now may be somebody else's and was left alone; check it by hand. "
+                         "Save any work, remove the folder yourself only if safe, then run "
+                         f"`{_lane_deliver_step(lane_id)}`; "
+                         "<you> is your agent name, typed without < and >.\n")
         return artifact, True, delivered_head
     named = _lane_left_folder(store, cleanup_lane)  # #849: the advice looks here; wt_raw may be a guess
     if (held := _lane_saved_leftover(cleanup_lane)) is not None:  # #849: Git said removed; neither it nor the check
@@ -8804,7 +8810,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     sys.stderr.write(
                         "agenttalk lane assign: delivered lane publication marker is not "
                         f"explicitly complete; retry `{_lane_deliver_step(lane_id)}` or repair the corrupt "
-                        "marker before force reassignment.\n"
+                        "marker before force reassignment. <you> is your agent name, typed without < and >.\n"
                     )
                     return 2
                 for other_key, other in lane_mod.reservation_lane_items(data, exclude=lane_id):
@@ -9398,7 +9404,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 return 3
             sys.stderr.write(
                 "agenttalk lane recover: an authoritative committed final exists; "
-                f"run `{_lane_deliver_step(lane_id)}` to complete its publication marker.\n"
+                f"run `{_lane_deliver_step(lane_id)}` to complete its publication marker; "
+                "<you> is your agent name, typed without < and >.\n"
             )
             return 3
         if outcome == "held":
@@ -9551,7 +9558,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     sys.stderr.write(
                         "agenttalk lane abandon: delivered lane publication marker is not "
                         f"explicitly complete; retry `{_lane_deliver_step(lane_id)}` or repair the corrupt "
-                        "marker before abandon.\n"
+                        "marker before abandon. <you> is your agent name, typed without < and >.\n"
                     )
                     return 2
                 if (lane_mod.cleanup_recovery_required(lane) and not damaged_path and _lane_saved_leftover(lane)
@@ -9880,6 +9887,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                     if ended:  # #841: written first: if the save after removing fails, no later step removes a new one
                         data = lane_mod.load_lanes(store)  # under the lane lock taken above
                         data["lanes"][lane_id]["worktree_state"] = seen["status"]
+                        data["lanes"][lane_id]["cleanup_pending"] = True
                         lane_mod.save_lanes(store, data)
                     try:
                         rc1, _out1, err1 = _git_write(store.root, ["worktree", "remove", "--", wt_path])
@@ -10050,7 +10058,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
         unfinished = sorted(
             (lane_id, lane) for lane_id, lane in (data.get("lanes") or {}).items()
             if isinstance(lane, dict) and lane.get("status") == lane_mod.STATUS_ABANDONED
-            and lane.get("worktree_state") in (lane_mod.STATUS_CLEANUP_PENDING, lane_mod.STATUS_CLEANUP_FAILED))
+            and (lane.get("worktree_state") in (lane_mod.STATUS_CLEANUP_PENDING, lane_mod.STATUS_CLEANUP_FAILED) or (
+                lane.get("worktree_state") == lane_mod.STATUS_ABANDONED and lane.get("cleanup_pending") is True)))
         listed = {key for key, _row in active_items} | set(recovery_keys) | {key for key, _row in unfinished}
         for key in sorted(set(identity) - listed):  # a damaged record that no section below lists is still named
             print(f"damaged lane record: {identity[key]}")
@@ -10137,7 +10146,8 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                 hint = (
                     ""
                     if id(lane) in found or lane_id in identity
-                    else f" (if the worktree is gone: `lane abandon --id {lane_id} --acknowledge-missing-worktree`)"
+                    else f" (inspect the folder and save any work; if safe, remove it yourself, then run "
+                         f"`lane abandon --id {lane_id} --acknowledge-missing-worktree`)"
                 )
                 print(f"  {lane_id}: {state} - Last check: {lane.get('worktree_cleanup_error') or 'none saved'}{hint}")
                 damaged_line(lane_id)
@@ -19861,6 +19871,7 @@ def _requeue_route(args: argparse.Namespace, orig: dict) -> str:
     return (
         "To send the work again as new work (not a retry) under a new request id: read the dead letter, save its "
         f'"body" to a file, and send it:\n{commands}{left_out}{needs}'
+        + ("<you> is your agent name, typed without < and >.\n" if send and "<you>" in send else "") +
         "Add any other fields the work needs (for a task, for example --subject and --work-item)."
     )
 

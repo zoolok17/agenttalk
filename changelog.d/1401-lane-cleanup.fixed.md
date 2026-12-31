@@ -1,0 +1,1 @@
+- **The sweep now keeps folders when a lane cleanup did not finish (#1401).** Lane status explains how to inspect and finish the cleanup.
