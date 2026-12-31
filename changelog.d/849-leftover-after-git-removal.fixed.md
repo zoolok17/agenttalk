@@ -7,10 +7,12 @@
   reason says that whether the folder is gone could not be established. Either way, no command to delete the branch is
   offered.
   - While the folder is there, a `lane deliver` or `lane abandon` retry repeats that reason and does not try the
-    removal again. Inspect the folder and save anything you need, including ignored files and links, remove it
+    removal again. If neither saved path gives the full location, do not remove the folder by hand. Check the saved
+    path first. Inspect the folder and save anything you need, including ignored files and links, remove it
     yourself, then run the step `lane status` names.
   - `lane status` shows the saved reason as "Last check: …", because the folder may have been removed since, and says:
-    "If the folder still exists, inspect it and save your files before you remove it." It names the step:
+    "If the folder still exists, inspect it and save your files, including ignored files and links, before you remove
+    it." It names the step:
     `lane deliver --id <lane> --from <you>` for a delivered lane, and says that `<you>` is your agent name, typed
     without `<` and `>` (copied as it is, PowerShell refuses it). For an abandoned one the step is
     `lane abandon --id <lane> --acknowledge-missing-worktree`. When a delivered lane's evidence is really missing or

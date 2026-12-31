@@ -372,3 +372,30 @@ def test_a_printed_deliver_step_says_what_you_is(command, tmp_path, monkeypatch,
     root, _folder = _left_lane(tmp_path, monkeypatch)
     text = _said(command, root, capsys)
     assert "--from <you>" in text and YOU in text, text
+
+
+@pytest.mark.real_git_job
+@pytest.mark.parametrize("stand_in", ["project", "elsewhere"])
+def test_deliver_does_not_look_at_a_guessed_folder(stand_in, tmp_path, monkeypatch, capsys):
+    root, folder = _left_lane(tmp_path, monkeypatch)
+    (folder / "nested" / ".agenttalk").mkdir(parents=True)
+    (root / folder.name).mkdir()  # the empty folder that a guess from the short name would look at
+    _edit_record(root, worktree_path=folder.name, worktree_toplevel_canonical=None)
+    if stand_in == "project":
+        monkeypatch.chdir(root)
+    text = _said(["deliver", "--id", "one", "--from", "dev"], root, capsys)
+    assert NO_PATH in text and not ADVICE.search(text), text
+
+
+@pytest.mark.real_git_job
+@pytest.mark.parametrize("saved", ["absent", "null"])
+def test_deliver_without_a_short_path_says_what_you_is(saved, tmp_path, monkeypatch, capsys):
+    root, _folder = _left_lane(tmp_path, monkeypatch)
+    data = lane_mod.load_lanes(Store(root))
+    if saved == "absent":
+        del data["lanes"]["one"]["worktree_path"]
+    else:
+        data["lanes"]["one"]["worktree_path"] = None
+    lane_mod.save_lanes(Store(root), data)
+    text = _said(["deliver", "--id", "one", "--from", "dev"], root, capsys)
+    assert "put that path back" in text and "--from <you>" in text and YOU in text, text

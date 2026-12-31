@@ -8432,7 +8432,8 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
                  f"`{_lane_deliver_step(lane_id)}` again") if kept else None
         if error:
             sys.stderr.write(
-                f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {error}.\n")
+                f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {error}; "
+                "<you> is your agent name, typed without < and >.\n")
         _lane_checkpoint_cleanup(store, lane_id, pending, success=not kept, error=error)
         return artifact, kept, delivered_head
     unsure_branch = None  # #787: the lane's branch, when no full path is saved
@@ -8467,10 +8468,11 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
                          "`lane gc --delete` started removing the checkout and could not save its end, so what stands "
                          f"in {pc.line(wt_raw)} now may be somebody else's and was left alone; check it by hand.\n")
         return artifact, True, delivered_head
+    named = _lane_left_folder(store, cleanup_lane)  # #849: the advice looks here; wt_raw may be a guess
     if (held := _lane_saved_leftover(cleanup_lane)) is not None:  # #849: Git said removed; neither it nor the check
         sys.stderr.write(  # of a checkout (which would overwrite the reason) runs again: the person removes the folder
             f"agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: {held}. Nothing was "
-            f"removed. {_lane_leftover_advice(wt_raw, 'Inspect the folder, remove it yourself')}, then run "
+            f"removed. {_lane_leftover_advice(named, 'Inspect the folder, remove it yourself')}, then run "
             f"`{_lane_deliver_step(lane_id)}` again; <you> is your agent name, typed without < and >.\n")
         return artifact, True, delivered_head
     in_use = _lane_worktree_launch_use(store, read_lane)
