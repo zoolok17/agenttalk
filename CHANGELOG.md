@@ -191,7 +191,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that a reset was interrupted, names the folders that lie aside, and stops; starting an agent with `agenttalk wrap`, or going on, takes up
   the rest.
   Every reset also writes a small index of which archived messages belong to which request number, before it moves
-  anything, so whatever agenttalk refused just before the reset it still refuses just after it, and nothing more. If the
+  anything, so whatever agenttalk refused just before the reset it still refuses just after it, and nothing more. One
+  rare exception: an answer that carries no request number and only names the old message (`in_reply_to`) can go out,
+  also when the work was withdrawn. If the
   index itself does not have exactly the shape agenttalk writes (for example a number with an empty list, an entry that
   is not a list, an id of the wrong length or shape, the same id twice, a request number that is empty or only blanks,
   or a session name agenttalk does not make), every send that carries a request number is refused, whatever its kind,
