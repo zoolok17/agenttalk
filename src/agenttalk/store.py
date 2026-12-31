@@ -7292,6 +7292,7 @@ class Store:
         *,
         since_id: str | None = None,
         locked: bool = True,
+        archived: bool = False, task_id: str | None = None, archive: dict | None = None,
     ) -> tuple[list[Message], list[dict[str, str | None]]]:
         """Return one full-validation snapshot as ``(valid, problems)``.
 
@@ -7320,8 +7321,9 @@ class Store:
                 collect_problems=True,
             )
             order = self._read_message_publication_order()
-            if order is None:
+            if order is None and not archived:
                 return valid, problems
+            order = order or {"messages": {}}
             ordered_ids = sorted(
                 order["messages"],
                 key=order["messages"].__getitem__,
@@ -7338,7 +7340,27 @@ class Store:
                         "reason": "publication_ordered_message_absent",
                     }
                 )
-            return valid, problems
+        if archived:
+            gap = "publication_ordered_message_absent"
+            missing = [p for p in problems if p["reason"] == gap]
+            try:
+                with os.scandir(self.compacted_dir) as it:
+                    ns = {e.name for e in it if task_id not in order["messages"] or e.is_file(follow_symlinks=False)}
+            except FileNotFoundError:
+                ns = set()
+            old = {p["id"] for p in missing if task_id in order["messages"]
+                   and order["messages"][p["id"]] < order["messages"][task_id] and f'{p["id"]}.json' in ns}
+            paths = ([self.compacted_dir / n for n in ns if n[-5:] == ".json"] if task_id not in order["messages"] else
+                     [self.compacted_dir / f'{p["id"]}.json' for p in missing if p["id"] not in old])
+            recovered, archive_problems, _, _, _ = self._validated_message_snapshot(paths=paths, collect_problems=True)
+            if task_id not in order["messages"]:
+                problems.extend(archive_problems)
+            found = old | {message.id for message in recovered}
+            if archive is not None:
+                archive.update(old=old, found={(ident, gap) for ident in found})
+            valid = sorted([*valid, *recovered], key=lambda message: message.id)
+            problems = [p for p in problems if p["reason"] != gap or p["id"] not in found]
+        return valid, problems
 
     def _validated_messages(self, *, since_id: str | None = None) -> list[Message]:
         """Shared trust gate behind ``messages_for`` and ``valid_messages``.
