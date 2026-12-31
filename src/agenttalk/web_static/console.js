@@ -421,6 +421,7 @@
     var active = document.activeElement;
     return isEditableControl(active) && !!closestActionComposer(active);
   }
+  var drawSkipped = false, drawnAsOf = null;
   function renderActiveViewFromPoll() {
     if (!isEditingAction()) renderActiveView();
   }
@@ -485,6 +486,7 @@
     if (opts.prefix) n.setAttribute('data-age-prefix', opts.prefix);
     if (opts.nullText) n.setAttribute('data-age-null', opts.nullText);
     if (opts.noHb) n.setAttribute('data-age-nohb', '1');
+    if (opts.heartbeat) n.setAttribute('data-age-heartbeat', '1');
     n.textContent = ageText(n);
     // Absolute wall-clock time on hover (v0.76.0): relative ages ("5m", "2h ago")
     // need interpretation; the tooltip lets a viewer judge "has this been stuck
@@ -523,6 +525,7 @@
     var sfx = n.getAttribute('data-age-suffix') || '';
     var nullText = n.getAttribute('data-age-null');
     if (n.getAttribute('data-age-nohb') === '1') return nullText || '';
+    if (n.getAttribute('data-age-heartbeat') === '1' && pollingStatus().label === 'Stale') return asOfTime(pageAsOf(), false) ? 'as of ' + asOfTime(pageAsOf(), false) : nullText || '';
     var item = {};
     var ts = n.getAttribute('data-age-ts');
     if (ts) item.ts = ts;
@@ -937,7 +940,7 @@
     var root = currentRoot();
     var project = (root && root.label) || 'agenttalk';
     var view = VIEW_LABELS[state.view] || 'Console';
-    document.title = project + ' - ' + view + ' - agenttalk';
+    document.title = (pollingStatus().label === 'Stale' ? 'Stale · ' : '') + project + ' - ' + view + ' - agenttalk';
   }
   function clearRootContext() {
     if (state.view === 'agent') state.view = 'overview';
@@ -1236,7 +1239,7 @@
     var when = '';
     var warn = false;
     if (typeof at === 'number' && isFinite(at)) {
-      try { when = ' from ' + new Date(at).toISOString().slice(11, 19) + ' UTC'; }
+      try { when = ' from ' + asOfTime(at, true); }
       catch (e) { when = ''; }
       var now = serverNow();
       warn = typeof now === 'number' && isFinite(now) && (now - at) > KEPT_WARN_MS;
@@ -1265,10 +1268,26 @@
   // calm banner turns into a warning with no new response, and the editor, its draft and the
   // scroll position are never touched.
   var freshSig = '';
+  function pageAsOf() {
+    var root = currentRoot(), good = root && lastGoodRoots[root.project_id];
+    return drawSkipped ? drawnAsOf : (root && typeof root._keptAt === 'number' ? root._keptAt : good && good.at);
+  }
+  function asOfTime(at, seconds) {
+    if (typeof at !== 'number' || !isFinite(at)) return '';
+    try {
+      var iso = new Date(at).toISOString(), now = new Date(serverNow()).toISOString();
+      return (iso.slice(0, 10) !== now.slice(0, 10) ? iso.slice(0, 10) + ' ' : '') + iso.slice(11, seconds ? 19 : 16) + ' UTC';
+    } catch (e) { return ''; }
+  }
   function renderFreshness() {
+    var stale = pollingStatus().label === 'Stale', at = asOfTime(pageAsOf(), true);
+    if (document.body) document.body.setAttribute('data-tc-stale', stale ? '1' : '0');
     var slot = document.getElementById('freshbar');
     if (!slot) return;
     var note = keptRootNote(currentRoot());
+    if (stale && !note) note = { warn: true, text: drawSkipped && stateFresh()
+      ? 'Connection back. New data appears when you leave the answer box' + (at ? '; until then this is as of ' + at : '') + '.'
+      : (at ? 'Connection lost. Showing the team as of ' + at + '. Reconnecting…' : 'Connection lost. Waiting for team data. Reconnecting…') };
     if (!note) {
       freshSig = '';
       clear(slot);
@@ -1312,6 +1331,7 @@
   }
   function serverClockText() {
     var now = serverNow();
+    if (pollingStatus().label === 'Stale') return asOfTime(pageAsOf(), true) ? 'as of ' + asOfTime(pageAsOf(), true) : 'Server time unavailable';
     if (typeof now !== 'number' || !isFinite(now)) return 'Server time unavailable';
     try { return new Date(now).toISOString().slice(11, 19) + ' UTC'; }
     catch (e) { return 'Server time unavailable'; }
@@ -1320,7 +1340,7 @@
     if (!lastState) {
       return { label: 'Connecting', tone: 'waiting', title: 'Waiting for the first server snapshot' };
     }
-    if (!stateFresh()) {
+    if (!stateFresh() || drawSkipped) {
       return { label: 'Stale', tone: 'stale', title: 'The last successful server snapshot is stale' };
     }
     // A server that answers can still hand out old data. Never "Current" above a banner that says so (#1365).
@@ -1696,7 +1716,7 @@
     titled(live, poll.title);
     live.appendChild(el('span', 'tc-live-label', poll.label));
     var clock = el('span', 'tc-clock', serverClockText());
-    titled(clock, 'Server-provided UTC time; advanced only by monotonic elapsed time');
+    titled(clock, pollingStatus().label === 'Stale' ? 'Time of the last data the page received, not the present time' : 'Server-provided UTC time; advanced only by monotonic elapsed time');
     live.appendChild(clock);
     bar.appendChild(live);
 
@@ -2009,6 +2029,7 @@
     if (typeof text === 'string') node.appendChild(titled(el('div', 'tc-agent-role', text), text));
   }
 
+  function heartbeatAge(a) { return { ts: a.last_seen, age_seconds: a.last_seen_age_seconds, _receivedAt: a._receivedAt, _serverAt: a._serverAt }; }
   function agentCard(root, a) {
     var info = agentStateInfo(a);
     var card = el('div', 'tc-agent-card');
@@ -2047,8 +2068,8 @@
     r4.appendChild(statusChip(info));
     r4.appendChild(el('span', 'tc-spacer'));
     r4.appendChild(ageEl('tc-agent-hb',
-      { ts: a.last_seen, age_seconds: a.last_seen_age_seconds },
-      { nullText: 'no hb', noHb: info.noHb,
+      heartbeatAge(a),
+      { heartbeat: true, nullText: 'no hb', noHb: info.noHb,
         title: "Last check-in (heartbeat) — how long since this agent reported it's alive; \"no hb\" = it hasn't" }));
     card.appendChild(r4);
     appendTurn(card, a);
@@ -3343,7 +3364,8 @@
       : (data && data.status) || 'unknown';
     rows.appendChild(leadChatStatusRow('State', stateValue));
     if (data && data.liveness && data.liveness.reason) {
-      rows.appendChild(leadChatStatusRow('Reason', data.liveness.reason));
+      rows.appendChild(leadChatStatusRow('Reason', lastState && !stateFresh()
+        ? data.liveness.reason.replace('lead heartbeat is fresh', 'lead heartbeat was fresh') : data.liveness.reason));
     } else if (data && data.detail) {
       rows.appendChild(leadChatStatusRow('Reason', data.detail));
     }
@@ -4131,7 +4153,7 @@
     }
     if (!data) {
       // Fetch in flight (or not yet requested) — for the SELECTED root (P2-5).
-      card.appendChild(transcriptEmpty('Loading transcript…', ''));
+      card.appendChild(transcriptEmpty(lastState && !stateFresh() ? 'Connection lost' : 'Loading transcript…', ''));
       fetchThread(rid);
       return card;
     }
@@ -4260,12 +4282,12 @@
       metaRow.appendChild(el('span', null, '·'));
       metaRow.appendChild(el('span', null, roleParts.join(' · ')));
     }
-    var since = liveAge({ ts: a.last_seen, age_seconds: a.last_seen_age_seconds });
+    var since = liveAge(heartbeatAge(a));
     if (since !== null && !info.noHb) {
       metaRow.appendChild(el('span', null, '·'));
       metaRow.appendChild(ageEl(null,
-        { ts: a.last_seen, age_seconds: a.last_seen_age_seconds },
-        { prefix: 'since ' }));
+        heartbeatAge(a),
+        { heartbeat: true, prefix: 'since ' }));
     }
     hInfo.appendChild(metaRow);
     appendTurn(hInfo, a);
@@ -4412,8 +4434,8 @@
     var hbRow = el('div', 'tc-sup-row');
     hbRow.appendChild(el('span', 'tc-sup-key', 'Heartbeat'));
     hbRow.appendChild(ageEl('tc-chip ' + statusClass(info),
-      { ts: a.last_seen, age_seconds: a.last_seen_age_seconds },
-      { suffix: ' ago', nullText: 'missing', noHb: info.noHb }));
+      heartbeatAge(a),
+      { heartbeat: true, suffix: ' ago', nullText: 'missing', noHb: info.noHb }));
     supRows.appendChild(hbRow);
     if (a.wrapped !== undefined) {
       var restartable = a.restartable !== undefined ? a.restartable : a.wrapped;
@@ -4863,8 +4885,10 @@
       if (!data) return;                       // non-ok — keep last-good
       if (seq < stateCommitted) return;        // stale response — drop (P2-4)
       stateCommitted = seq;
+      var previousAsOf = pageAsOf(), wasStale = pollingStatus().label === 'Stale';
       stampStatePayload(data);
       keepLastGoodRoots(data);
+      if (state.view !== 'lead-chat' && isEditingAction() && wasStale) { drawSkipped = true; drawnAsOf = previousAsOf; }
       var hadState = !!lastState;
       lastState = data;
       var projectChanged = reconcileProjectSelection();
@@ -4875,8 +4899,9 @@
       if (state.view === 'sessions' && state.sessionRid) {
         fetchThread(state.sessionRid, true);
       }
-      renderChrome();
+      if (state.view === 'lead-chat' || !isEditingAction()) { drawSkipped = false; drawnAsOf = null; }
       if (state.view !== 'lead-chat') renderActiveViewFromPoll();
+      renderChrome();
     }).catch(function () { statePending = false; /* transient — retry next tick */ });
   }
 
@@ -5189,7 +5214,8 @@
     state.now = serverNow();
     // Recompute server clock + relative ages without a network round-trip.
     var clock = document.querySelector('#topbar .tc-clock');
-    if (clock) clock.textContent = serverClockText();
+    if (clock) { clock.textContent = serverClockText(); titled(clock, pollingStatus().label === 'Stale' ? 'Time of the last data the page received, not the present time' : 'Server-provided UTC time; advanced only by monotonic elapsed time'); }
+    updateDocumentTitle();
     var live = document.querySelector('#topbar .tc-live');
     if (live) {
       var poll = pollingStatus();
@@ -5206,6 +5232,10 @@
     if (state.view === 'attention' && emptyTitle && emptyTitle.textContent === 'All clear' && !attentionFresh())
       renderActiveViewFromPoll();
     renderFreshness();   // a calm banner turns into a warning with no new response (#359)
+    var leadReason = document.querySelector('.tc-lead-status-card .tc-lead-status-row:last-child .tc-lead-status-value');
+    if (leadReason && leadReason.previousElementSibling && leadReason.previousElementSibling.textContent === 'Reason' && leadChatData && leadChatData.liveness && leadChatData.liveness.reason) leadReason.textContent = lastState && !stateFresh() ? leadChatData.liveness.reason.replace('lead heartbeat is fresh', 'lead heartbeat was fresh') : leadChatData.liveness.reason;
+    var loading = document.querySelector('.tc-transcript-card .tc-empty-title');
+    if (loading && (loading.textContent === 'Loading transcript…' || loading.textContent === 'Connection lost')) loading.textContent = lastState && !stateFresh() ? 'Connection lost' : 'Loading transcript…';
     // Flip the team-health summary when a poll outage ages state/attention past the
     // freshness window (v0.76.0): re-renders only the chrome (topbar/sidebar) + patches
     // the overview subtitle in place — never the scrollable grid/feed — and only when

@@ -1,0 +1,1 @@
+- **The classic console now marks team data as old when its connection is lost (#1385).** The ages of agents' signs of life keep counting between updates. The new console is not changed.
