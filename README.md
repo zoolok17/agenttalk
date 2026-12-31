@@ -1716,11 +1716,17 @@ switch controls it together with the usage-limit park above.
   wrapper checks an answer for, under the commit-gate policy). This covers a server error from 500 to
   599, 529 included, and a lost connection that Claude reports. The question stays waiting and is tried
   again after 15, 30 and then every 60 minutes. A lost connection is waited for at most two hours because
-  a wrong address or broken DNS looks the same. The clock starts at the first lost-connection failure;
-  a quota, throttling or overload wait resets it, and it starts again with the next lost-connection failure.
-  Then one more try is made, and if the connection still fails, the failure is handled as any other.
-  A task or review request is normally set aside on its third lost connection, even if a quota wait
-  restarted the clock. Codex connection errors are not covered.
+  a wrong address or broken DNS looks the same. The clock starts at the first server error or lost
+  connection. A quota, throttling or overload wait resets it, as does a successful try; for a checked
+  question, another try that ends without a provider failure also resets it. The clock then starts again
+  with the next server error or lost connection. Then one more try is made, and if the connection still
+  fails, the failure is handled as any other. Codex connection errors are not covered.
+
+  A lost connection on a task or a review request is waited for in the same way, also without the
+  commit-gate policy. Such a request is set aside at its third lost connection, or earlier if the two
+  hours run out first, even if a quota wait restarted the clock in between. If a wait could not be saved
+  and the wrapper restarts, the count can start over. If its answer has already arrived, or the request
+  was withdrawn, it is closed instead.
 
 **What you will notice**
 
