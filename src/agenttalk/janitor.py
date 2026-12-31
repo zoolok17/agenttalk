@@ -1045,10 +1045,10 @@ def wip_commit_dirty_worktree(path: Path, *, default_branches: list[str]) -> Wip
            else "Git's status answer was not in the expected form, so it is not known what `git add -A` would change"
            if rc == 0 and status and not status.endswith("\n")  # "XY <path>": no NUL, and "??" or two of " MTADRCU"
            or any(not re.fullmatch(r"(?!  )(\?\?|[ MTADRCU]{2}) [^\0\n]+", line) for line in lines)
-           else "a file has a staged version and newer changes that are not staged; `git add -A` would overwrite the "
-           "staged version: commit or unstage it by hand"
-           if any(line[0] in "MARCT" and line[1] in "MD" for line in lines) else None)
-    if why:  # #842 point 2: `git add -A` would replace the staged version (MM, AM, MD, AD, and a type change TM, TD)
+           else "a file has a staged version and newer changes that are not staged, or an unresolved merge; `git add "
+           "-A` would overwrite the staged version or mark the merge resolved: commit, unstage or resolve it by hand"
+           if any(line[0] not in " ?" and line[1] != " " for line in lines) else None)
+    if why:  # #842 point 2: any staged change (X) with any unstaged one (Y), an unmerged file included (UU, AA, DU)
         return WipCommitResult(message=f"  REFUSED dirty worktree on {branch} ({why}): {path}", refused=True)
     add_rc, _out, add_err = _run_git_checked(path, "add", "-A")  # #856: read as UTF-8
     if add_rc != 0:

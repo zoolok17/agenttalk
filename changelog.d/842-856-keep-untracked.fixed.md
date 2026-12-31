@@ -14,13 +14,13 @@
     a checkout that holds only those is removed as before. `worktree release` and the janitor use the same rule, so
     every command gives the same answer for the same folder.
   - The janitor (`agenttalk janitor --apply`), before it saves unsaved work in a checkout as a work-in-progress
-    commit, now refuses when a file has a staged version (a link staged as a regular file included) and newer changes
-    that are not staged, because saving would overwrite the staged version: commit or unstage it by hand. It also
-    refuses when Git's status answer is not in the form agenttalk expects, because then it is not known what saving
-    would change. After its commits it looks again at every checkout, because a commit hook can create ignored files.
-    A folder in `.worktrees` that holds files but no checkout (no `.git` file of its own and none inside it), for
-    example a half-made or hand-pruned checkout, and the `.worktrees` folder itself, are kept for a person to look at,
-    whatever setting selected them.
+    commit, now refuses when a file has a staged version and any newer change that is not staged, or a merge that is
+    not resolved, because saving would overwrite the staged version or mark the merge resolved: commit, unstage or
+    resolve it by hand. It also refuses when Git's status answer is not in the form agenttalk expects, because then it
+    is not known what saving would change. After its commits it looks again at every checkout, because a commit hook
+    can create ignored files. A folder in `.worktrees` that holds files but no checkout (no `.git` file of its own and
+    none inside it), for example a half-made or hand-pruned checkout, and the `.worktrees` folder itself, are kept for
+    a person to look at, whatever setting selected them.
   - On Windows, Git's answers are now read as UTF-8, as Git writes them, and no longer with the console's code page.
     A file name with a character outside that code page is shown correctly, and when Git's answer cannot be read at
     all, the janitor keeps the checkout and says "Git's answer could not be read as UTF-8".

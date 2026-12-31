@@ -235,6 +235,51 @@ def test_842_point_2_a_staged_type_change_with_other_changes_is_never_overwritte
     assert result.refused is True and STAGED in result.message, result.message
 
 
+@pytest.mark.parametrize("state", ["MT", "AT"])
+def test_842_point_2_an_unstaged_type_change_over_a_staged_version_is_never_overwritten(cfg, state):
+    """Fix round 3: a link staged in Git's index (M: new contents; A: a new file), then a regular file on disk in its
+    place, which Git reads as an unstaged type change (`core.symlinks` on). No Windows privilege is needed."""
+    wt = cfg.repo / ".worktrees" / "typed"
+    _git(cfg.repo, "worktree", "add", "-qb", "typed", str(wt))
+    _git(wt, "config", "core.symlinks", "true")
+    name = "link" if state == "MT" else "newlink"
+    if state == "MT":
+        _git(wt, "update-index", "--add", "--cacheinfo", f"120000,{_blob(wt, 'old-target')},link")
+        _git(wt, "commit", "-qm", "a link")
+    _git(wt, "update-index", "--add", "--cacheinfo", f"120000,{_blob(wt, 'staged-target')},{name}")
+    (wt / name).write_text("a regular file\n", encoding="utf-8")
+    assert _show(wt, "status", "--porcelain").stdout.startswith(f"{state} {name}"), _show(wt, "status", "--porcelain")
+
+    result = janitor.wip_commit_dirty_worktree(wt, default_branches=["master"])
+
+    assert _show(wt, "show", f":{name}").stdout == "staged-target", result.message  # the staged link survives
+    assert "wip:" not in _show(wt, "log", "-1", "--format=%s").stdout
+    assert result.refused is True and STAGED in result.message, result.message
+
+
+def test_842_point_2_an_unresolved_merge_is_never_marked_resolved(cfg):
+    """Fix round 3: `git add -A` on a conflict (UU) would stage the file with its conflict markers as resolved."""
+    wt = cfg.repo / ".worktrees" / "merging"
+    _git(cfg.repo, "worktree", "add", "-qb", "merging", str(wt))
+    for branch, text in (("merging", "base\n"), ("other", "theirs\n"), ("merging", "ours\n")):
+        _git(wt, "checkout", "-q", "-B" if branch == "other" else "--no-guess", branch)  # other: from the base commit
+        (wt / "both.txt").write_text(text, encoding="utf-8")
+        _git(wt, "add", "both.txt")
+        _git(wt, "commit", "-qm", text.strip())
+    _show(wt, "merge", "-q", "other")  # fails: both sides changed the line
+    assert _show(wt, "status", "--porcelain").stdout.startswith("UU both.txt"), _show(wt, "status", "--porcelain")
+
+    result = janitor.wip_commit_dirty_worktree(wt, default_branches=["master"])
+
+    assert _show(wt, "ls-files", "-u").stdout.strip(), result.message  # still unmerged: nothing marked it resolved
+    assert result.refused is True and "unresolved merge" in result.message, result.message
+
+
+def _blob(folder: Path, text: str) -> str:
+    return subprocess.run(["git", "-C", str(folder), "hash-object", "-w", "--stdin"], input=text, capture_output=True,
+                          text=True, check=True).stdout.strip()
+
+
 # --- #856: the work-in-progress save reads Git's answers as UTF-8 ---------------------------------------------------
 
 
