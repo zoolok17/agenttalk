@@ -165,7 +165,7 @@ agenttalk doctor
 ```
 
 Add `.agenttalk/`, `.worktrees/`, `.claude/settings.json` and `.codex/hooks.json` to your project's `.gitignore` and
-commit that file: a close needs a clean checkout.
+commit that file: a close needs a clean checkout. If Git already tracks a hook file, review and commit its changes.
 
 One agent is enough to start:
 
@@ -181,12 +181,12 @@ until then, commands that need a peer require an explicit `--to`.
 If Codex must call agenttalk from inside its sandbox, enable the per-project
 config block:
 
+Save a copy of `~/.codex/config.toml` first; Codex documents only the trust setting for a project, so do not count on
+it never asking. [Let Codex call agenttalk](../README.md#let-codex-call-agenttalk) says what it writes and how to undo it.
+
 ```powershell
 agenttalk codex-config --enable
 ```
-
-This writes into your own Codex settings (`~/.codex/config.toml`). Codex then runs **every** command in this project
-without asking, not only agenttalk. Undo it with `agenttalk codex-config --disable` (the project stays trusted).
 
 When running outside the project root, put the global root option before the
 subcommand:
@@ -538,7 +538,7 @@ close records.
 ### Lead-led team
 
 A lead coordinates, tracks replies, and reports status. When asked, a lead may set
-up the team (`agenttalk supervise --init`, whose template it renames to the roster names and fills in for each teammate in `.agenttalk/supervisor.json`, then checks with `agenttalk supervise --bootstrap-check` before launching (every error must be fixed except `supervisor_agent_not_fresh`, which clears once the supervisor runs); then `agenttalk supervise --select-pwsh`) and start the supervisor, but it never starts a teammate's own assistant directly: teammates start only through the supervisor or the wrapper. Setting up and starting the supervisor is Windows only (host selection refuses elsewhere, and there is no bundled supervisor on Linux or macOS); there the lead tells you which commands to run. The lead does not
+up the team (`agenttalk supervise --init`, whose template it renames to the roster names and fills in for each teammate in `.agenttalk/supervisor.json`, then checks with `agenttalk supervise --bootstrap-check` before launching (every error must be fixed; `supervisor_agent_not_fresh` can wait until the check is run again after the start); then `agenttalk supervise --select-pwsh`) and start the supervisor, but it never starts a teammate's own assistant directly: teammates start only through the supervisor or the wrapper. Setting up and starting the supervisor is Windows only (host selection refuses elsewhere, and there is no bundled supervisor on Linux or macOS); there the lead tells you which commands to run. The lead does not
 override typed state.
 
 To see how the team is doing at a glance, run `agenttalk overview` (in a Claude Code seat, `/agenttalk`; in a Codex seat, `$agenttalk`). It prints one read-only screen: what needs attention, who is waiting for whom, and how each agent is doing. It never moves a message cursor, changes anything or starts work. Add `--enable-budget` to also show the paid-model ledger for this machine; leave it out otherwise.
@@ -763,8 +763,8 @@ bin/agenttalk.cmd
 ```
 
 The scaffold holds placeholder agents. Before you start the monitor, put your agents and their launch commands in
-`supervisor.json` and fix every error of `agenttalk supervise --bootstrap-check` except
-`supervisor_agent_not_fresh`, which clears once the monitor runs.
+`supervisor.json` and fix every error of `agenttalk supervise --bootstrap-check`. Before the first start you can set aside
+`supervisor_agent_not_fresh`. Run the check again after starting: it clears when that agent sends a fresh heartbeat.
 
 The scripts require PowerShell Core 7+. Stable 7.4+ is recommended; stable
 7.0-7.3 and prereleases warn, while Windows PowerShell 5.1 is refused. Select
@@ -911,8 +911,9 @@ agenttalk lane check --id docs-manual
 agenttalk lane deliver --id docs-manual --from codex-dev
 ```
 
-Replace `main` with your branch's name (`git branch --show-current`). Commit the work in the lane folder before you
-deliver: delivery takes only commits, and an uncommitted file is left out although `deliver` says GO.
+Replace `main` with your branch's name (`git branch --show-current`). **Before you run `lane deliver`**, commit the work
+in the lane folder. A staged change or an edit to a tracked file stops delivery. A new file Git does not track can be left
+out even when `deliver` says GO: if `cleanup_pending` follows, move it out, run `lane deliver` again and use a new lane.
 
 Release-class lanes require the provisioned worktree. `--no-worktree` is only
 valid with `--advisory` plus a recorded reason; that audit record does not prove
@@ -1002,8 +1003,9 @@ commands inspect recorded states, so the count is not a count of passing tests o
 existing unscoped gate view and `gates.count`.
 
 Close records aggregate gates, review lenses, sign-offs, remediation, and a
-frozen revision. A close reads only the checks of its own part (`--scope`, or `--gate-scope` if given), and a part
-with no check says GO, so name the part of the checks above:
+frozen revision. A normal close checks the named part (`--gate-scope`, otherwise `--scope`) and global checks. A missing required check,
+or one recorded only in another part, can also stop it. Choosing the wrong part can give GO without checking your tests.
+So name the part of the checks above:
 
 ```powershell
 agenttalk close open --id rel-071 --from codex-lead --scope release --gate-scope release:v1 --revision <sha> --non-lane-isolation-not-asserted

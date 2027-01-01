@@ -122,13 +122,12 @@ target a peer require an explicit `--to` (or a peer in the roster).
 For Codex, enable the project sandbox block so Codex can call agenttalk from
 inside its workspace sandbox:
 
+Save a copy of `~/.codex/config.toml` first; Codex documents only the trust setting for a project, so do not count on
+it never asking. [Let Codex call agenttalk](../README.md#let-codex-call-agenttalk) says what it writes and how to undo it.
+
 ```powershell
 agenttalk codex-config --enable
 ```
-
-This writes a block for this project into your own Codex settings (`~/.codex/config.toml`). Codex then runs **every**
-command in this project without asking, not only agenttalk, and may write in the project folder. Check it with
-`agenttalk codex-config --status`; undo it with `agenttalk codex-config --disable` (the project stays trusted).
 
 On Windows PowerShell, set the current terminal identity like this:
 
@@ -621,8 +620,8 @@ This writes `.agenttalk/supervisor.json`, `.agenttalk/supervisor.ps1`,
 
 The scaffold holds placeholder agents. Before you start the monitor, put your agents and their launch commands in
 `.agenttalk/supervisor.json` (see the [supervisor tutorial](supervisor-tutorial.md)), and run
-`agenttalk supervise --bootstrap-check`. Fix every error it reports, except `supervisor_agent_not_fresh`, which
-clears once the monitor runs.
+`agenttalk supervise --bootstrap-check`. Fix every error it reports. Before the first start you can set aside
+`supervisor_agent_not_fresh`. Run the check again after starting: it clears when that agent sends a fresh heartbeat.
 
 The Windows scripts require PowerShell Core 7+. Stable 7.4+ is recommended;
 stable 7.0-7.3 and prereleases run with warnings, while Windows PowerShell 5.1
@@ -1110,13 +1109,17 @@ removed: the earlier checkout stays, kept in the lane record as a claim
 (`occupancy_worktrees`).
 
 Commit the work first, in the folder that `lane workspace` prints (`git -C <workspace> add -A`, then
-`git -C <workspace> commit`). Delivery takes only commits. A file that is not committed is left out, `deliver` still
-says GO, and the lane waits in `cleanup_pending`. Committing it then does not add it to the delivery: move the file
-out of the lane folder, run `lane deliver` again, and deliver the file with a new lane. If you already committed
-there, `deliver` answers `worktree HEAD changed before teardown`. With nothing uncommitted left there, keep your
-commit (`git -C <workspace> branch keep-work`), set the lane branch back to the delivered commit
-(`git -C <workspace> reset --hard <id>`, where `<id>` is the one after `@` in the `delivered` line) and deliver again.
-Then deliver the work on `keep-work` with a new lane.
+`git -C <workspace> commit`). A staged change or an edit to a tracked file stops delivery. A new file Git does not track
+can be left out even when `deliver` says GO: if `cleanup_pending` follows, move it out of the lane, run `lane deliver`
+again, and deliver it in a new lane. If you committed after delivering (`worktree HEAD changed before teardown`):
+
+1. Run `git -C <workspace> status --porcelain`. Stop if it fails or lists anything, and save those changes first.
+2. Run `git -C <workspace> branch keep-work`. If that fails, stop, and use an unused name instead, here and below.
+3. Run `git -C <workspace> rev-parse keep-work HEAD`. Stop unless it works and prints the same number twice.
+4. Run `git -C <workspace> reset --keep <id>`, with the number after `@` in the first `delivered` line. Stop on an error.
+5. Run `lane deliver` again.
+6. Once the first delivery is merged, run `git -C <new-workspace> cherry-pick keep-work` (one saved commit) in a new lane.
+   Stop on a conflict; otherwise check the lane and deliver it.
 
 Deliver:
 
@@ -1253,9 +1256,9 @@ Exit `3` means stop: the request was withdrawn, it was sent before the latest
 epoch barrier, message history is unreadable or invalid, or a gate says HOLD.
 A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A non-barrier file rejected only for its team, signature or unknown kind does not stop `check` (#1156); run `agenttalk doctor`. An invalid barrier stops `check --epoch`.
 
-Close records aggregate gates and review evidence for a frozen revision. A close reads only the checks of its own
-part: `--scope`, or `--gate-scope` if given. A part that holds no check says GO. The checks above are in
-`release:manual`, so name it:
+Close records aggregate gates and review evidence for a frozen revision. A normal close checks the named part (`--gate-scope`, otherwise `--scope`) and global checks. A missing required check,
+or one recorded only in another part, can also stop it. Choosing the wrong part can give GO without checking your tests. The checks
+above are in `release:manual`, so name it:
 
 ```powershell
 agenttalk close open --id rel-070 --from claude-lead --scope release --gate-scope release:manual --revision <sha> --non-lane-isolation-not-asserted
@@ -1407,7 +1410,8 @@ agenttalk knowledge publish --from claude-lead --type lesson --key docs.explicit
 agenttalk knowledge pull --type lesson --scope docs --tags docs --include-uncurated
 ```
 
-Both dates must lie in the future: a lesson past its expiry date is hidden at once, although `publish` accepts it. In
+Choose a future review date and a later expiry. An overdue review leaves a verified lesson visible; expiry hides it from
+normal pulls. In
 sh, write `$(date -d '+30 days' +%F)` and `$(date -d '+6 months' +%F)` (macOS: `date -v+30d +%F`, `date -v+6m +%F`).
 
 ### Lesson packs

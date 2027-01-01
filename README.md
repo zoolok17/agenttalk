@@ -582,8 +582,8 @@ runs; don't skip it.
 
 ### Let Codex call agenttalk
 
-`agenttalk codex-config --enable` writes a per-project block into
-Codex's own `~/.codex/config.toml`:
+Save a copy of `~/.codex/config.toml` first. `agenttalk codex-config --enable` writes a per-project block into Codex's
+own `~/.codex/config.toml`:
 
 ```toml
 trust_level = "trusted"
@@ -591,14 +591,10 @@ approval_policy = "never"
 sandbox_mode = "workspace-write"
 ```
 
-This is broader than just agenttalk: it removes Codex's approval
-prompts for **every** command it runs in this project, not only bus
-commands, and grants workspace-write sandbox access. Without it, Codex
-prompts for approval on each `agenttalk` invocation, which breaks
-unattended listen loops. Consent to this knowingly — check the current
-state with `agenttalk codex-config --status`, and undo it with
-`agenttalk codex-config --disable` (this keeps `trust_level`, only
-clearing `approval_policy`/`sandbox_mode`).
+This marks the project trusted. It writes `approval_policy` and `sandbox_mode` there too, but Codex documents only
+`trust_level` in this project block, so do not count on every command running without a prompt. Neither entry is limited
+to agenttalk. `agenttalk codex-config --status` shows the file settings; `--disable` removes the two entries and leaves
+trust in place. Restore any previous values yourself and restart Codex.
 
 ### Start one agent as a self-guiding lead
 

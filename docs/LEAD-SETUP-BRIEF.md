@@ -185,7 +185,7 @@ Before you offer anything, report each assistant in exactly one of these ways:
 - **Codex must be `codex.exe` itself.** If the lookup finds `codex.cmd`, `codex.bat` or `codex.ps1` (a shim in
   front of the program), report it as found as a shim and do not offer Codex: `agenttalk wrap` starts a Codex shim
   only for one npm folder layout and refuses every other, so a Codex seat started through a shim could stop on its
-  first message. Ask your human for the full path of `codex.exe` (in the folder where the look-up found `codex.ps1`, an npm install keeps it at
+  first message. Ask your human for the full path of `codex.exe` (for a global Windows x64 npm install, look beside the shim the look-up found, under
   `node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe`)
   and check that path instead.
 
@@ -761,7 +761,8 @@ also grows with failures and exits. Expected `doctor` warnings for a new team ar
 `heartbeat.<lead>`, `codex_config` (the wizard leaves Codex's settings alone), and these two:
 `scratch_hygiene` because the team folder is not a Git repository, and `operator_facing` while you, the liaison,
 have no fresh heartbeat and no `wait` running. Say what they leave unchecked; any other `scratch_hygiene` or `operator_facing` result is a
-real finding. `FAIL powershell_host` means that the `--select-pwsh` command of W9 has not been run.
+real finding. For `FAIL powershell_host`, read the reason beside it. Only if no host is selected, your human runs the W9 command;
+then run `doctor` again and read any warning.
 
 ### W11. Stopping one seat
 
@@ -1739,10 +1740,8 @@ expected until the points below are dealt with:
   set up here, a continuous Codex wrapper has run here, or doctor could not check the files or the
   markers (an unreadable file or marker is an error, not `N/A`). This brief leaves the supervisor out, so
   a `FAIL` that names only the supervisor can wait. When the team has a Codex agent on Windows,
-  your human runs this once, in their own window, with the Python's full path:
-  `& '<python path>' -I -m agenttalk --root '<team>' supervise --select-pwsh`
-  (as in W9). Then `status` shows `powershell: OK`. Without it, a Codex agent that hangs is not stopped, and `doctor`
-  shows `FAIL` once a continuous Codex wrapper has run.
+  read the reason beside `ERROR` or `FAIL`.
+  Only if no host is selected, your human runs the W9 command; then run `status` again and read any warning.
 - `FAIL codex_skills` (`7/7 missing`): Codex's skill files are not installed. If Codex is
   not used on this computer, it is harmless. Installing the skills (step 2b) clears it.
 - `warn escalation_target` and `warn task_kind_availability`: they appear because no seat
@@ -1971,9 +1970,9 @@ lessons before work). State these yourself as well:
 If you will use **Codex as the lead** (the assistant your human talks to), Codex
 asks permission for each agenttalk command unless the human allows it. Read what
 `agenttalk codex-config --status` says, explain the change, and run
-`agenttalk codex-config --enable` only after your human agrees. It lets Codex run
-**any** command in this project without asking, not just agenttalk commands. Undo it
-with `agenttalk codex-config --disable`. Wrapped Codex seats got what they needed from
+`agenttalk codex-config --enable` only after your human agrees. Before that, save
+a copy of `~/.codex/config.toml`; Codex documents only the trust setting for a project, so do not count on it never asking.
+[Let Codex call agenttalk](https://github.com/zoolok17/agenttalk/blob/master/README.md#let-codex-call-agenttalk) says what it writes and how to undo it. Wrapped Codex seats got what they needed from
 the flags in the start script, so this is only for a Codex lead.
 
 > **Tell your human:** "These are the rules your team works under. You can change
@@ -2186,10 +2185,8 @@ start_seat reviewer  codex  "$TEAM/seats/reviewer"  --effort high -- "$CODEX_BIN
 2. Wait about ten seconds, then:
    `agenttalk --root '<team>' status`. Each started seat should show
    `waiting health=idle_waiting` with `last_seen` a few seconds ago. With a Codex seat on Windows, `status` may also
-   print `powershell: ERROR`: no PowerShell host is selected. It says to install PowerShell 7, which may be installed
-   already; your human runs this once, in their own window, with the Python's full path:
-   `& '<python path>' -I -m agenttalk --root '<team>' supervise --select-pwsh`
-   (as in W9). Then `status` shows `powershell: OK`.
+   print `powershell: ERROR`. Read the reason on its `warning:` line. Only if no host is selected, your human runs the W9 command
+   (PowerShell 7 may be installed already); then run `status` again and read any warning.
 3. First take anything already waiting for you (step 6's `drain`): a seat you started
    after an earlier failure may already have written to you, and `wait` would return that
    instead. Then send each seat one cheap message to prove it replies (this uses a little
@@ -2285,8 +2282,9 @@ echo $!
 ```
 
 When the job ends, read that file and act on it. An empty file after 30 minutes means
-nothing arrived. The last line of each block prints the wait's process number. To end the wait before it times out,
-for example before a `drain`, use that number (`Stop-Process -Id <number>`; sh: `kill <number>`), never a name.
+nothing arrived. The last line of each block prints the number of the program you started; if you are not sure it still
+runs, let it finish. To end the wait early, for example before a `drain`, use that number (`Stop-Process -Id <number>`;
+sh: `kill <number>`, in the same window), never a name.
 
 **The check-in, every time:**
 
@@ -3161,9 +3159,8 @@ works from a fresh shell; and your human knows how to start, stop and restart.
   only when no host is selected, there are no supervisor files, there is no continuous Codex wrapper marker (a Codex lead loop
   counts), and doctor could read all of them; a file or marker it cannot read is an error. The host is
   used by the supervisor and by the hang watchdog of a continuous Codex wrapper. Before you use the
-  supervisor, or when the team has a Codex agent on Windows, your human runs this once, in their own window, with the
-  Python's full path: `& '<python path>' -I -m agenttalk --root '<team>' supervise --select-pwsh`
-  (as in W9). Then `status` shows `powershell: OK`. Without it, a Codex agent that hangs is not stopped.
+  supervisor, or when the team has a Codex agent on Windows, read the reason beside `ERROR` or `FAIL`.
+  Only if no host is selected, your human runs the W9 command; then run `status` again and read any warning.
 - **Fixed after 0.101.1:** the Linux and macOS start problem with a linked environment (step 2a)
   is fixed in 0.102.0, so with that release or a newer one the `--copies` workaround is not needed.
 
