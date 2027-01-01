@@ -419,7 +419,8 @@ def test_842_six_4_a_save_never_commits_on_a_branch_look_that_failed_with_output
 def test_842_six_4_a_checkout_with_no_commit_yet_is_kept_as_unreadable(cfg):
     """Real Git: with no commit yet, `rev-parse --abbrev-ref HEAD` prints "HEAD" and exits 128."""
     fresh = cfg.repo / ".worktrees" / "fresh"
-    _git(cfg.repo, "worktree", "add", "-q", "--orphan", "-b", "fresh", str(fresh))
+    _git(cfg.repo, "worktree", "add", "-q", "--detach", str(fresh))  # `worktree add --orphan` needs Git 2.42
+    _git(fresh, "checkout", "-q", "--orphan", "fresh")
     looked = _show(fresh, "rev-parse", "--abbrev-ref", "HEAD")
     assert (looked.returncode, looked.stdout.strip()) == (128, "HEAD"), looked
 
