@@ -6180,3 +6180,14 @@ def test_870_r1_project_root_outside_home_hidden(tmp_path, monkeypatch, capsys, 
     assert cli.main(args + ["--show-personal"]) == 0
     output = capsys.readouterr().out
     assert str(root) in (json.loads(output)["warnings"][-1] if as_json else output)
+
+
+def test_status_a_cursor_file_that_is_not_utf_8_does_not_stop_and_is_a_sign_of_running(
+    store: Store, store_root: Path, capsys: pytest.CaptureFixture
+) -> None:
+    (store.state_dir / "beta.cursor").write_bytes(b"\xff\xfe")
+    store.send(sender="alpha", recipient="beta", body="one", kind="message")
+
+    warnings, out = _beta_warnings(store, store_root, capsys)
+
+    assert _unsure(warnings, store.cursor_unknown("beta")[1]) and "Possible causes" not in out

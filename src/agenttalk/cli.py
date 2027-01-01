@@ -1339,7 +1339,7 @@ def _seat_left_a_sign(store: Store, name: str, sent: list[Message] | None) -> bo
             return True
     except FileNotFoundError:
         pass
-    except OSError:  # it is there but cannot be read (a sharing lock, a changed permission): its size says
+    except (OSError, UnicodeDecodeError):  # there but not readable (a lock, a permission, not UTF-8): its size says
         try:
             if files["cursor"].stat().st_size > 0:  # something wrote it
                 return True
