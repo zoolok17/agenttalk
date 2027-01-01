@@ -7160,7 +7160,7 @@ def test_delivery_recovers_when_teardown_succeeds_but_cleanup_save_fails(
         lane_state = data["lanes"]["cleanup-save"]
         if lane_state.get("status") == lanes.STATUS_DELIVERED:
             delivered_saves += 1
-            if delivered_saves == 4:
+            if delivered_saves == 5:  # #1401: the removal-started mark is one more save
                 raise OSError("injected cleanup checkpoint failure")
         return real_save(target_store, data)
 

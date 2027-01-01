@@ -145,7 +145,7 @@ def test_status_step_for_held_cleanup_finishes_or_says_what_to_do(tmp_path, caps
         assert not folder.exists()
 
 
-@pytest.mark.parametrize("state", ["abandoned", "cleanup_failed"])
+@pytest.mark.parametrize("state", ["abandoned", "delivered", "cleanup_failed"])
 def test_abandoned_removal_marker_status_step_can_be_completed(tmp_path, capsys, state):
     root, base = _repo(tmp_path)
     folder = _assign_worktree(root, base, "abandoned1401")["worktree_path"]
@@ -156,7 +156,7 @@ def test_abandoned_removal_marker_status_step_can_be_completed(tmp_path, capsys,
     data = lanes.load_lanes(store)
     row = data["lanes"]["abandoned1401"]
     row["worktree_state"] = state
-    if state == "abandoned":
+    if state != "cleanup_failed":
         row["cleanup_pending"] = True
     else:
         row.pop("cleanup_pending", None)
@@ -165,8 +165,16 @@ def test_abandoned_removal_marker_status_step_can_be_completed(tmp_path, capsys,
     capsys.readouterr()
     assert _run_raw(["lane", "status"], root) == 0
     status = capsys.readouterr().out
+    if state == "cleanup_failed":  # an ordinary saved reason: deal with it, then abandon again
+        printed = re.search(r"then run `(lane abandon --id abandoned1401)` again", status)
+        assert printed and "deal with what the last check names" in status and "remove it yourself" not in status
+        assert _run_raw(shlex.split(printed.group(1)), root) == 0
+        assert not os.path.exists(folder)
+        assert lanes.load_lanes(store)["lanes"]["abandoned1401"]["worktree_state"] == lanes.STATUS_ABANDONED
+        return
     printed = re.search(r"`(lane abandon --id abandoned1401 --acknowledge-missing-worktree)`", status)
     assert printed and "save any work" in status and "remove it yourself" in status
+    assert "its end was not saved" in status and "Last check" not in status
     shutil.rmtree(folder)
     assert _run_raw(shlex.split(printed.group(1)), root) == 0
     assert lanes.load_lanes(store)["lanes"]["abandoned1401"]["worktree_state"] == lanes.STATUS_CLEANUP_ACKNOWLEDGED

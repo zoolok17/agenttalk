@@ -8675,25 +8675,17 @@ def _lane_deliver_cleanup(store, lane_id: str, pending: dict, cleanup_lane: dict
         with store._config_lock():  # every lane writer takes this lock: none gets in between the look and the removal
             if _lane_changed(store, lane_id, cleanup_lane):
                 raise lane_mod.LaneError("lane changed before teardown")
-            from agenttalk import _atomic
-            record = lane_mod.lanes_path(store)
-            before = record.read_bytes().decode("utf-8")
             data = lane_mod.load_lanes(store)
             data["lanes"][lane_id]["worktree_state"] = lane_mod.STATUS_DELIVERED
             lane_mod.save_lanes(store, data)
             try:
                 rc, _out, err = _git_write(store.root, ["worktree", "remove", "--", wt_raw])
             except GitWriteError as exc:
-                if isinstance(exc.__cause__, OSError):
-                    _atomic.write_text(record, before)
-                sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: "
-                                 f"{exc}.\n")
-                return artifact, True, delivered_head
-            if rc != 0:
-                _atomic.write_text(record, before)
-                sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is pending: "
-                                 f"{err.strip()}.\n")
-                return artifact, True, delivered_head
+                if not isinstance(exc.__cause__, OSError):  # a time-out: Git may still be removing it; the mark stays
+                    sys.stderr.write("agenttalk lane deliver: the lane is delivered, but its worktree cleanup is "
+                                     f"pending: {exc}.\n")
+                    return artifact, True, delivered_head
+                rc, err = 1, str(exc)  # Git did not start: saved below as failed, with the reason, like a refusal
             err = (_lane_removal_leftover(wt_raw) or "") if rc == 0 else err  # #849: Git's word is not enough
         if rc != 0 or err:
             _lane_checkpoint_cleanup(
@@ -9707,7 +9699,7 @@ def _cmd_lane(args: argparse.Namespace) -> int:
                                 branch_delete_block_reason = (
                                     lane["worktree_cleanup_error"] or "worktree removal failed")
                             else:
-                                branch_delete_block_reason = None
+                                branch_delete_block_reason, lane["cleanup_pending"] = None, False  # #1401: done
                         except lane_mod.LaneError as e:
                             msg = str(e)[:500] or "worktree cleanup pending"
                             lane["worktree_state"] = lane_mod.STATUS_CLEANUP_PENDING
@@ -10077,7 +10069,9 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             (lane_id, lane) for lane_id, lane in (data.get("lanes") or {}).items()
             if isinstance(lane, dict) and lane.get("status") == lane_mod.STATUS_ABANDONED
             and (lane.get("worktree_state") in (lane_mod.STATUS_CLEANUP_PENDING, lane_mod.STATUS_CLEANUP_FAILED) or (
-                lane.get("worktree_state") == lane_mod.STATUS_ABANDONED and lane.get("cleanup_pending") is True)))
+                lane.get("worktree_state") in (lane_mod.STATUS_ABANDONED, lane_mod.STATUS_DELIVERED)  # #1401: a mark,
+                and lane.get("cleanup_pending") is True  # only while its folder is there or cannot be looked at
+                and ((kept_at := _lane_left_folder(store, lane)) is None or _lane_removal_leftover(kept_at)))))
         listed = {key for key, _row in active_items} | set(recovery_keys) | {key for key, _row in unfinished}
         for key in sorted(set(identity) - listed):  # a damaged record that no section below lists is still named
             print(f"damaged lane record: {identity[key]}")
@@ -10159,15 +10153,21 @@ def _cmd_lane(args: argparse.Namespace) -> int:
             print(f"abandoned lanes with the worktree cleanup still pending ({len(unfinished)}):")
             for lane_id, lane in unfinished:
                 state = str(lane.get("worktree_state")).replace("_", " ")
+                mark = state in ("abandoned", "delivered")  # #1401: a removal started; its end was not saved
+                gone = f"`lane abandon --id {lane_id} --acknowledge-missing-worktree`"
                 # A damaged row is listed above under "damaged checkout:" with its own step; the generic hint is only
                 # for a row the shared damage check does not find damaged.
                 hint = (
                     ""
                     if id(lane) in found or lane_id in identity
-                    else f" (inspect the folder and save any work; if safe, remove it yourself, then run "
-                         f"`lane abandon --id {lane_id} --acknowledge-missing-worktree`)"
+                    else f" (inspect the folder and save any work; if safe, remove it yourself, then run {gone})"
+                    if mark or _lane_saved_leftover(lane) else f" (deal with what the last check names, then run "
+                    f"`lane abandon --id {lane_id}` again; if the folder is already gone: {gone})"
                 )
-                print(f"  {lane_id}: {state} - Last check: {lane.get('worktree_cleanup_error') or 'none saved'}{hint}")
+                last = ("a clean-up started removing the checkout and its end was not saved, so what stands there now "
+                        "may belong to somebody else" if mark else
+                        f"{state} - Last check: {lane.get('worktree_cleanup_error') or 'none saved'}")
+                print(f"  {lane_id}: {last}{hint}")
                 damaged_line(lane_id)
         return 0
 
