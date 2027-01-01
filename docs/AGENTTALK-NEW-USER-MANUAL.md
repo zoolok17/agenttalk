@@ -186,7 +186,7 @@ agenttalk codex-config --enable
 ```
 
 This writes into your own Codex settings (`~/.codex/config.toml`). Codex then runs **every** command in this project
-without asking, not only agenttalk. Undo it with `agenttalk codex-config --disable`.
+without asking, not only agenttalk. Undo it with `agenttalk codex-config --disable` (the project stays trusted).
 
 When running outside the project root, put the global root option before the
 subcommand:

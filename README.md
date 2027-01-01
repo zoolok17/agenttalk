@@ -216,7 +216,7 @@ export PATH="$(dirname "$AGENTTALK_PY"):$PATH"
 ```
 
 In Git Bash on Windows, use `agenttalk-env/Scripts/python.exe` instead of `bin/python`, and do not put a `C:/...` path
-into PATH: PATH is split at the colon.
+into PATH: PATH is split at the colon; write it as `/c/...`.
 
 This also makes `python` and `pip` in that terminal the ones in `agenttalk-env`. If your project has its own Python environment, do not activate it in any terminal where you or an assistant run agenttalk: activating puts that environment's folder first on PATH, and an older agenttalk installed there would then run instead of this one, against the same team folder. Call the project's Python by its full path instead, for example `& "<project-env>\Scripts\python.exe"` in PowerShell or `"<project-env>/bin/python"` in sh, where `<project-env>` stands for the full path of that environment's folder. To check which agenttalk a terminal runs, type `(Get-Command agenttalk).Source` in PowerShell or `command -v agenttalk` in sh: the path it shows must be inside `agenttalk-env`.
 

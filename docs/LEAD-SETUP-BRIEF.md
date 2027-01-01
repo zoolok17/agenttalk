@@ -185,7 +185,7 @@ Before you offer anything, report each assistant in exactly one of these ways:
 - **Codex must be `codex.exe` itself.** If the lookup finds `codex.cmd`, `codex.bat` or `codex.ps1` (a shim in
   front of the program), report it as found as a shim and do not offer Codex: `agenttalk wrap` starts a Codex shim
   only for one npm folder layout and refuses every other, so a Codex seat started through a shim could stop on its
-  first message. Ask your human for the full path of `codex.exe` (in the npm folder, an npm install keeps it at
+  first message. Ask your human for the full path of `codex.exe` (in the folder where the look-up found `codex.ps1`, an npm install keeps it at
   `node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe`)
   and check that path instead.
 
@@ -1739,8 +1739,10 @@ expected until the points below are dealt with:
   set up here, a continuous Codex wrapper has run here, or doctor could not check the files or the
   markers (an unreadable file or marker is an error, not `N/A`). This brief leaves the supervisor out, so
   a `FAIL` that names only the supervisor can wait. When the team has a Codex agent on Windows,
-  your human runs `agenttalk supervise --select-pwsh` once, in their own window: without it, a Codex agent that hangs
-  is not stopped, and `doctor` shows `FAIL` once a continuous Codex wrapper has run.
+  your human runs this once, in their own window, with the Python's full path:
+  `& '<python path>' -I -m agenttalk --root '<team>' supervise --select-pwsh`
+  (as in W9). Then `status` shows `powershell: OK`. Without it, a Codex agent that hangs is not stopped, and `doctor`
+  shows `FAIL` once a continuous Codex wrapper has run.
 - `FAIL codex_skills` (`7/7 missing`): Codex's skill files are not installed. If Codex is
   not used on this computer, it is harmless. Installing the skills (step 2b) clears it.
 - `warn escalation_target` and `warn task_kind_availability`: they appear because no seat
@@ -2185,7 +2187,9 @@ start_seat reviewer  codex  "$TEAM/seats/reviewer"  --effort high -- "$CODEX_BIN
    `agenttalk --root '<team>' status`. Each started seat should show
    `waiting health=idle_waiting` with `last_seen` a few seconds ago. With a Codex seat on Windows, `status` may also
    print `powershell: ERROR`: no PowerShell host is selected. It says to install PowerShell 7, which may be installed
-   already; your human runs `agenttalk supervise --select-pwsh` once, in their own window.
+   already; your human runs this once, in their own window, with the Python's full path:
+   `& '<python path>' -I -m agenttalk --root '<team>' supervise --select-pwsh`
+   (as in W9). Then `status` shows `powershell: OK`.
 3. First take anything already waiting for you (step 6's `drain`): a seat you started
    after an earlier failure may already have written to you, and `wait` would return that
    instead. Then send each seat one cheap message to prove it replies (this uses a little
@@ -2387,7 +2391,7 @@ hand out work with `agenttalk task`:
 ```
 
 The first order of a work item can print lines that start with `agenttalk task: drift:`. The order is still sent. To
-give the work a time allowance, add `--meta allowance=<hours>h` to its first order. The line about
+give the work a time allowance, add `--meta allowance=<hours>h` to its first order. One `drift:` line then reports the allowance; that is normal. The line about
 `challenge evidence` is about work with no answered challenge (7c).
 
 `--stage` is one of `design`, `build`, `read`, `fix`, `delta`, `sweep` (anything else is
@@ -3157,8 +3161,9 @@ works from a fresh shell; and your human knows how to start, stop and restart.
   only when no host is selected, there are no supervisor files, there is no continuous Codex wrapper marker (a Codex lead loop
   counts), and doctor could read all of them; a file or marker it cannot read is an error. The host is
   used by the supervisor and by the hang watchdog of a continuous Codex wrapper. Before you use the
-  supervisor, or when the team has a Codex agent on Windows, your human runs `agenttalk supervise --select-pwsh` once,
-  in their own window: without it, a Codex agent that hangs is not stopped.
+  supervisor, or when the team has a Codex agent on Windows, your human runs this once, in their own window, with the
+  Python's full path: `& '<python path>' -I -m agenttalk --root '<team>' supervise --select-pwsh`
+  (as in W9). Then `status` shows `powershell: OK`. Without it, a Codex agent that hangs is not stopped.
 - **Fixed after 0.101.1:** the Linux and macOS start problem with a linked environment (step 2a)
   is fixed in 0.102.0, so with that release or a newer one the `--copies` workaround is not needed.
 

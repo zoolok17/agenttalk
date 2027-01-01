@@ -1116,6 +1116,7 @@ out of the lane folder, run `lane deliver` again, and deliver the file with a ne
 there, `deliver` answers `worktree HEAD changed before teardown`. With nothing uncommitted left there, keep your
 commit (`git -C <workspace> branch keep-work`), set the lane branch back to the delivered commit
 (`git -C <workspace> reset --hard <id>`, where `<id>` is the one after `@` in the `delivered` line) and deliver again.
+Then deliver the work on `keep-work` with a new lane.
 
 Deliver:
 
