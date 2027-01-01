@@ -10,6 +10,118 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.113.0] - 2027-01-11
+
+### Added
+
+- **You can see when an agent's AI program gives no output for two minutes at startup (#497).**
+  The wrapper leaves it running and shows how to check it in `status`, `overview`, `attention` and the dashboard.
+  The notice disappears at the first output.
+
+### Changed
+
+- **Upgrade everyone together, restart the wrappers and update the skills.** Preview the skills with `agenttalk install-skills --dry-run --force`, save your edits, run `agenttalk install-skills --force` and start a new session. Check scripts that clean up temporary files, scan another project or reset a session. Before going back to 0.112.0, stop automatic clean-up. Read “Roll a runtime or release back” in `docs/OPERATIONS.md`.
+
+- **Shared temporary files are now shown and kept by default (#336).** `agenttalk janitor --apply` keeps old files,
+  folders and links that match built-in names. If you relied on removal, add a list such as
+  `"tmp_families": ["orchard-build-*"]` under `scratch` in `.agenttalk/config.json`. Setting the age alone does
+  not enable removal. A broad pattern can delete another project's work. Use names or a temporary folder
+  that only your project uses.
+
+- **Agents wait less for each other in a project with many messages (#527).** Every message rewrites a record of all
+  work while the other agents wait. agenttalk now prepares that text once instead of twice, and without line breaks. In
+  a project with about 25,000 messages, preparing it took 0.2 seconds instead of 2.3 seconds per message.
+
+- **The advice after an interrupted reset now tells you how to finish it (#1215).** It used to say that starting
+  an agent would finish the reset. Close the program that holds the files, then start an agent with
+  `agenttalk wrap`; an agent that you start by hand does not finish it. If a file is still held, `wrap` can stop and
+  say why; when only the move into the archive is left, it starts and warns. Either way, free the file and run
+  `agenttalk wrap` again. Running `agenttalk reset` again finishes it too, but then resets once more and also ends the
+  session that runs now.
+
+### Fixed
+
+- **The supervisor tutorial no longer shows a setting that stops a Codex agent from being restarted when its
+  heartbeat (the sign of life it records) goes stale.** Its example now uses 2400 seconds, the text says which
+  values are too low, and `agenttalk supervise --bootstrap-check` warns about them (#26).
+
+- **A first agent start is described as a first start and no longer uses a restart attempt (#27).** If someone has just started an agent by hand and it has not yet given a sign of life, the supervisor can still start it a second time, as before. An agent with an old health record still uses a restart attempt on its first start, as before.
+
+- **A scan stops before it can examine the wrong project (#144).**
+  When `AGENTTALK_ROOT` points to another project or working copy, `agenttalk comprehension scan` shows both choices.
+  Use `--root` to pick one. The scan prints the folder it examined and includes it as `root` in `--json` output.
+
+- **The instructions give one rule for the check before a step you cannot undo: always with `--gates`.** The short
+  form could report success while a release was on hold. The lead skill also says where to find the entry for
+  a second Claude agent (#402).
+
+- **The downloaded source package now includes the work board guide (#453).** The user manual links to it. One of
+  the package's own tests failed because the guide was missing.
+
+- **A refused task for an agent without a health record now always says how to go on (#508).** Once such an agent
+  had given a sign of life (a heartbeat), the refusal of `agenttalk task` named only `--force`. It now names the same
+  two ways as for an agent that has not started, each with what to check first. `agenttalk broadcast --kind task`
+  says them too, adds that `--force` sends to every recipient, and after a refused resume tells you to resume again.
+  Nothing else changes: the command still refuses, with the same exit code, and stores nothing.
+
+- **The "done" skill no longer asks to push work that must stay local, and its example pins the whole rule text.**
+  It also gives own-code and secret findings their own check, links to a fixed version of its research
+  notes, and says how to read back an overlay pinned by commit (#542). Because the rules changed, the label is now
+  `definition-of-done@1.1`; tasks already running keep `@1`.
+
+- **The instructions for trying a change by hand no longer let the trial reach the team's own copy.** They clear
+  `AGENTTALK_PY`, name the agents of the trial store, and say how to try `init` (#572).
+
+- **Command messages now distinguish priority from severity (#615).** `attention` shows the item's priority.
+  `overview` shows the severity assigned to its source. A high source severity can appear even when nobody chose
+  a priority. Help now explains which close options apply, how onboarding records work, when retracted notes appear,
+  what `doctor` and `status` read or write, and why marking an item answered elsewhere leaves the conversation
+  unchanged. Acceptance errors now list the allowed row policies and comparators.
+
+- **The guide for a restricted Claude agent names traps it did not mention.** With the Claude Code version
+  tried (2.1.358), a rule that ends in `:*` and has a `*` earlier matched nothing. A team also saw a broken rules
+  file ignored without a message in its test runs, and agent logs can hold secrets. A withdrawn claim about two
+  path spellings is corrected, and the lead skill says to use the command form from your instructions (#823).
+
+- **The set-up guide and the README no longer send a newcomer two ways (#1003).** Before, a newcomer who followed both
+  had the second attempt refused, and joining an existing team led into commands that replace its lead.
+  Now both say which one route to take, and how to treat a team that already exists. The guide also says what to do
+  when a program is installed but not found, what a separate user account does not protect, and which release to install.
+  It now looks on the disk for an existing team before it makes one, and its scripts clear a leftover Codex setting.
+
+- **`agenttalk doctor` now says what a new team can do about its two first warnings (#1005).** Before, a team
+  folder that is not a Git project got Git's own error, and a contact agent without a heartbeat (the sign of life
+  an agent records) was said to "have never listened". Both are still warnings. Now the first one explains that
+  there may be nothing to check if the folder is not a Git project, and the second one tells you to start the agent
+  listening. Missing Git, refused access and ownership problems still warn, and Git's own text and paths are not
+  shown. With a store fence (the setting that keeps tests inside one folder) doctor no longer asks Git for the list.
+
+- **A saved message is identified if giving back its lock fails (#1233).** The error gives the message number and a way to check it before sending again. Group command reports count the saved copy as delivered and identify recipients still missing; queued sends record the saved copy. A failure before saving does not claim that a message was sent. Close publish, end, and rescind explain how to finish any remaining work.
+
+- **Acknowledging a message is safer in two rare cases (#1237).** After a brief disk error, acknowledging a message you had already read could move your read position back, so read messages came up as new again. When the first look at your saved position shows that you have read the message, agenttalk now stops there. It neither reads nor writes the position again. Acknowledging a message file ending in `.JSON` in capitals, which the inbox does not show, could mark older unread messages as read. That is now refused. Stored messages are not changed. A read position that cannot be read or lies in the future, and messages with impossible dates, are handled in a later change.
+
+- **When the AI provider cannot be reached, agenttalk no longer calls it a usage limit (#1297).** The notice,
+  `agenttalk attention` and both web consoles now say that the provider could not be reached or answered with a
+  server error. Before, they spoke of a possible usage limit, which sent people to the wrong place.
+
+- **Checked Claude questions now wait through a known connection outage (#1297).** When Claude reports a failed connection, the question stays available. After three failed tries the wrapper tries to tell the lead, so a short outage can pass without a notice. A wrong address or broken DNS can look the same, so this wait lasts at most two hours from the first failure before ordinary handling. If the computer sleeps past that limit, after waking the failure gets the usual handling, with up to two paid dispatches in total. An older Claude program without the connection failure field behaves as before; the field is known from version 2.1.347 in stored conversations and 2.1.358 in live output. Checked Codex agents behave as before: Codex reconnects, with logs showing limits of two or five attempts, and agenttalk permits up to two paid dispatches in total. Codex connection errors are not covered yet.
+
+- **After a partly undone reset, agenttalk explains how to continue and reports an error if it finds folders still
+  outside the archive (#1381).** A reset sets folders aside before it moves them into the archive. When it is refused
+  and one of those folders cannot be put back, the next reset names that folder and now says to close the program that
+  holds it and to start an agent with `agenttalk wrap` first: that finishes the stopped reset on its own. In 0.112.0,
+  confirming another reset finished the interrupted one and then reset once more. Starting an agent with
+  `agenttalk wrap` finishes only the interrupted reset. If the reset finds folders still outside the archive after
+  starting the new session, it returns 1 instead of 0. Nothing is deleted. Free the files, then start an agent with
+  `agenttalk wrap`; that finishes the move. The help of `agenttalk reset` now begins with "Stop the agents first". When
+  the list of open work has changed but its lines look the same, for example after a second question under a listed
+  number, the reset now says that what changed lies behind the lines. The mark in the command it prints to go on is now
+  12 characters long. If the list of archived requests is damaged, the reset now stops before it finishes a stopped
+  reset, so its message that nothing moved is true; before, it finished the stopped reset first and then said so. The
+  manual explains the extra archive folder that a reset leaves when it goes on after a stopped reset: it can hold saved
+  conversations and new messages, so look in both. A mark that 0.112.0 printed is shorter; the refusal now says that it
+  has the older form or that the list has changed.
+
 ## [0.112.0] - 2027-01-04
 
 ### Added
