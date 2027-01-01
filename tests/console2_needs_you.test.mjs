@@ -330,4 +330,20 @@ test('F1 regression (two-poll, seven-day-boundary): a stale per-letter Later doe
   assert.equal(v.needs.deferredCount, 0, 'never silently counted as deferred either');
 });
 
+// ------------------------------------------------------------ #267
+
+test('#267: a notice is no question, the server line is passed on, and an unknown age is not the oldest', () => {
+  const items = [
+    ATT_ITEM({ id: 'unknown', age: 0, age_unknown: true }),
+    { ...ATT_ITEM({ id: 'notice', age: 20 }), notice: true },
+    ATT_ITEM({ id: 'old', age: 90000 }),
+    ATT_ITEM({ id: 'gate', source: 'gate', source_label: 'GATE HOLD', age: 10 }),
+  ];
+  const v = view({ attention: { ...attention(items), summary_line: 'Questions waiting for an answer: 2.' } });
+  assert.deepEqual(v.needs.open.map((c) => c.id), ['old', 'notice', 'gate', 'unknown']);
+  assert.deepEqual(v.needs.open.map((c) => c.question), [true, false, false, true]);
+  assert.equal(v.needs.summary, 'Questions waiting for an answer: 2.');
+  assert.equal(view({ attention: { ...attention([]), summary_line: 'x' } }).needs.summary, '');
+});
+
 run();

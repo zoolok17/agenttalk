@@ -3398,10 +3398,9 @@ def test_build_queue_resolved_dead_letter_hidden_by_default() -> None:
     assert [i for i in q2["items"] if i["source"] == att.SOURCE_DEAD_LETTER]     # --resolved shows it
 
 
-def test_rank_key_unknown_age_sorts_as_oldest_in_tier() -> None:
+def test_rank_key_unknown_age_stands_behind_known_ages_in_tier() -> None:
     known_recent = {"state": "active", "priority": "high", "age_seconds": 10.0}
     unknown = {"state": "active", "priority": "high", "age_unknown": True, "age_seconds": 0.0}
-    ordered = att.sort_items([known_recent | {"item_id": "a"}, unknown | {"item_id": "b"}])
-    # HIGHER rank_key sorts first; an unknown age must rank as the OLDEST in
-    # its tier (build round, finding 7), never as if it were new.
+    ordered = att.sort_items([unknown | {"item_id": "a"}, known_recent | {"item_id": "b"}])
+    # #267: an unknown age is not the oldest; it stands behind every known age of its tier.
     assert ordered[0]["item_id"] == "b"

@@ -59,6 +59,7 @@ assume the first command found on `PATH` is the team's runtime.
 - [A message file is damaged](#a-message-file-is-damaged)
 - [Back up and restore](#back-up-and-restore)
 - [Move a team to another computer](#move-a-team-to-another-computer)
+- [Long conversations and long pauses](#long-conversations-and-long-pauses)
 - [Find logs and scheduled tasks](#find-logs-and-scheduled-tasks)
 - [Clean up scratch files](#clean-up-scratch-files)
 
@@ -2000,6 +2001,37 @@ again), and what was left behind or not looked at (with the backup from step 2).
 The owner decides what is deleted, one named piece at a time. The transfer folder `$Move` is one of these pieces: it
 holds every message.
 
+## Long conversations and long pauses
+
+**What costs.** Each step sends the history so far again (an unchanged part can be reused). `status` shows its size as
+`conversation=`, with `WARN` above 150,000 tokens for Claude and 190,000 for Codex (`conversation_warn_tokens` in
+`supervisor.json` changes that). Without a token reading it counts turns, also across fresh starts, and warns above 300.
+
+**When to start an agent fresh:** its next task is a new subject. A good moment is after a pause longer than the cache
+lasts (below), because the history is then written again anyway. Ask while no message waits for it, then send the task:
+
+```powershell
+& $ToolPy -I -m agenttalk --root $Project status
+& $ToolPy -I -m agenttalk --root $Project session fresh --for builder-1 --from lead --reason "new task"
+```
+
+Use your own names; only the agent itself, a lead or the liaison may ask. `status` shows `fresh=pending`, then
+`fresh=applied`. The agent keeps its files, instructions, messages and knowledge notes, and forgets the conversation. So
+the next order must name the notes it has to read.
+
+**How long the cache lasts (Claude).** For the main conversation, one hour by default on a Claude subscription within its
+included usage; five minutes past it, with an API key or a cloud provider. To ask for one hour, which costs more to
+write, set `CLAUDE_CODE_PROMPT_CACHE_TTL=1h` where the agent is started (Claude Code 2.1.242 or later). An agent started
+with `--setting-sources project` skips your personal settings. See
+[Claude Code's page on prompt caching](https://code.claude.com/docs/en/prompt-caching).
+
+**How to count it.** Add `--turn-events` to an agent's `wrap --loop` command, or set `AGENTTALK_TURN_EVENTS=1` where it
+starts, and restart it. Each attempt at a message is recorded (a retry counts again) with the token counts Claude
+reports; a missing one is unknown, Codex gives none. Timer turns and `--one-shot` runs are left out. See
+[Find logs](#find-logs-and-scheduled-tasks).
+
+**Send fewer, fuller messages.** Each separate work message normally starts a turn, and each turn sends the history.
+
 ## Find logs and scheduled tasks
 
 Start with status/report commands. Raw output logs can contain prompts, replies
@@ -2009,6 +2041,7 @@ Log silence or age does not prove the service is down.
 | What you need | Default location or command |
 | --- | --- |
 | Team state and diagnostics | `status`, `doctor`, `supervise --report`, `supervise --plan` for the chosen root. |
+| A wrapper you started by hand crashed | Run `agenttalk status` to see when the last report was saved in local time and where to find it (`.agenttalk/state/wrap-crashes/<agent>.txt`, up to the last 64 KiB). |
 | Supervisor decisions | `.agenttalk/state/supervisor-events.jsonl`; foreground console output also reports actions. The generated scheduled host uses `-Quiet`, not a universal `supervisor.log`. |
 | Supervisor state/recovery evidence | `.agenttalk/supervisor-state.json`, its `.bak`, and `.agenttalk/supervisor-instance-repairs.jsonl`. These are state/audit records, not files to delete when a warning appears. |
 | Supervised wrapper stdout/stderr | `%LOCALAPPDATA%\agenttalk\wrapper-logs\<project-hash>\agent-<agent-hash>\<generation>\stdout.log` and `stderr.log`, with rotated segments. Default retention is four generations; each stream (stdout, stderr) is limited to about 1 MiB per generation, kept in four rotating pieces of about 256 KiB. Manual launches need not have these logs. |

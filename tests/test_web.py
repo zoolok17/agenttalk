@@ -1048,7 +1048,7 @@ def test_api_state_unwrapped_fresh_heartbeat_stays_raw_unknown(tmp_path: Path) -
         alpha = next(a for a in root["agents"] if a["name"] == "alpha")
         assert set(alpha) == {
             "name", "last_seen", "last_seen_age_seconds", "health",
-            "unread", "sent", "received",
+            "unread", "unread_messages", "unread_control", "sent", "received",
         }
         assert alpha["health"]["state"] == "unknown"
         assert 0 <= alpha["last_seen_age_seconds"] <= 120
@@ -1071,7 +1071,7 @@ def test_api_state_unwrapped_stale_heartbeat_stays_raw_unknown(tmp_path: Path) -
         alpha = next(a for a in root["agents"] if a["name"] == "alpha")
         assert set(alpha) == {
             "name", "last_seen", "last_seen_age_seconds", "health",
-            "unread", "sent", "received",
+            "unread", "unread_messages", "unread_control", "sent", "received",
         }
         assert alpha["health"]["state"] == "unknown"
         assert alpha["last_seen_age_seconds"] > 120
@@ -6956,7 +6956,7 @@ def test_api_state_cli_child_verdict_overrides_self_reported_health(
     _write_health(s, "alpha", _hm.STATE_IDLE_WAITING, cli="claude", mode="wrapper-loop")
 
     def fake_observation(store, *, now_epoch, state, supervisor_config,
-                         snapshot, event_limit):
+                         snapshot, event_limit, messages=None):
         assert snapshot is None, "#105: must never scan the OS process tree"
         return {"agents": [
             {"name": "alpha",
@@ -7838,8 +7838,8 @@ def test_api_attention_renders_unlisted_source_generically_instead_of_dropping(
 
     real_collect = web._collect_web_attention_items
 
-    def collect_plus_novel(store, roster, for_agent):
-        return [*real_collect(store, roster, for_agent), novel_item]
+    def collect_plus_novel(*args):
+        return [*real_collect(*args), novel_item]
 
     monkeypatch.setattr(web, "_collect_web_attention_items", collect_plus_novel)
     srv, _t, base = _serve(s)
@@ -8464,6 +8464,7 @@ def test_api_attention_shape_and_gate_hold(tmp_path: Path) -> None:
             "items",
             "count",
             "active_count",
+            "summary_line",
         }
         assert payload["target_root_project_id"] == s.project_id()
         assert payload["root_info"] == {
@@ -8690,7 +8691,13 @@ def test_api_attention_degrades_on_corrupt_root(tmp_path: Path) -> None:
     bounded ``source_error`` items (the pre-existing granular fail-safe), so the
     queue is either empty-with-errors or carries only supervisor-severity source
     errors — in every case a valid, body-free envelope."""
+    from agenttalk.wrapper import recv_api
+
     s = _make_store(tmp_path)
+    s.send(sender="alpha", recipient="beta", body="poison", kind="message", meta={})
+    failed = recv_api.next_record(s, "beta")
+    s.dead_letter("beta", failed, reason="deterministic", failure_class="poison_eligible",
+                  at="2026-07-02T00:00:00Z")
     cfg_path = s.dir / "config.json"
     cfg_path.write_text("{not json", encoding="utf-8")
     srv, _t, base = _serve(s)
@@ -8704,10 +8711,13 @@ def test_api_attention_degrades_on_corrupt_root(tmp_path: Path) -> None:
         assert set(payload) >= {"root", "items", "count"}
         assert payload["count"] == len(payload["items"])
         _assert_no_body_keys(payload)
-        # Degraded either to an empty queue + errors field OR to bounded
-        # source_error items — never a partial/garbage item, never a 500.
-        assert payload["items"] == [] or all(
-            it["id"].startswith("source_error:") for it in payload["items"])
+        # What does not need the team list is still shown, beside bounded source_error items that say the list is
+        # incomplete. No summary line: it would count questions that could not be read.
+        shown = [it["id"] for it in payload["items"]]
+        lost = f"dead_letter:beta:{failed['id']}"
+        assert lost in shown and "source_error:messages" in shown, shown
+        assert all(it == lost or it.startswith("source_error:") for it in shown), shown
+        assert "errors" not in payload and "summary_line" not in payload
     finally:
         srv.shutdown()
         srv.server_close()
@@ -10471,8 +10481,8 @@ def test_api_risk_register_renders_unlisted_source_generically_instead_of_droppi
 
     real_collect = web._collect_web_attention_items
 
-    def collect_plus_novel(store, roster, for_agent):
-        return [*real_collect(store, roster, for_agent), novel_item]
+    def collect_plus_novel(*args):
+        return [*real_collect(*args), novel_item]
 
     monkeypatch.setattr(web, "_collect_web_attention_items", collect_plus_novel)
     srv, _t, base = _serve(s)

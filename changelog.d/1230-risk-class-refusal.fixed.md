@@ -1,0 +1,1 @@
+- **Review refusals now show the allowed risk classes and the value sent (#1230).** Close commands show the same choices, and a close match can suggest the intended class.

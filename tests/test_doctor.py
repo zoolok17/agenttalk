@@ -1551,7 +1551,7 @@ def test_doctor_heartbeat_check_downgrades_on_strict_cli_child_verdict(
     s.write_heartbeat("fine")
 
     def fake_observation(store, *, now_epoch, state, supervisor_config,
-                         snapshot, event_limit):
+                         snapshot, event_limit, messages=None):
         assert snapshot is None, "#105: must never scan the OS process tree"
         return {"agents": [
             {"name": "dead", "decision": {"state": "STUCK_OR_DEAD", "action": "warn_only"}},
@@ -1600,7 +1600,7 @@ def test_doctor_heartbeat_check_never_reports_ok_for_a_non_healthy_verdict(
     s.write_heartbeat("alpha")
 
     def fake_observation(store, *, now_epoch, state, supervisor_config,
-                         snapshot, event_limit):
+                         snapshot, event_limit, messages=None):
         return {"agents": [
             {"name": "alpha", "decision": {"state": verdict_state, "action": "none"}},
         ]}
@@ -1633,7 +1633,7 @@ def test_doctor_heartbeat_check_treats_cli_child_starting_like_launching(
     s.write_heartbeat("launching")
 
     def fake_observation(store, *, now_epoch, state, supervisor_config,
-                         snapshot, event_limit):
+                         snapshot, event_limit, messages=None):
         return {"agents": [
             {"name": "starting", "decision": {"state": "CLI_CHILD_STARTING", "action": "none"}},
             {"name": "launching", "decision": {"state": "LAUNCHING", "action": "none"}},

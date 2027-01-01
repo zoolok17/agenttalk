@@ -16,6 +16,7 @@ export const JSON_HANG_STATUS = (status) => ({ __jsonHang: true, __status: statu
 export const BUSY = (retryAfter = 2) => ({ __status: 503, __body: { error: 'busy', retry_after: retryAfter } });
 export const under = (ms) => ms < 5000;   // every timer except the 5 s request timeouts
 export const timeouts = (ms) => ms === 5000;
+export const slowTimeout = (ms) => ms === 60000;   // the needs-you list and the chat
 
 // A programmable server: state/attention/chat handlers may return a payload, a
 // {status} problem, or throw; every request is recorded.

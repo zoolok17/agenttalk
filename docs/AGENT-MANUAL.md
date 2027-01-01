@@ -84,7 +84,13 @@ Manual/rejoining agents use `sync` to see accepted Lessons to check. Wrapped age
 
 If a continuous wrapper finds an older, unsent draft for a task you still owe, it can show that draft on your next ordinary turn. The reminder is advice from a snapshot: inspect the draft, send it only if the answer is complete, include the task metadata, and still handle the current message. The wrapper does not send the older draft for you. It shows a ready command only when the shell and path can be quoted safely; otherwise it shows the path as data. A rescinded, replaced, closed or completed task gets no reminder, and unknown evidence gets an operator notice instead. A missing thread-state file or entry means the task is open; damaged or unreadable thread-state evidence remains unknown. If you leave the same draft after a successfully delivered reminder, or it remains unresolved for 30 minutes, the operator can receive one notice. A one-shot or admitted turn does not carry this reminder. An `accepted` reply does not answer a task, so a draft left in the same turn is still sent, as done. And a later broadcast recipient's draft falls back to an operator notice.
 
-A review needs a `review-result`, also when your message is linked to it only by `in_reply_to`. After a request is withdrawn, a typed answer to a task, review or proposal is refused with exit `3`; to say you received it, send a plain `reply --to-id <original-message-id>`. When an answer was refused because the request was withdrawn, the same request can still be handed to you again. Do not repeat the work. The withdrawal itself also reaches you.
+If the wrapper flags `THIS REQUEST WAS WITHDRAWN`, end the turn without working, checking or replying.
+It can flag a direct task, review request or proposal when it sees the withdrawal in your messages before the turn.
+Broadcasts get no such notice. A plain answer to a withdrawn question is still accepted.
+
+A review needs a `review-result`, even when only `in_reply_to` links your message to it. If a withdrawal arrives later,
+a typed answer to a task, review or proposal is refused with exit `3`. To say you received the withdrawal,
+send a plain `reply --to-id <original-message-id>`. If the same request comes back, do not repeat the work.
 
 A busy file can delay sending an answer for up to five minutes; the task is not run again for that. A restart during the wait can run it again. After five minutes a continuous wrapper moves on, and a single-request run reports failure and leaves the request open. If the draft file that a notice names is gone, look beside it for `.earlier.md`, `.earlier-2.md` and later numbers.
 
@@ -106,6 +112,7 @@ When you need operator input and an operator-facing liaison exists, **escalate**
 
 ### Rescind, not prose-retract
 To withdraw one of your own tracked requests/proposals, use `rescind --from $SELF --to-request <id>` (thread becomes closed-superseded). Ask the same member again only under a new request id: a task, question, review request or proposal under the rescinded id is refused (exit 3). Later task responses, review results and proposal responses to a rescinded request are refused; a refused wrapper draft is preserved for inspection. Never "retract" in prose.
+For a group, `rescind` names members who have left and continues with the others. It can succeed if everyone still on the team was told. If nobody can be told, it fails.
 
 ### Check before irreversible actions
 Before an irreversible action gated on a request, run `check --for $SELF --to-request <id> --epoch --gates` (exit 0 = current, 3 = superseded, rescinded, sent before the latest epoch barrier, message history is unreadable or invalid, or a gate at HOLD -> HOLD, 4 = unknown). Without `--epoch` the check ignores epoch barriers, and without `--gates` it does not consult assurance gates, so always include both. If any request you received under that ID was cancelled by its sender, the check stops (exit 3), even when other requests share the ID. When several questions share it, the check may name those still open; ask for a fresh request ID before acting on them.
@@ -233,6 +240,7 @@ repair it.
 2. Self-gate (formatter/linter/type-checker/tests) per `craft-code`'s mandatory AFTER gate - don't declare done on "probably works".
 3. Hand off with a `kind=review-request` carrying `base_sha`/`head_sha`/`branch`/`scope`; include the current `git status --short` summary so reviewers see untracked or intent-to-add files; block on the `review-result`.
 4. Fold review findings yourself (reviews never silently patch your code); push the final SHA; reviewers re-approve on it.
+5. If a review you requested approves your latest commit and the order is complete, answer the order in that turn. The lead may never see the approval.
 
 `lane deliver` can stop at a recoverable checkpoint. Prepared evidence is not
 consumable; `publish_pending` binds the lane generation/instance and terminal
@@ -263,6 +271,7 @@ the pending transaction with force/abandon/reassign.
 **Your cadence.**
 1. `wait`; on a `review-request`, `check` it's still current (exit 3 = rescinded or unreadable or malformed history -> stop). A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A non-barrier file rejected only for its team, signature or unknown kind does not stop `check` (#1156); run `agenttalk doctor`. An invalid barrier stops `check --epoch`.
 2. Review the diff on the **exact** candidate SHA; run `git status --short` before `git diff` so untracked or intent-to-add implementation files are in scope, then chunk diffs over ~400 LOC. Run the mandatory security pass when touching auth/input/data/secrets/path/deserialization/deps.
+   If you read a different commit from the one in `work_head`, ask the lead to send the review task again for the commit you read. If you omit `work_head`, your answer counts for the commit in the task.
 3. Conclude APPROVE / APPROVE-WITH-NITS / REQUEST-CHANGES; report findings P0-P3 with file:line evidence.
 4. Emit a typed `review-result` (or `close ack`); when the builder folds findings, **re-approve on the final SHA**.
 5. Loop back to `wait`.

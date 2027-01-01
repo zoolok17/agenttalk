@@ -414,6 +414,90 @@ def process_start_token(pid: int) -> str | None:
     return _process_start_token(pid)
 
 
+def observe_turn(state_dir: Path, agent: str) -> tuple[dict, dict | None]:
+    """Return the journal's runtime read and a separate display-only observation."""
+    view = {"status": STATUS_INVALID}
+    unknown = {"state": "unknown", "text": "Cannot tell whether the AI program is running"}
+    try:
+        view = read_runtime(state_dir, agent)
+        if view["status"] == STATUS_ABSENT:
+            return view, None
+        record = view.get("record")
+        if record:
+            facts = _turn_facts(record)
+            # Even the same second can contain two turns. Check both generations,
+            # the turn ID and all other evidence again after probing the OS.
+            if facts and read_runtime(state_dir, agent).get("record") == record:
+                return view, facts
+    except Exception:  # noqa: BLE001 - a failed observation must leave the view usable
+        return view, unknown
+    return view, unknown
+
+
+def _linux_exited(pid: int) -> bool:
+    # A zombie still has its start token and answers a signal-zero probe.
+    stat = Path(f"/proc/{pid}/stat").read_bytes()
+    return stat.rsplit(b") ", 1)[1].split()[0] in (b"Z", b"X", b"x")
+
+
+def _turn_facts(record: dict) -> dict | None:
+    from agenttalk import store
+
+    wrapper, start = record["wrapper_pid"], record["wrapper_start"]
+    kind = store._start_token_kind(start)
+    if (not kind or store._process_liveness(wrapper) != store.PROC_ALIVE
+            or process_start_token(wrapper) != start):
+        return None
+    updated = _parse_utc(record["updated_at"], field="updated_at")
+    if kind == "linux" and _linux_exited(wrapper):
+        return None
+    if kind == "iso" and _parse_utc(start, field="wrapper_start") > updated:
+        return None
+    phase, success = record["phase"], record["last_outcome"] == OUTCOME_SUCCESS
+    if phase == PHASE_IDLE:
+        return {"state": "waiting", "text": "Waiting, last turn finished" if success else "Waiting"}
+    if phase == PHASE_TERMINAL:
+        return {"state": "finished", "text": "Finished"} if success else None
+    if phase == PHASE_STARTING:
+        return {"state": "starting", "text": "Starting, no progress reported yet"}
+
+    pid, token = record["cli_launcher_pid"], record["cli_launcher_start"]
+    if pid == wrapper or store._start_token_kind(token) != kind:
+        return None
+    progress = record["last_progress_at"]
+    last = _utc_iso(_parse_utc(progress, field="last_progress_at")) if progress else None
+    started = None
+    if kind == "iso":
+        started = _utc_iso(_parse_utc(token, field="cli_launcher_start"))
+        if started != token or not start <= started <= (last or _utc_iso(updated)):
+            return None
+    else:
+        boot, ticks = start.rsplit(":", 1)
+        child_boot, child_ticks = token.rsplit(":", 1)
+        if boot != child_boot or int(child_ticks) < int(ticks) or record["cli_launcher_lifetime"]:
+            return None
+    live, current = store._process_liveness(pid), process_start_token(pid)
+    if current is not None and current != token:
+        return None
+    lifetime = record["cli_launcher_lifetime"]
+    if live == store.PROC_ALIVE and current == token and kind == "linux" and _linux_exited(pid):
+        live = store.PROC_DEAD
+    if live == store.PROC_DEAD:
+        if lifetime:
+            creation = store._windows_start_seconds(int(lifetime["creation_filetime"]))
+            exited = int(lifetime["exit_filetime"]) / 10_000_000 - 11644473600
+            if _utc_iso(creation) != started or exited > updated:
+                return None
+        return {"state": "ended", "text": "The program agenttalk started has ended. "
+                "Cannot tell whether another one goes on with the work."}
+    if live != store.PROC_ALIVE or current != token or lifetime:
+        return None
+    since = f" since {started[11:19]} UTC" if started else ", start time unknown"
+    report = f"last progress {last[11:19]} UTC" if last else "no progress reported yet"
+    return {"state": "running", "started_at": started, "last_progress_at": last,
+            "text": f"AI program running{since}, {report}"}
+
+
 def _fsync_directory(path: Path) -> None:
     if os.name == "nt":
         return

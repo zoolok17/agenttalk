@@ -360,9 +360,10 @@ def inherit(opener_meta, meta):
         if key in result and result[key] != expected:
             if key == "work_head":
                 raise ValueError(
-                    f"reply work_head contradicts opener: the task pinned {expected}; reply with "
-                    f"--meta work_head={expected}, or leave work_head out, or ask the lead to resend the task "
-                    f"for the commit you read")
+                    f"reply work_head contradicts opener: the task names commit {expected}. If that is the commit "
+                    f"you read, answer with --meta work_head={expected}. If you read another one, do not leave "
+                    f"work_head out, because the answer would count for {expected}; ask the lead to send the "
+                    f"task again for the commit you read")
             raise ValueError(f"reply {key} contradicts opener")
         if key in opener_meta:
             result[key] = expected

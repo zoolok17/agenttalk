@@ -441,6 +441,7 @@ def build_snapshot(
             now_epoch=now,
             state=state,
             supervisor_config=config,
+            messages=valid_messages,
         )
         plan = supervisor.plan_actions(
             report,

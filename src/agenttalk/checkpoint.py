@@ -32,6 +32,7 @@ from agenttalk.store import (
     Store,
     _ID_RE,
     check_store_fence,
+    unread_counts,
     validate_agent_name,
     validate_agent_roster,
     validate_retired,
@@ -295,7 +296,7 @@ def collect_context(
 
 def _empty_bus(*, truncated: bool) -> dict:
     payload = {
-        "unread": None if truncated else 0,
+        **unread_counts(None if truncated else [], "", ""),
         "owed_out": [],
         "owed_in": [],
         "reply_waiting": [],
@@ -497,11 +498,7 @@ def _collect_bus_state(store: Store, agent: str, *, deadline: float) -> dict:
         if row.state == "reply-waiting"
     ]
     payload = {
-        "unread": None if truncated else sum(
-            1
-            for message in messages
-            if message.recipient == agent and message.id > cursor
-        ),
+        **unread_counts(None if truncated else messages, agent, cursor),
         "owed_out": owed_out,
         "owed_in": owed_in,
         "reply_waiting": reply_waiting,
@@ -790,6 +787,9 @@ def render_resume_context(payload: dict | None) -> str:
     partial = " (may be incomplete or out of date)" if bus.get("truncated") is True else ""
     # Old saved checkpoints may still contain a numeric count from a partial scan.
     unread = "unknown" if partial else _summary_value(bus.get("unread"))
+    if not partial and "unread_messages" in bus:
+        unread = _summary_value(bus["unread_messages"])
+        unread += f", notices:{_summary_value(bus.get('unread_control'))}"
     owed_in = bus.get("owed_in") if isinstance(bus.get("owed_in"), list) else []
     owed_out = bus.get("owed_out") if isinstance(bus.get("owed_out"), list) else []
     reply_waiting = (

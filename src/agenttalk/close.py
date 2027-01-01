@@ -45,10 +45,12 @@ from typing import Any
 from agenttalk import gates, printed_commands as pc
 from agenttalk.acceptance_schema import capabilities
 from agenttalk.coverage_contract import COVERAGE_GATE_NAMES, coverage_profile_from_gate
-from agenttalk.gates import CORE_RISK_CLASSES, is_valid_risk_class
+from agenttalk.gates import CORE_RISK_CLASSES as CORE_RISK_CLASSES
+from agenttalk.gates import is_valid_risk_class
 
 SCHEMA_VERSION = 1
 ACCEPTANCE_SCHEMA_VERSION = 2
+ALL_GATE_SCOPES = 3
 DIRNAME = "closes"
 
 # A close moves through these statuses; `published` is terminal (HOLD or GO).
@@ -418,7 +420,8 @@ def compute_verdict(record: dict, gate_check: dict,
         hold(HOLD_REVISION, "revision is not a resolved full 40-char SHA")
 
     if gate_check.get("verdict") != VERDICT_GO:
-        names = ", ".join(b.get("name", "?") for b in gate_check.get("blockers", [])) or "?"
+        names = ", ".join(b["reason"] if "gate_summary" in gate_check and b.get("name") == "__gate_state__"
+                          else b.get("name", "?") for b in gate_check.get("blockers", [])) or "?"
         hold(HOLD_GATE, f"gate check for scope is HOLD (blockers: {names})")
 
     if str(record.get("scope") or "").lower() in RELEASE_CLASS_SCOPES:
@@ -491,7 +494,14 @@ def compute_verdict(record: dict, gate_check: dict,
             hold(HOLD_COUNTER_NO_REMEDIATION,
                  f"accepted counter {cid!r} has no remediation item")
             continue
-        if item.get("blocker") and item.get("gate") not in green:
+        if record["schema_version"] == ALL_GATE_SCOPES and item.get("blocker") is not False:
+            name = item.get("gate")
+            proof = gate_check.get("repairs", {}).get(name) if isinstance(name, str) else None
+            decided = _write_time(counter.get("decided_at"))
+            if item.get("blocker") is not True or not proof or not decided or decided >= proof:
+                hold(HOLD_OPEN_BLOCKER, f"Check repair {item_id!r} and record a new green CI result for "
+                     f"{name!r} with evidence and --revision {record['revision']} after accepting the finding.")
+        elif item.get("blocker") and item.get("gate") not in green:
             reason = next((g.get("blocker_reason") or g["reason"] for g in gate_check.get("blockers", [])
                            if g.get("name") in (item.get("gate"), "__gate_state__") and g.get("reason")), None)
             if reason is None:
@@ -676,21 +686,44 @@ def _verdict(holds: list[dict]) -> dict[str, Any]:
             "holds": holds, "ok": not holds}
 
 
-def check_remediation_gates(root, *, scope: str | None = None) -> dict:
+def _write_time(value):
+    try:
+        stamp = gates._parse_expiry(value)
+        return stamp if stamp.isoformat().replace("+00:00", "Z") == value else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def check_remediation_gates(root, *, scope: str | None = None, record=None) -> dict:
     """Ordinary gate check plus blocker verification, from one snapshot and clock.
 
     A finding retains its blocker requirement even if its gate's severity changes.
     Validate a copy under the existing blocker policy; never rewrite the gate.
     """
-    state = gates.load_gate_state(root)
+    whole = (record or {}).get("schema_version") == ALL_GATE_SCOPES
+    scope = None if whole else (record or {}).get("gate_scope", scope)
+    state = gates.load_gate_state(root, whole_project=whole)
     now = datetime.now(timezone.utc)
-    result = gates.check_gates(root, scope=scope, state=state, now=now)
+    result = gates.check_gates(root, scope=scope, state=state, now=now, whole_project=whole)
+    if whole:
+        summary = {"checked": {}, "required": result["required_gates"],
+                   "other_revision": [], "no_revision": [], "waived": []}
+        result.update(state=state, gate_summary=summary, repairs={})
     for item in result["gates"]:
         item["blocker_resolved"] = False
         item["blocker_reason"] = item.get("reason") or "gate is missing"
         raw = state["gates"].get(item["name"])
         if raw is None:
             continue
+        if whole:
+            name, revision = item["name"], raw.get("revision")
+            summary["checked"][name] = {k: raw[k] for k in ("scope", "severity", "status")}
+            if not gates._has_value(revision):
+                summary["no_revision"].append(name)
+            elif revision != record.get("revision"):
+                summary["other_revision"].append(name)
+            if raw["status"] == "waived":
+                summary["waived"].append(name)
         item["blocker_reason"] = f"{raw['status']}, severity={raw['severity']}, source={raw.get('evidence_source')}: "
         if item["blocks"]:
             item["blocker_reason"] += item["reason"]
@@ -715,6 +748,10 @@ def check_remediation_gates(root, *, scope: str | None = None) -> dict:
         item["blocker_reason"] += checked["reason"] or "gate is not a verified green or active waiver"
         item["blocker_resolved"] = (
             checked["status"] in RESOLVED_GATE_STATUSES and not checked["blocks"])
+        if (whole and item["blocker_resolved"] and raw["status"] == "green" and len(evidence) == 1
+                and evidence[0].get("write_revision") == revision == record.get("revision")
+                and (written := _write_time(raw["updated_at"])) and written <= now):
+            result["repairs"][name] = written
     return result
 
 
@@ -750,8 +787,8 @@ def _ack_authorized(ack: dict, lens: dict) -> bool:
 def _is_wellformed(record: object) -> bool:
     if not isinstance(record, dict):
         return False
-    expected_version = ACCEPTANCE_SCHEMA_VERSION if "acceptance_route" in record else SCHEMA_VERSION
-    if type(record.get("schema_version")) is not int or record["schema_version"] != expected_version:
+    versions = (ACCEPTANCE_SCHEMA_VERSION,) if "acceptance_route" in record else (SCHEMA_VERSION, ALL_GATE_SCOPES)
+    if type(record.get("schema_version")) is not int or record["schema_version"] not in versions:
         return False
     generation = record.get("generation", 0)
     if not isinstance(generation, int) or isinstance(generation, bool) or generation < 0:
@@ -841,9 +878,7 @@ def validate_risk_class(value: object) -> str:
         raise CloseError("risk_class must be a non-empty string")
     if is_valid_risk_class(value):
         return value
-    raise CloseError(
-        f"risk_class {value!r} is not in the core envelope {sorted(CORE_RISK_CLASSES)} "
-        "or a namespaced extension like project:name")
+    raise CloseError(gates.risk_class_refusal(value))
 
 
 def _refset(raw: object) -> dict:
@@ -2188,6 +2223,8 @@ def record_publish(record: dict, *, verdict: str, by: str, at: str, reason: str,
         "remediation_ids": sorted(record.get("remediation_items", {})),
         "barrier_epoch": barrier_epoch,
     }
+    if "gate_summary" in gate_check:
+        record["final"]["gate_summary"] = gate_check["gate_summary"]
     _event(record, f"publish:{verdict}", by, at, barrier_epoch=barrier_epoch)
     return record
 

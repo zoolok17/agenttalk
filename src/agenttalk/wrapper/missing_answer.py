@@ -23,15 +23,15 @@ def withdrawn(store, agent, record):
             return False
         messages, problems = store.validated_messages_with_problems(locked=False)
         if any(not p.get("id") or (_ID_RE.fullmatch(p["id"]) and p["id"] > record["id"]) for p in problems):
-            return False
+            return None
         opener = next((m for m in messages if m.id == record["id"] and m.recipient == agent
                        and m.kind in OPENER_KINDS), None)
         if opener is None or not (rid := (opener.meta or {}).get("request_id")):
-            return False
+            return None if opener is None else False
         group = [m for m in messages if (m.meta or {}).get("request_id") == rid]
         return threads._find_superseding_rescind(group, opener.sender, opener.id) is not None
     except Exception:  # A failed check keeps the normal retry behavior.
-        return False
+        return None
 
 
 def still_owed(store, agent, record):
@@ -67,9 +67,14 @@ def still_owed(store, agent, record):
             if (opener.kind == "task" and m.id > opener.id and m.sender == agent and m.kind == "task-response"
                     and (m.meta or {}).get("request_id") == rid and m.meta.get("status") == "accepted"):
                 return False
+        # A turn for the original request sent again has read up to that copy, which is then not unread news (#1386).
+        # For anything else under this number, such as a question sent back, the check stays as it was.
+        first = next(m for m in messages if m.kind in OPENER_KINDS and (m.meta or {}).get("request_id") == rid
+                     and {m.sender, m.recipient} == {opener.sender, agent})  # each asker has its own thread (#1122)
+        seen = record["id"] if (first.sender, first.kind) == (opener.sender, opener.kind) else ""
         return any(t.request_id == rid and t.peer == opener.sender and t.state == "owed-inbound"
                    and t.next_action == "reply" for t in threads.derive_threads(
-                       messages, agent=agent, cursor="", closed_rids=closed, retired=retired))
+                       messages, agent=agent, cursor=seen, closed_rids=closed, retired=retired))
     except Exception:  # A failed check must not change the turn's outcome.
         return None
 

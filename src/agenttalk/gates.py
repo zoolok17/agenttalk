@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from agenttalk._atomic import write_text as _atomic_write_text
+from agenttalk.coverage_contract import coverage_gate_name
 
 SCHEMA_VERSION = 1
 
@@ -67,7 +68,7 @@ def gates_path(root: Path) -> Path:
     return Path(root).resolve() / ".agenttalk" / "gates.json"
 
 
-def load_gate_state(root: Path) -> dict:
+def load_gate_state(root: Path, *, whole_project=False) -> dict:
     path = gates_path(root)
     if not path.exists():
         return {"schema_version": SCHEMA_VERSION, "required_gates": [], "gates": {}}
@@ -76,7 +77,11 @@ def load_gate_state(root: Path) -> dict:
             path.read_text(encoding="utf-8"),
             object_pairs_hook=_reject_duplicate_members,
         )
-    except (json.JSONDecodeError, OSError, ValueError) as e:
+        if whole_project and isinstance(data, dict) and "required_gates" not in data:
+            return _state_load_error("missing required_gates")
+    except (json.JSONDecodeError, OSError, ValueError, RecursionError) as e:
+        if isinstance(e, RecursionError) and not whole_project:
+            raise
         return _state_load_error(f"could not read gate state: {e}")
     try:
         return _normalize_loaded_state(data)
@@ -128,6 +133,7 @@ def set_gate(
     revision: str | None = None,
     epoch: str | None = None,
     required: bool | None = None,
+    automatic_coverage: bool = False,
 ) -> dict:
     _validate_gate_name(name)
     if name.startswith("wb.") and required is True:
@@ -164,7 +170,7 @@ def set_gate(
         except (TypeError, ValueError) as exc:
             raise ValueError("evidence_details must contain finite JSON values") from exc
     state = load_gate_state(root)
-    _refuse_on_load_error(state)
+    _check_gate_write(state, name, scope, automatic_coverage=automatic_coverage)
     gate = dict(state["gates"].get(name, {}))
     now = _next_gate_time(gate)
     gate.update({
@@ -194,6 +200,9 @@ def set_gate(
         }
         if evidence_details:
             entry.update(evidence_details)
+        # The gate keeps the last stated revision. Only this entry can prove what this write named.
+        if revision is not None or "write_revision" in entry:
+            entry["write_revision"] = revision
         entries.append(entry)
         gate["evidence"] = entries
     state["gates"][name] = gate
@@ -228,7 +237,7 @@ def waive_gate(
     except OverflowError as exc:
         raise ValueError(str(exc)) from None
     state = load_gate_state(root)
-    _refuse_on_load_error(state)
+    _check_gate_write(state, name, scope)
     gate = dict(state["gates"].get(name, {"name": name}))
     now = _next_gate_time(gate)
     gate.update({
@@ -253,7 +262,7 @@ def waive_gate(
 
 
 def check_gates(root: Path, *, scope: str | None = None, now: datetime | None = None,
-                state: dict | None = None) -> dict:
+                state: dict | None = None, whole_project=False) -> dict:
     """``state`` (optional, PR #129 connector finding web.py:2901): pass an
     already-loaded ``load_gate_state(root)`` result to compute the verdict
     from that EXACT snapshot instead of re-reading the file. Without it,
@@ -268,6 +277,11 @@ def check_gates(root: Path, *, scope: str | None = None, now: datetime | None = 
     now = now or datetime.now(timezone.utc)
     checked: list[dict] = []
     blockers: list[dict] = []
+    mandatory = set(required) if whole_project else set()
+    if whole_project and len(mandatory) != len(state["required_gates"]):
+        state = _state_load_error("invalid required list")
+    elif whole_project and not mandatory and not state.get("load_error"):
+        state = {**state, "load_error": "no required check is recorded in any part"}
     if state.get("load_error"):
         item = {
             "name": "__gate_state__",
@@ -315,6 +329,8 @@ def check_gates(root: Path, *, scope: str | None = None, now: datetime | None = 
     for _name, gate in sorted(gates.items()):
         if scope and gate.get("scope") not in (scope, "global"):
             continue
+        if _name in mandatory:
+            gate = {**gate, "severity": "blocker"}
         item = _gate_verdict(gate, now=now)
         checked.append(item)
         if item["blocks"]:
@@ -391,12 +407,10 @@ def validate_review_result_evidence(kind: str, meta: dict[str, Any]) -> None:
         errors.append("missing evidence or artifacts")
     risk_class = str(meta.get("risk_class", "")).strip()
     if risk_class and not is_valid_risk_class(risk_class):
-        errors.append(
-            "risk_class must be one of the core classes or a namespaced extension like project:name"
-        )
+        errors.append(risk_class_refusal(risk_class))
     release_blocker = str(meta.get("release_blocker", "")).strip()
     if release_blocker and release_blocker not in VALID_RELEASE_BLOCKERS:
-        errors.append("release_blocker must be yes, no, or unknown")
+        errors.append(f"release_blocker must be yes, no, or unknown, got {release_blocker!r}")
     for key in (*required, "evidence", "artifacts"):
         if _is_na(meta.get(key)) and not _na_reason(meta, key):
             errors.append(f"{key}=n/a needs a na_reason")
@@ -407,6 +421,20 @@ def validate_review_result_evidence(kind: str, meta: dict[str, Any]) -> None:
             + ". For a lightweight approval use risk_class=none, release_blocker=no, "
             "n/a evidence fields, and a na_reason."
         )
+
+
+def risk_class_refusal(value: str) -> str:
+    import difflib
+
+    shown = repr(value)[:64]
+    classes = sorted(CORE_RISK_CLASSES)
+    message = f"risk_class {shown} is not allowed. Use one of: {', '.join(classes)}"
+    matches = difflib.get_close_matches(value.lower().replace("_", "-"), classes, n=1, cutoff=0.8)
+    if matches:
+        message += f"; did you mean {matches[0]}?"
+    elif _RISK_EXTENSION_RE.fullmatch(f"project:{value}"):
+        message += f"; if none fits, use a project class such as project:{value}"
+    return message
 
 
 def is_valid_risk_class(value: object) -> bool:
@@ -455,7 +483,7 @@ def _gate_verdict(gate: dict, *, now: datetime) -> dict:
     }
 
 
-def _refuse_on_load_error(state: dict) -> None:
+def _check_gate_write(state: dict, name: str, scope: str, *, automatic_coverage: bool = False) -> None:
     """Fail closed: never overwrite gate state we could not parse.
 
     A mutation (set/waive) that loaded a corrupt gates.json must NOT silently
@@ -469,6 +497,13 @@ def _refuse_on_load_error(state: dict) -> None:
             f"{state['load_error']} - refusing to overwrite gate state; "
             "repair or remove .agenttalk/gates.json before recording gates"
         )
+    if automatic_coverage and name == coverage_gate_name(scope):
+        return
+    old = state["gates"].get(name)
+    if old and name in state["required_gates"] and old["status"] != "green" and scope not in (old["scope"], "global"):
+        raise ValueError(
+            f"Required check {name!r} in {old['scope']!r} is {old['status']}. "
+            "Use another name for this part, or first record the result for the old part.")
 
 
 def _state_load_error(reason: str) -> dict:

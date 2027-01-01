@@ -31,6 +31,7 @@ from agenttalk import install_skills as iskl
 from agenttalk import janitor as janitormod
 from agenttalk import signing as _signing
 from agenttalk import supervisor as sup
+from agenttalk import wrapper_runtime
 from agenttalk import powershell_host as psh
 from agenttalk import printed_commands as pc
 from agenttalk import store as store_mod
@@ -1999,6 +2000,8 @@ def full_list_hint(root: Path | str) -> str:
 def details_for_text(check: Check, root: Path | str) -> str:
     """The check's details for the human report. A shortened ledger-problem list says where the
     rest is; the JSON report keeps `details` as it is and carries every problem in `data`."""
+    if check.name.startswith("heartbeat.") and check.data and "turn_facts" in check.data:
+        return check.details + " " + check.data["turn_facts"]["text"]
     problems = check.data.get("problems") if isinstance(check.data, dict) else None
     if check.name == "knowledge_notes" and isinstance(problems, list):
         more = len(problems) - KNOWLEDGE_PROBLEMS_SHOWN
@@ -3097,7 +3100,9 @@ def _check_heartbeats(store: Store) -> list[Check]:
                     status = "warn"
                 details = (f"supervisor does not confirm this agent healthy "
                            f"({verdict_state}); heartbeat: {details}")
-        out.append(Check(name=f"heartbeat.{a}", status=status, details=details))
+        _, facts = wrapper_runtime.observe_turn(store.state_dir, a)
+        out.append(Check(name=f"heartbeat.{a}", status=status, details=details,
+                         data={"turn_facts": facts} if facts else None))
     return out
 
 

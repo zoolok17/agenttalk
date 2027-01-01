@@ -34,7 +34,7 @@ def _is_windows() -> bool:
 
 
 def write_text(path: Path, text: str, *, encoding: str = "utf-8",
-               newline: str = "\n") -> None:
+               newline: str = "\n", require_replace: bool = False) -> None:
     """Durably write ``text`` to ``path`` - atomic where the platform allows it.
 
     Normal path (POSIX + ordinary Windows): write a sibling temp file, fsync it,
@@ -53,11 +53,11 @@ def write_text(path: Path, text: str, *, encoding: str = "utf-8",
     bus's readers tolerate a torn read (cursor() validates the id; the .heartbeat
     /.waiting readers degrade to "no signal"; a torn message json fails its load
     and is skipped). NOT taken on POSIX / normal Windows - a real rename failure
-    there still raises.
+    there still raises. Set require_replace to refuse an in-place write even in the sandbox.
     """
     global _sandbox_direct_write
     path.parent.mkdir(parents=True, exist_ok=True)
-    if _sandbox_direct_write:
+    if _sandbox_direct_write and not require_replace:
         _direct_write(path, text, encoding=encoding, newline=newline)
         return
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
@@ -69,7 +69,7 @@ def write_text(path: Path, text: str, *, encoding: str = "utf-8",
         try:
             _replace_with_retry(tmp, path)
         except PermissionError:
-            if not _is_windows():
+            if require_replace or not _is_windows():
                 raise   # a genuine POSIX rename failure must still surface
             # The bounded retry is exhausted (a transient reader violation would
             # have cleared inside _replace_with_retry, keeping the atomic path) -
@@ -85,7 +85,7 @@ def write_text(path: Path, text: str, *, encoding: str = "utf-8",
                 pass            # in-sandbox unlink may be blocked too; harmless
             return
         _fsync_dir(path.parent)   # make the rename itself durable (POSIX)
-    except Exception:
+    except BaseException:
         try:
             os.unlink(tmp)
         except OSError:

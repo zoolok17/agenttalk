@@ -1,0 +1,1 @@
+- **Hand-over instructions now explain how to handle an old interrupted composition (#1221).** They say what to check before moving the temporary file and when to ask for help.

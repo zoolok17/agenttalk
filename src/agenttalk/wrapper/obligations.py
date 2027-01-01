@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Callable
 
 from agenttalk import printed_commands as pc
-from agenttalk import threads
+from agenttalk import reply_transport, threads
 from agenttalk._atomic import write_text as _atomic_write_text
 from agenttalk.gates import TERMINAL_RESPONSE_STATUSES
 from agenttalk.interpreter_path import launch_path
@@ -143,6 +143,11 @@ CLOSED_ADMISSION_STATES = frozenset({
     "operator_resolved",
     "transferred",
 })
+
+
+def _report_bytes(path: Path) -> bytes | None:
+    """A report's bytes, from a plain file up to the reply size bound; None when it cannot be read that way."""
+    return reply_transport._read_bounded_regular(path, reply_transport.MAX_DRAFT_BYTES)
 
 
 class GateError(RuntimeError):
@@ -4397,6 +4402,8 @@ class DetectionCommitGate:
                 existing = admission.get("reservations", {}).get(nonce)
                 if not isinstance(existing, dict):
                     raise DispatchRefused("dispatch nonce index is torn")
+                if existing.get("state") == "reserved" and self._put_report_aside(existing):
+                    self._write(ledger)
                 permit = self._permit_from_reservation(key.digest, nonce, existing)
             else:
                 if isinstance(admission.get("broadcast_policy_close_pending"), dict):
@@ -4510,6 +4517,43 @@ class DetectionCommitGate:
                 permit = self._permit_from_reservation(key.digest, nonce, reservation)
         permit.draft_path.parent.mkdir(parents=True, exist_ok=True)
         return permit
+
+    def _put_report_aside(self, row: dict) -> bool:
+        """#1307: a try stopped by the usage allowance is run again under the same reservation. A copy of its report
+        is put aside before that try may write; the file itself stays, so that try can still send it (#1258). True:
+        no copy could be made, so the row now names another file and must be saved. Nothing is written over."""
+        draft = Path(str(row.get("draft_path", "")))
+        try:
+            os.lstat(draft)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            pass    # a failed look is no proof that there is no report
+        part = draft.with_name(f".{draft.name}.{uuid.uuid4().hex[:8]}.part")    # no search matches a leading dot
+        made = False
+        try:
+            report = _report_bytes(draft)
+            if report == b"" or report is not None and any(
+                    _report_bytes(p) == report for p in draft.parent.glob(f"{draft.stem}.earlier*.md")):
+                return False
+            if report is not None:
+                target = draft.with_suffix(f".earlier-{uuid.uuid4().hex[:8]}.md")    # new: no look that can fail
+                with open(part, "xb") as copy:
+                    made = True
+                    copy.write(report)
+                os.link(part, target)    # only a complete copy gets a report's name, and nothing is replaced
+                with contextlib.suppress(OSError):
+                    part.unlink()
+                return False
+        except OSError:
+            if made:
+                with contextlib.suppress(OSError):
+                    part.unlink(missing_ok=True)
+        head, dot, number = draft.stem.rpartition(".")    # `<message>.<try>`: a third name is no longer than a second
+        other = draft.with_name(f"{head}{dot}{number[:32]}-{uuid.uuid4().hex[:8]}.txt")
+        logger.warning("No copy of the earlier report could be made, the next try gets another file: %s", draft)
+        row["draft_path"] = str(other)
+        return True
 
     def next_dispatch_purpose(self, key: ObligationKey) -> str | None:
         try:
@@ -8358,14 +8402,25 @@ class DetectionCommitGate:
         if not failures:
             return None
         # #1307: name the report files of every try that are still there and not empty, never their text.
-        kept: list[str] = []
+        found: list[str] = []
         for row in failures:
             with contextlib.suppress(Exception):    # a damaged record is not named, and `wait` goes on
-                for tried in ledger["obligations"][row.get("key_digest")]["reservations"].values():
+                for nonce, tried in ledger["obligations"][row.get("key_digest")]["reservations"].items():
                     with contextlib.suppress(Exception):    # the same for one try, also a file gone while we look
                         path = tried["draft_path"]
-                        if isinstance(path, str) and os.path.isfile(path) and os.stat(path).st_size:
-                            kept.append(path)    # a number would be read as an open file, not as a path
+                        if not (isinstance(path, str) and path.endswith(".txt")):
+                            continue
+                        # the try's report, and any put aside before it ran again under the same reservation
+                        found += map(str, Path(path).parent.glob(f"{row['inbound_id']}.{nonce}*"))
+        kept: list[str] = []
+        texts: set[bytes | None] = set()
+        for file in sorted(found, key=lambda name: not name.endswith(".txt")):    # every original before any copy
+            with contextlib.suppress(Exception):
+                if file not in kept and os.path.isfile(file) and os.stat(file).st_size:
+                    text = _report_bytes(Path(file))    # None, too big or held: named all the same
+                    if text is None or text not in texts:
+                        kept.append(file)
+                        texts.add(text)
         failures = [dict(row, kept_reports=kept) if row.get("state") == "delivery_failed" else row for row in failures]
         admissions: list[tuple[ObligationKey, dict]] = []
         for admission in ledger["obligations"].values():

@@ -1330,7 +1330,7 @@ command for the full set.
 | `lane {assign,check,deliver,status,approve-shared}` | Scoped deliver-gate: bounds a change against the domain registry and other active lanes. |
 | `onboarding {create,list,show,state,record}` | Durable first-pass ledger: segments, claims, drift, unknowns. |
 | `comprehension {scan,status,report,validate,prune}` | Offline static comprehension inventory (features, units) for one legacy repository; `pack` and the HTTP surface are planned, not yet built. |
-| `knowledge {publish,curate,pull,search,onboard}` | Durable pointer notes and lessons hung off the domain registry. |
+| `knowledge {publish,curate,pull,search,show,onboard}` | Save and find project notes and lessons. Use `knowledge show <id>` to read one cited by its `kn-` number. |
 | `dev-gate` | Build + test evidence a `review-request`/`review-result` can point to: source and wheel, per Python minor, aggregated across CI legs. |
 
 Ordinary `close reopen` checks the Git checkout enclosing the store. Git must
@@ -1378,7 +1378,7 @@ typed-evidence shape at the milestone level.
 | `wrap` | Structured-stream adapter around a CLI child: visibility, working-turn heartbeat, degraded-output detection. `--loop` for supervised long-running mode, `--one-shot` for a single turn, `--turn-events` for the optional turn journal. |
 | `supervisor` | Read-only status over the supervisor's own state file. |
 | `supervise` | Scaffold (`--init`), preflight (`--bootstrap-check`), and script-refresh (`--refresh-scripts`) operations for the external monitor. |
-| `dead-letter {list,show,requeue,resolve,purge}` | Inspect and recover messages that exhausted automatic retry. Requeue refuses a repeat for every kind; use `--again --reason TEXT` to send again deliberately. A live task or review request with the same request ID still blocks requeue. |
+| `dead-letter {list,show,requeue,resolve,purge}` | Inspect messages the wrapper set aside. A confirmed Codex safety refusal can put one here on the first try. Repeating a requeue needs `--again --reason TEXT`. A task or review request still in the message folder blocks a retry for the same recipient and request ID, even after an answer. |
 | `managed-lead-loop {set,clear,list}` | Configure which identities may run the leased lead-loop controller. |
 | `deadman` | Threshold check for unresponsive agents. |
 | `checkpoint {save,resume,show}` | Capture/restore context headroom, git state, and actionable threads across a compaction. |
@@ -1597,6 +1597,8 @@ warning: it always counts as needing attention, is never "All quiet" or "not for
   recognised before the limit counts as one of the two paid turns (#1258). While another program
   holds the file that keeps the paid-turn counts, a turn that met the limit cannot be set back and
   stays counted, as before.
+  For a checked question, the retry keeps earlier reports in `.agenttalk/state/owed-action/drafts/<agent>/`.
+  If delivery fails, look for `Kept report` in the output of `wait --to-request`.
 - Claude only. An overload (HTTP 529), a suspected limit, and a Codex seat that is out of allowance
   cool down instead (see the next section).
 - The notice is not exactly-once: a crash between sending it and recording it can repeat one
@@ -2125,7 +2127,7 @@ automation to depend on):
 | `4` | Unknown request id (`check`). |
 | `5` | Partial broadcast fan-out — see the delivered/missed manifest, or `--resume`. A rescind that lands during a fresh broadcast also stops it here; `--resume` then exits `3`. |
 | `6` | `wait` duplicate-wait class: `--refuse-stacked-wait` refusal, or superseded by a newer same-thread waiter. |
-| `7` | `wait`, `recv`, `drain` or `ack` refused: a running managed lead loop owns this mailbox. |
+| `7` | `wait`, `recv`, `drain` or `ack` refused: a running managed lead loop owns this mailbox. Also `wait --to-request` when the operator question on that thread is already resolved: it prints `AGENTTALK :: OPERATOR RESOLVED` and the details. |
 | `130` | `SIGINT` (Ctrl-C). |
 
 ### Versioning and releases

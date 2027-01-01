@@ -1980,6 +1980,19 @@ class CompactMoveError(OSError):
         self.records = records
 
 
+def unread_counts(messages: list[Message] | None, agent: str, cursor: str) -> dict[str, int | None]:
+    """Count a validated snapshot after the saved position. None means the count is unknown."""
+    if messages is None:
+        return {"unread": None, "unread_messages": None, "unread_control": None}
+    total = notices = 0
+    for message in messages:
+        if message.recipient == agent and message.id > cursor:
+            total += 1
+            if message.kind in CONTROL_KINDS:
+                notices += 1
+    return {"unread": total, "unread_messages": total - notices, "unread_control": notices}
+
+
 class Store:
     on_lock_wait: Callable[[], None] | None = None  # called after each lost part of a longer wait: a sign of life
 
@@ -5163,8 +5176,7 @@ class Store:
                         if odd.exists():
                             logger.warning(
                                 "Odd ID in %s; only if you are sure it is not a real message, move it to a "
-                                "backup outside the messages folder; if unsure, ask the sender whether the "
-                                "request was cancelled.", odd,
+                                "backup outside the messages folder; if unsure, ask the sender about the message.", odd,
                             )
                     else:
                         usable_ids.append(ident)
@@ -8008,6 +8020,21 @@ class Store:
 
     # ------------------------------------------------------ wrapper health
 
+    def wrap_crash_path(self, agent: str) -> Path:
+        path = self.state_dir / "wrap-crashes" / f"{validate_agent_name(agent)}.txt"
+        if any(os.path.lexists(p) and not _is_plain_folder(p.lstat()) for p in (self.dir, self.state_dir, path.parent)):
+            raise ValueError("The crash report needs a plain folder.")
+        return path
+
+    def save_wrap_crash(self, agent: str, report: str) -> str:
+        path = self.wrap_crash_path(agent)
+        limit, marker = 65_536, b"[Earlier text omitted]\n"
+        raw = report.encode("utf-8", "backslashreplace")
+        if len(raw) > limit:
+            raw = marker + raw[len(marker) - limit:]
+        _atomic_write_text(path, raw.decode("utf-8", "ignore"), require_replace=True)
+        return path.relative_to(self.root).as_posix()
+
     def health_path(self, agent: str) -> Path:
         """Adjacent advisory health marker for a wrapped agent."""
         return self.state_dir / f"{agent}.health.json"
@@ -10716,6 +10743,12 @@ def _process_liveness(pid: object) -> str:
         return PROC_UNKNOWN  # uncertain -> never steal
 
 
+def _windows_start_seconds(ticks: int) -> float:
+    # Keep the float divisor. An integer divisor rounds some starts differently from saved records.
+    FILETIME_EPOCH_DELTA_SECONDS = 11644473600
+    return (ticks / 10_000_000.0) - FILETIME_EPOCH_DELTA_SECONDS
+
+
 def _process_start_token(pid: object) -> str | None:
     """Best-effort process start token, or None on any ambiguity.
 
@@ -10732,7 +10765,6 @@ def _process_start_token(pid: object) -> str | None:
             import ctypes  # stdlib; lazy so POSIX never pays for it
             from ctypes import wintypes
             PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-            FILETIME_EPOCH_DELTA_SECONDS = 11644473600
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             kernel32.OpenProcess.restype = wintypes.HANDLE
             kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
@@ -10764,7 +10796,7 @@ def _process_start_token(pid: object) -> str | None:
                 ticks = (int(creation.dwHighDateTime) << 32) | int(creation.dwLowDateTime)
                 if ticks <= 0:
                     return None
-                seconds = (ticks / 10_000_000.0) - FILETIME_EPOCH_DELTA_SECONDS
+                seconds = _windows_start_seconds(ticks)
                 return datetime.fromtimestamp(seconds, timezone.utc).isoformat(
                     timespec="microseconds").replace("+00:00", "Z")
             finally:

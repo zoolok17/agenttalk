@@ -392,9 +392,10 @@ def _add_remaining_wrap_arguments(parser: argparse.ArgumentParser) -> None:
         type=int,
         default=None,
         action=_TrackedStoreAction,
-        help="(--loop) Auto-dead-letter a POISON message after this many "
-        "deterministic failures (default 3, or supervisor.json dead_letter.max_attempts; "
-        "0 disables - debug only).",
+        help="(--loop) Set a message aside after this many failures caused by the message "
+        "(default 3, or supervisor.json dead_letter.max_attempts). Use 0 to disable this limit for debugging. "
+        "A Codex safety refusal recorded as cyber_policy for this turn sets it aside immediately, "
+        "except for questions whose answers the wrapper checks.",
     )
     parser.add_argument(
         "--dead-letter-escalate-after",

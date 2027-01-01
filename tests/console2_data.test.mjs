@@ -11,7 +11,7 @@ import {
 } from './console2_fixtures.mjs';
 import {
   BUSY, HOSTILE, JSON_HANG, JSON_HANG_STATUS, LEAD, PENDING, all, app, boot, chips, classOf, header, rail, server, stream,
-  timeouts, under,
+  slowTimeout, timeouts, under,
 } from './console2_app.mjs';
 import { texts, walk } from './console2_harness.mjs';
 
@@ -466,6 +466,47 @@ test('a stale attention read greys the page; a failed one keeps the last items',
   assert.equal(app(dom).className, 'is-stale');
 });
 
+// ------------------------------------------------- #251: the list and the chat are waited for longer
+
+const ONE_ITEM = { target_root_project_id: 'proj-a', items: [ATT_ITEM({ id: 'a', title: 'Only question' })] };
+
+test('#251: the list and the chat are waited for 60 s, never doubled, and the rest goes on', async () => {
+  const srv = server({ attention: () => PENDING, chat: () => PENDING });
+  const { dom, clock, fire } = await boot(srv);
+  const asked = (path) => srv.calls.filter((u) => u.startsWith(path)).length;
+  const signal = (path) => srv.inits[srv.calls.findIndex((u) => u.startsWith(path))].signal;
+  const state = asked('/api/state');
+  await fire(timeouts);                     // whatever is limited to 5 s gives up now
+  for (let i = 0; i < 3; i++) { clock.perf += 2000; await fire(under); }
+  assert.equal(signal('/api/attention').aborted || signal('/api/lead-chat').aborted, false, 'still waited for');
+  assert.equal(asked('/api/attention'), 1, 'no second list request while the first runs');
+  assert.equal(asked('/api/lead-chat'), 1);
+  assert.ok(asked('/api/state') > state, 'the other requests go on');
+  assert.ok(all(stream(dom)).includes('Still putting together what needs you.'));
+  await fire(slowTimeout);
+  assert.ok(all(stream(dom)).includes('Can\u2019t read what needs you.'));
+});
+
+test('#251: a later slow list keeps the last one, marked old', async () => {
+  const srv = server({ attention: () => ONE_ITEM });
+  const { dom, fire } = await boot(srv);
+  srv.attention = () => PENDING;
+  await fire();
+  await fire(slowTimeout);
+  assert.ok(all(stream(dom)).includes('Only question'), 'the last list stays');
+  assert.equal(app(dom).className, 'is-stale');
+});
+
+test('#251: a chat that cannot be read keeps the message already shown', async () => {
+  const msgs = [{ from: LEAD, to: 'operator', body: 'Standing by.', ts: iso(100) }];
+  const srv = server({ chat: () => ({ target_root_project_id: 'proj-a', available: true, lead: LEAD, messages: msgs }) });
+  const { dom, fire } = await boot(srv);
+  srv.chat = () => ({ target_root_project_id: 'proj-a', available: false, error: 'lead_chat_unavailable', messages: [] });
+  await fire();
+  const s = all(stream(dom));
+  assert.ok(s.includes('Standing by.') && s.includes('Lead chat could not be read'), s);
+});
+
 // ------------------------------------------------- #246/#267: server-side scan-concurrency bound
 
 test('#267: a single busy attention reply is calm, not a failure, and retries after retry_after seconds', async () => {
@@ -611,7 +652,7 @@ test('#246: no second attention fetch starts while the busy scan bound has not a
   const before = attentionCalls();
   for (let i = 0; i < 3; i++) { clock.perf += 2000; await fire(under); }
   assert.equal(attentionCalls(), before, 'the still-pending request is never stacked with a new one');
-  await fire(timeouts);            // the 5s client-side timeout fires, freeing the endpoint
+  await fire(slowTimeout);            // the 60 s client-side timeout fires, freeing the endpoint
   clock.perf += 2000;
   srv.attention = () => ({ target_root_project_id: 'proj-a', items: [] });
   await fire(under);
@@ -800,7 +841,7 @@ test('a request that hits the timeout is aborted, recorded as failed, and retrie
   const hung = srv.inits[srv.inits.length - 1];
   assert.ok(hung.signal && hung.signal.aborted === false);
   const before = srv.calls.filter((u) => u.startsWith('/api/lead-chat')).length;
-  await fire(timeouts);                    // the 5 s timeout fires
+  await fire(slowTimeout);                    // the 60 s timeout fires
   assert.equal(hung.signal.aborted, true, 'the request is aborted');
   assert.ok(all(stream(dom)).includes('Lead chat could not be read'));
   await fire(under);                       // next round: the feed is free again
@@ -811,21 +852,21 @@ test('without AbortController the timeout still bounds the wait', async () => {
   const srv = server({ chat: () => PENDING });
   const { dom, fire } = await boot(srv, { noAbort: true });
   assert.deepEqual(Object.keys(srv.inits[0]), ['cache']);
-  await fire(timeouts);
+  await fire(slowTimeout);
   assert.ok(all(stream(dom)).includes('Lead chat could not be read'));
 });
 
 test('a response whose body never arrives is bounded too', async () => {
   const srv = server({ chat: () => JSON_HANG });
   const { dom, fire } = await boot(srv);
-  await fire(timeouts);
+  await fire(slowTimeout);
   assert.ok(all(stream(dom)).includes('Lead chat could not be read'));
 });
 
 test('an attention request that hangs ends as "cannot read", not as an empty "loading" forever', async () => {
   const { dom, fire } = await boot(server({ attention: () => PENDING }));
-  assert.ok(all(stream(dom)).includes('Waiting for the first snapshot.'), 'while it is pending, no claim either way');
-  await fire(timeouts);
+  assert.ok(all(stream(dom)).includes('Still putting together what needs you.'), 'while it is pending, no claim either way');
+  await fire(slowTimeout);
   assert.ok(all(stream(dom)).includes('Can’t read what needs you.'));
   assert.ok(all(rail(dom)).includes('TEAM · 9'));
 });

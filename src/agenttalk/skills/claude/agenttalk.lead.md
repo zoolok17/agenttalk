@@ -185,7 +185,7 @@ for those.
      once the teammate is healthy. A warning that a Claude seat is not
      wrapped is advice, not a blocker. Run the check again after launch, and
      treat the team as ready only when it reports no errors.
-  4. `agenttalk supervise --select-pwsh` only records and prints the selected
+  4. `agenttalk supervise --select-pwsh` prints the saved or newly selected
      host; the generated script is `.agenttalk/supervisor.ps1`. Capture the
      host path from the `path` field of the JSON result and run everything
      with that host, not with a bare `pwsh`:

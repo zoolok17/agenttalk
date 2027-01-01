@@ -215,6 +215,44 @@ def _run_assurance_cli(root: Path, *, profile: str = "change") -> int:
     )
 
 
+@pytest.mark.parametrize("scope", ["global", "other"])
+@pytest.mark.parametrize("fresh", [False, True], ids=["stale", "measured"])
+def test_only_automatic_coverage_can_move_required_check(tmp_path: Path, monkeypatch, capsys, scope, fresh):
+    revision = _ci_revision(tmp_path, monkeypatch)
+    Store(tmp_path).init(["lead", "assurance-ci", "assurance-finalizer"])
+    command = ["--root", str(tmp_path), "gate"]
+    name = "coverage:release"
+    assert cli.main([*command, "set", "--from", "lead", "--name", name, "--status", "unknown",
+                     "--scope", scope, "--required"]) == 0
+    original = _coverage_gate(tmp_path)
+    before = gates.gates_path(tmp_path).read_bytes()
+    status = "green" if fresh else "red"
+    actor = "assurance-ci" if fresh else "assurance-finalizer"
+    source = "automation_ci" if fresh else "local_command"
+    target = ["--name", name, "--scope", "release"]
+    assert cli.main([*command, "set", *target, "--from", actor, "--status", status, "--revision", revision,
+                     "--evidence-source", source, "--evidence", "run:1"]) == 2
+    assert f"Required check '{name}' in '{scope}' is unknown" in capsys.readouterr().err
+    assert cli.main([*command, "waive", *target, "--operator", "lead", "--reason", "exception",
+                     "--expires", "2099-01-01"]) == 2
+    assert f"Required check '{name}' in '{scope}' is unknown" in capsys.readouterr().err
+    assert gates.gates_path(tmp_path).read_bytes() == before
+
+    if fresh:
+        assurance.run_plan(_plan(tmp_path, "print('TOTAL 100 12 88%')", revision=revision))
+    else:
+        assurance._invalidate_stale_coverage_gate(
+            root=tmp_path, profile="release", revision=revision, run_id="stale",
+            fresh_coverage_attestations=set(), expected_gate=original,
+        )
+
+    gate = _coverage_gate(tmp_path)
+    assert gate["scope"] == "release"
+    assert gate["status"] == status
+    assert gate["updated_by"] == actor
+    assert name in gates.load_gate_state(tmp_path)["required_gates"]
+
+
 def test_successful_ci_coverage_run_emits_revision_bound_green_gate(
     tmp_path: Path,
     monkeypatch,

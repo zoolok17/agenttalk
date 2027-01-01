@@ -10,6 +10,7 @@ git adapter, supersede/retract, and the fail-safe reader.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -2240,3 +2241,61 @@ def test_real_process_domain_override_requires_virtual_lesson_reverification(
     assert _run(["knowledge", "pull", "--type", "lesson", "--json"], root) == 0
     assert [row["key"] for row in json.loads(capsys.readouterr().out)] == [
         "process.override"]
+
+
+def test_knowledge_show_prints_one_note_by_its_id(tmp_path, capsys) -> None:
+    """#369: seats cite lessons as kn-..., so one can be read by that id."""
+    Store(tmp_path).init(["lead", "worker"])
+    long = "Read the whole line. " * 30
+
+    def run(*argv: str) -> tuple[int, str, str]:
+        rc = cli.main(["--root", str(tmp_path), "knowledge", *argv])
+        out = capsys.readouterr()
+        return rc, out.out, out.err
+
+    def publish(body: str) -> str:
+        rc, out, err = run("publish", "--from", "worker", "--type", "lesson", "--key", "read-lines",
+                           "--scope", "review", "--trigger", "when reading", "-m", body,
+                           "--evidence-ref", "rq-1", "--applies-to", "review",
+                           "--review-after", "2027-06-01", "--expires-at", "2027-12-01")
+        assert rc == 0, err
+        return re.search(r"kn-[0-9a-f]{12}", out).group(0)
+
+    first = publish(long)
+    rc, out, _ = run("show", first)
+    assert rc == 0
+    assert f"process/read-lines  {first}  (lesson, uncurated)" in out
+    assert long.strip() in out and "trigger: when reading" in out and "evidence: rq-1" in out
+    assert "not the latest" not in out
+
+    second = publish("A newer text.")
+    rc, out, _ = run("show", first)
+    assert rc == 0 and f"not the latest entry of this key: see {second}" in out
+    rc, out, _ = run("show", first, "--json")
+    assert rc == 0 and json.loads(out)["latest_id"] == second
+
+    rc, out, err = run("show", "kn-000000000000")
+    assert rc == 2 and out == "" and "no note has the id" in err
+
+
+def test_knowledge_show_does_not_call_a_rejected_approval_verified(tmp_path, capsys) -> None:
+    """#369: an approval the normal reading rejects is shown with the reason, and control characters are visible."""
+    store = Store(tmp_path)
+    store.init(["lead", "worker"])
+    published = _publish(body="red \x1b[31m\x07 text", note_id="kn-" + "a" * 12)
+    verify = kn.new_curate_event(base=published, action="verify", curated_by="lead", resolved_from="domain_curator",
+                                 at="t2", reason=None)
+    forged = {**verify, "id": "kn-" + "b" * 12, "body": "another text"}  # not the text that was approved
+    for event in (published, forged):
+        kn.append_event(store, event)
+
+    def show(note_id: str, *extra: str) -> str:
+        assert cli.main(["--root", str(tmp_path), "knowledge", "show", note_id, *extra]) == 0
+        return capsys.readouterr().out
+
+    out = show(forged["id"])
+    assert "(seam, rejected)" in out and "not accepted by the normal reading" in out and "verified" not in out
+    as_json = json.loads(show(forged["id"], "--json"))
+    assert as_json["rejected"] and "authority" not in as_json
+    out = show(published["id"])
+    assert "\x1b" not in out and "\x07" not in out and "red \\x1b[31m\\x07 text" in out

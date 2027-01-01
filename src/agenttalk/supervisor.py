@@ -2280,7 +2280,7 @@ def build_supervisor_observation(store: Store, *, now_epoch: float,
                                  snapshot: list[dict] | None = None,
                                  event_limit: int = 20,
                                  lead_liveness_stale_after_seconds: float =
-                                 LEAD_LIVENESS_STALE_AFTER_SECONDS) -> dict:
+                                 LEAD_LIVENESS_STALE_AFTER_SECONDS, messages: list | None = None) -> dict:
     """Read-only operator view: report + exact planner output + bounded ring tail."""
     config = supervisor_config if isinstance(supervisor_config, dict) else {}
     stuck = config.get("stuck_after_seconds")
@@ -2292,6 +2292,7 @@ def build_supervisor_observation(store: Store, *, now_epoch: float,
         stuck_after_seconds=stuck,
         state=state,
         supervisor_config=config,
+        messages=messages,
     )
     plan = plan_actions(report, state, config, now_epoch=now_epoch, snapshot=snapshot)
     events, event_warnings = read_supervisor_events(store, limit=event_limit)
@@ -2394,7 +2395,7 @@ def resolve_poll_seconds(config: dict) -> float:
     return float(_DEFAULTS["poll_seconds"])
 
 
-def strict_child_verdicts(store: Store, *, now_epoch: float) -> dict[str, dict]:
+def strict_child_verdicts(store: Store, *, now_epoch: float, messages: list | None = None) -> dict[str, dict]:
     """Per-agent #72 strict CLI-child verdict: ``{name: {"state", "action"}}``.
 
     Deliberately never passes a process ``snapshot`` - this must stay a cheap
@@ -2417,7 +2418,7 @@ def strict_child_verdicts(store: Store, *, now_epoch: float) -> dict[str, dict]:
     try:
         obs = build_supervisor_observation(
             store, now_epoch=now_epoch, state=state,
-            supervisor_config=config, snapshot=None, event_limit=0,
+            supervisor_config=config, snapshot=None, event_limit=0, messages=messages,
         )
     except Exception:  # noqa: BLE001
         return {}
@@ -8599,7 +8600,7 @@ def build_report(store: Store, *, now_epoch: float,
                  stuck_after_seconds: float | None = None,
                  suspect_after_seconds: float | None = None,
                  state: dict | None = None,
-                 supervisor_config: dict | None = None) -> dict:
+                 supervisor_config: dict | None = None, messages: list | None = None) -> dict:
     """Point-in-time bus-side liveness snapshot. Read-only.
 
     ``protected`` is ``operator_facing`` UNION every active ``role=lead`` agent
@@ -8733,7 +8734,7 @@ def build_report(store: Store, *, now_epoch: float,
     eph_state = (state or {}).get("ephemeral_reviewers") if isinstance(state, dict) else None
     active_eph = eph_state.get("active") if isinstance(eph_state, dict) else None
     active_eph = active_eph if isinstance(active_eph, dict) else {}
-    msgs = None
+    msgs = messages  # the caller's validated reading, when it has one: no second full read
     for rid, entry in active_eph.items():
         if not isinstance(entry, dict):
             continue
@@ -12671,7 +12672,7 @@ CONFIG_TEMPLATE = """\
       "_comment_wrapped_stuck_after": "PER-CLI stuck_after_seconds (a per-agent stuck_after_seconds override ALWAYS wins; the global stuck_after_seconds is only the legacy/unclassified fallback). Defaults when unset: wrapped CLAUDE=180s, wrapped CODEX=2400s. WHY they differ: wrapped CLAUDE streams thinking+text+tool deltas and stays fresh through reasoning, so a tight threshold is fine; wrapped CODEX is ITEM-LEVEL (no exec --json event closes the pure-reasoning gap) so a long pure-reasoning stretch is SILENT between turn.started and the final agent_message. These are an OPERATIONAL false-positive tradeoff, NOT a provably-safe bound. TIMING-INVARIANT (v0.46.0): the per-turn watchdog (see turn_watchdog below) kills a HUNG TOOL DESCENDANT at turn_elapsed_seconds (default 1800); the supervisor stale-recovery MUST sit ABOVE that deadline + a 300s margin, else it would relaunch the wrapper into the same wedge before the watchdog fires. So the wrapped-codex default rose to 2400s and the planner now WARNS+REFUSES restart-on-stale (degrades to warn-only) when stuck_after_seconds <= turn_elapsed_seconds + 300, UNLESS allow_low_stuck_after=true. The older 600s floor guard also still applies. The value is never silently coerced. DO NOT try to tighten codex with a synthetic active-turn timer heartbeat: no intermediate exec --json event exists to confirm progress, so a timer would mark a silently-wedged turn healthy forever and defeat restart authority - the only levers are the per-CLI threshold + per-agent overrides + the per-turn watchdog.",
       "_comment_turn_watchdog": "PER-TURN WATCHDOG (v0.46.0, wrapped codex; default-ON for a continuous `wrap --loop --cli codex`). Fixes the wrapped-codex hang where Codex launches a tool descendant (codex.exe -> pwsh -> node REPL) that never exits, so the turn wedges forever. TWO-FACTOR fire (BOTH required, never a pure no-output timer): the turn has run >= turn_elapsed_seconds (default 1800) AND a LIVE non-codex tool descendant has been alive >= tool_descendant_alive_seconds (default 600). On fire it kills ONLY that per-turn child tree (start-time guarded) and the turn fails as ambiguous_or_unknown - the inbound message stays pending and rides the escalate/dead-letter ceiling; it is never poison. KNOWN LIMITATION: a LEGITIMATELY long-running tool (a real build/test alive > tool_descendant_alive_seconds inside a turn > turn_elapsed_seconds) WILL also be killed - the discriminator cannot tell a hung tool from a busy-legit long one. If your codex role runs genuinely long tools, RAISE turn_elapsed_seconds / tool_descendant_alive_seconds (and keep stuck_after_seconds above turn_elapsed_seconds + 300). Below the 1200s turn_elapsed floor the wrapper REFUSES the watchdog unless allow_low_turn_elapsed=true (never silently coerced). Set turn_watchdog.enabled=false to disable; a CPU-idle/no-progress refinement is a future enhancement.",
       "_comment_codex_home_isolation_provenance": "CONFIG PROVENANCE WARNING (codex_home_isolation): a seeded/isolated CODEX_HOME COPIES your operator BASE Codex config (including MCP servers and tool definitions) and then runs the agent UNATTENDED with approval_policy=never. So any inherited MCP server or tool will execute HEADLESSLY with no human prompt - an interactive/REPL-style MCP entry (or a tool that spawns a long-lived REPL) can wedge a turn (this is the failure mode the per-turn watchdog backstops). Audit the inherited config and keep ONLY headless-safe MCP/tools for an unattended supervised codex. The supervisor does NOT strip inherited config (a future doctor rule may flag known-interactive patterns).",
-      "_comment_dead_letter": "POISON-MESSAGE HANDLING (0.40.x): a message the model fails DETERMINISTICALLY (poison_eligible) is auto-dead-lettered after dead_letter.max_attempts (default 3) - its bytes move to .agenttalk/dead-letter/<agent>/ (recoverable; `agenttalk dead-letter list/show/requeue`) and the cursor advances past it, so the inbox is never blocked. A transient/global INFRA failure (spawn/API/rate-limit/5xx) is NEVER auto-dead-lettered (it retries under backoff) but escalates to the operator at dead_letter.escalate_after_attempts (default 20); an ambiguous repeated failure escalates AND dead-letters at that ceiling. The wrapper runtime records dead_letter as a terminal TURN_FAILED outcome rather than successful progress, so the failure remains operator-visible. Override per agent or globally with a dead_letter:{max_attempts,escalate_after_attempts} block (0 disables a cap - debug only).",
+      "_comment_dead_letter": "The wrapper sets a message aside after dead_letter.max_attempts failures caused by that message (default 3). A safety refusal recorded by Codex as cyber_policy for this turn sets it aside immediately, except for questions whose answers the wrapper checks. The message moves to .agenttalk/dead-letter/<agent>/ and the inbox advances. Use agenttalk dead-letter list, show or requeue. During an outage the wrapper waits longer between tries. At dead_letter.escalate_after_attempts (default 20) it alerts the operator. Repeated unexplained failures also move the message aside at that limit. The wrapper records TURN_FAILED. Set max_attempts and escalate_after_attempts under dead_letter per agent or globally. Use 0 to disable that limit for debugging.",
       "_comment_lead_loop": "MANAGED LEAD-LOOP CONTROLLER (Slice 2 / WP2): to make a wrapped agent OWN its team mailbox so an external consumer or a duplicate window cannot race the bus, add '--lead-loop' to windows_args RIGHT AFTER '--loop' (e.g. [..., 'wrap', '--for', 'NAME', '--cli', 'codex', '--loop', '--lead-loop', '--', <real cli>, ...]) AND run `agenttalk managed-lead-loop set NAME` so the identity is a configured managed_lead_loop. The controller acquires a renewable LEASE before its loop and renews it on every heartbeat; the model child NEVER sees the lease token. EXIT semantics the supervisor honors via the controller's exit marker: a VALID human release/end stands it DOWN and the supervisor does NOT relaunch it (the v0.39 stand-down sticks against auto_restart until you re-arm with `agenttalk request-restart` - which overrides the HOLD and clears the marker on the confirmed relaunch; NOT request-launch, which queues an ephemeral evidence-only review and would leave the controller down); a BLOCKED acquire (another LIVE owner) HOLDS only while that owner stays alive (once it dies/wedges the supervisor auto-recovers); a CRASH writes no marker and relaunches normally (recovery). If this identity holds role=lead (so it is protected), set auto_restart_protected=true for THIS identity ONLY so a stale lead controller still recovers - do NOT broaden protected auto-restart globally. Keep the wrapped stuck_after_seconds guidance above (codex >= turn_elapsed_seconds + 300, default 2400)."
     }
   }

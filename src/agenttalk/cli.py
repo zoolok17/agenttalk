@@ -936,10 +936,15 @@ def _last_progress_note_for(agent_msgs: list[Message], health: dict) -> dict | N
     since = health_schema.parse_iso(health.get("since"))
     if since is None:
         return None
-    candidates = [
-        m for m in agent_msgs
-        if m.kind == "progress" and (health_schema.parse_iso(m.ts) or since) >= since
-    ]
+    # #369: ``since`` restarts at every change of state inside one turn, so where the note and the state both
+    # name a message the names decide; the time counts only when one of them is missing.
+    def in_this_turn(m: Message) -> bool:
+        noted, worked = m.meta.get("progress_for"), health.get("msg_id")
+        if noted and worked:
+            return noted == worked
+        return (health_schema.parse_iso(m.ts) or since) >= since
+
+    candidates = [m for m in agent_msgs if m.kind == "progress" and in_this_turn(m)]
     if not candidates:
         return None
     latest = max(candidates, key=lambda m: m.id)
@@ -954,7 +959,7 @@ def _last_progress_note_for(agent_msgs: list[Message], health: dict) -> dict | N
     }
 
 
-def _turn_journal_label(store: Store, agent: str, health: object) -> str | None:
+def _turn_journal_label(store: Store, agent: str, health: object, runtime: dict | None = None) -> str | None:
     """The agent's turn-journal label for `status`, or None when this project has
     never used the journal (so `status` reads exactly as it did). Live facts only."""
     try:
@@ -966,7 +971,8 @@ def _turn_journal_label(store: Store, agent: str, health: object) -> str | None:
         mode = marker.get("mode") if isinstance(marker, dict) else None
         if not isinstance(mode, str):
             return None  # not a wrapped agent: nothing to say about its journal
-        runtime = _wr.read_runtime(store.state_dir, agent)
+        if runtime is None:
+            runtime = _wr.read_runtime(store.state_dir, agent)
         record = runtime.get("record") if runtime.get("status") == _wr.STATUS_VALID else None
         label = _te.status_label(
             store.root,
@@ -1104,13 +1110,12 @@ def _gather_status(store: Store) -> dict:
         # the ONE shared, already-validated `by_recipient` grouping instead
         # of a fresh per-agent disk re-scan (#184).
         agent_msgs = by_recipient.get(a, [])
-        unread = agent_msgs if not cursor else [m for m in agent_msgs if m.id > cursor]
         last_progress_note = _last_progress_note_for(by_sender.get(a, []), health)
         row = {
             "name": a,
             "role": roles.get(a),
             "cursor": cursor or None,
-            "unread": len(unread),
+            **store_mod.unread_counts(agent_msgs, a, cursor),
             "heartbeat": heartbeat_iso,
             "last_seen_seconds": (round(last_seen_s, 3)
                                   if last_seen_s is not None else None),
@@ -1119,6 +1124,11 @@ def _gather_status(store: Store) -> dict:
             "waiting": waiting,
             "waiting_stale": waiting_stale,
         }
+        with contextlib.suppress(OSError, ValueError, RuntimeError, OverflowError):
+            crash = store.wrap_crash_path(a)
+            if stat.S_ISREG((info := crash.lstat()).st_mode):
+                row["last_wrap_crash_at"] = datetime.fromtimestamp(info.st_mtime).astimezone().isoformat()
+                row["last_wrap_crash"] = crash.relative_to(store.root).as_posix()
         if notice := startup_item(store, a, health):
             row["startup_notice"] = notice["title"] + " " + (notice.get("recommendation") or "")
         if last_progress_note is not None:
@@ -1141,7 +1151,10 @@ def _gather_status(store: Store) -> dict:
             row["conversation_size"] = size
         if isinstance(runtime, dict) and runtime.get("size_reading_unsaved"):
             row["size_reading_unsaved"] = True  # additive: absent unless the old size could not be ended
-        journal_label = _turn_journal_label(store, a, health)
+        observation, facts = runtime_obs.observe_turn(store.state_dir, a)
+        if facts:
+            row["turn_facts"] = facts
+        journal_label = _turn_journal_label(store, a, health, observation)
         if journal_label is not None:  # additive: absent unless this project uses the journal
             row["turn_events"] = journal_label
         stand_down = store.read_stand_down_status(a)
@@ -1358,8 +1371,8 @@ def _status_warnings(agents: list[dict], no_sign: frozenset[str] | set[str] = fr
     """
     warnings: list[str] = []
     for a in agents:
-        if a["unread"] > 0 and not a["cursor"]:
-            n = a["unread"]
+        n = a["unread_messages"]
+        if n > 0 and not a["cursor"]:
             if a["name"] in no_sign:
                 name = a["name"]
                 warnings.append(
@@ -2537,6 +2550,8 @@ def cmd_status(args: argparse.Namespace) -> int:
             seen += f' progress="{text}" ({age_str})'
         if isinstance(a.get("turn_events"), str):
             seen += f" turn_events={a['turn_events']}"
+        if a.get("turn_facts"):
+            seen += " " + a["turn_facts"]["text"]
         if isinstance(a.get("stand_down"), dict):
             seen += " stand_down=honoured(release unread behind a held message)"
         fresh = a.get("fresh_request")
@@ -2564,9 +2579,12 @@ def cmd_status(args: argparse.Namespace) -> int:
                      }.get(cap["state"], f" capacity=unknown({pc.line(str(reason))})")
         if isinstance(a.get("conversation_size"), dict):
             seen += " " + convsize.format_size(a["conversation_size"])
+        if saved := a.get("last_wrap_crash_at"):
+            seen += f" last saved manual wrap crash: {saved[:16].replace('T', ' ')}, {a['last_wrap_crash']}"
         role = f" role={a['role']}" if a.get("role") else ""
         of = " [operator-facing]" if a.get("operator_facing") else ""
-        print(f"  {a['name']:<10}{role}{of} cursor={cursor:<32} unread={a['unread']:<3} {seen}")
+        print(f"  {a['name']:<10}{role}{of} cursor={cursor:<32} "
+              f"unread={a['unread_messages']} notices={a['unread_control']} {seen}")
     for w in payload.get("warnings", []):
         print(f"WARN:       {w}")
     return 0
@@ -3287,10 +3305,12 @@ def cmd_rescind(args: argparse.Namespace) -> int:
     # One rescind per distinct opener recipient (a broadcast fanned out
     # one opener copy per member; the rescind mirrors that so every
     # waiter wakes). NOT a broadcast itself — no broadcast_id.
-    recipients = list(dict.fromkeys(m.recipient for m in openers))
+    # The sender is a receiver only after a question sent back; its own copy goes last, after somebody was told.
+    recipients = sorted(dict.fromkeys(m.recipient for m in openers), key=sender.__eq__)
     have = {m.recipient for m in store.valid_messages() if m.kind == "rescind" and m.sender == sender
             and (m.meta or {}).get("request_id") == rid and (m.meta or {}).get("target_msg_id") in (None, args.to_id)}
-    missing = [r for r in recipients if r not in have]
+    left: list[str] = []  # receivers who are no longer in the team (#287): nobody to tell
+    asked = [r for r in recipients if r != sender]  # a question sent back makes the sender a receiver too
     for index, r in enumerate(recipients):
         try:
             msg = store.send(
@@ -3313,16 +3333,26 @@ def cmd_rescind(args: argparse.Namespace) -> int:
                 sys.stderr.write("  Please run the same rescind again. Those who already have it get a second copy.\n")
             return 2
         except store_mod.LockContention as exc:
-            if not index:
+            told = [name for name in recipients[:index] if name not in left]
+            if not told:
                 raise
             sys.stderr.write(
                 f"agenttalk rescind: partial — copy for {r!r} failed: {_partial_send_failure(exc)}\n"
-                f"  delivered=[{', '.join(recipients[:index])}]\n"
+                f"  delivered=[{', '.join(told)}]\n"
                 f"  missed=[{', '.join(recipients[index:])}]\n"
                 "  Please run the same rescind again. Those who already have it get a second copy.\n")
             return 2
+        except ValueError:
+            members = store.load_config().get("agents") or []
+            if not members or r in store_mod._bus_principals(members) or len(left) + 1 == len(asked):
+                raise
+            left.append(r)
+            continue
         if not args.quiet:
             print(render(msg, header=f"AGENTTALK :: RESCIND  {sender} -> {r}"))
+    if left:
+        sys.stderr.write(f"agenttalk rescind: note — not told, because they have left the team: {', '.join(left)}.\n")
+    missing = [r for r in recipients if r not in have and r not in left]
     if already and missing:
         sys.stderr.write(f"agenttalk rescind: note — delivered the missing copies to [{', '.join(missing)}].\n")
     elif already:
@@ -4787,7 +4817,7 @@ def _build_signoff_eval(store, record: dict):
             "active_agents": active}
 
 
-def _build_dod_eval(store, record: dict, *, acceptance_live=None, preflight_scan=None):
+def _build_dod_eval(store, record: dict, *, acceptance_live=None, preflight_scan=None, state=None):
     """Resolve the #60 Definition-of-Done evidence (IMPURE) into the bundle
     :func:`close.evaluate_dod` consumes (PURE). ``None`` when the close's scope has no DoD
     requirements (byte-identical to pre-#60). Fails closed via ``policy_error`` on a malformed
@@ -4804,9 +4834,9 @@ def _build_dod_eval(store, record: dict, *, acceptance_live=None, preflight_scan
     bundle = {"policy_present": policy is not None, "policy_error": None,
               "required_dimensions": dims}
     if "assurance" in dims:
-        bundle["assurance"] = _resolve_dod_assurance_gate(store, dims["assurance"], record)
+        bundle["assurance"] = _resolve_dod_assurance_gate(store, dims["assurance"], record, state)
     if "coverage" in dims:
-        bundle["coverage"] = _resolve_dod_coverage_gate(store, dims["coverage"], record)
+        bundle["coverage"] = _resolve_dod_coverage_gate(store, dims["coverage"], record, state)
     if "knowledge" in dims:
         bundle["knowledge"] = _resolve_dod_knowledge(store, dims["knowledge"], record)
     if "acceptance" in dims:
@@ -4933,7 +4963,7 @@ def _knowledge_note_bound_to(note: dict, revision: str) -> bool:
             and anchor.get("sha") == revision)
 
 
-def _resolve_dod_assurance_gate(store, spec: dict, record: dict) -> dict:
+def _resolve_dod_assurance_gate(store, spec: dict, record: dict, state=None) -> dict:
     """Read the named ``assurance:<scope>`` gate's OWN fields (never artifact.json - Q1 ruling)
     so the DoD assurance dimension is a binding/freshness check over the CI-attested gate. Carries
     the gate's own ``scope`` and the close's applicable scope so the evaluator can enforce that the
@@ -4942,7 +4972,7 @@ def _resolve_dod_assurance_gate(store, spec: dict, record: dict) -> dict:
 
     from agenttalk import gates as gate_mod
     gate_name = spec["gate"]
-    state = gate_mod.load_gate_state(store.root)
+    state = state if state is not None else gate_mod.load_gate_state(store.root)
     g = (state.get("gates") or {}).get(gate_name)
     close_scope = record.get("gate_scope")
     if not isinstance(g, dict):
@@ -4985,7 +5015,7 @@ def _coverage_percent_from_gate(g: dict):
     return latest.get("coverage_percent")
 
 
-def _resolve_dod_coverage_gate(store, spec: dict, record: dict) -> dict:
+def _resolve_dod_coverage_gate(store, spec: dict, record: dict, state=None) -> dict:
     """Read the policy-selected ``coverage:<profile>`` gate from the gate record itself.
 
     Close scope and assurance scan profile are deliberately independent. Policy selects one of
@@ -4998,7 +5028,7 @@ def _resolve_dod_coverage_gate(store, spec: dict, record: dict) -> dict:
     from agenttalk import gates as gate_mod
 
     gate_name = spec["gate"]
-    state = gate_mod.load_gate_state(store.root)
+    state = state if state is not None else gate_mod.load_gate_state(store.root)
     g = (state.get("gates") or {}).get(gate_name)
     if not isinstance(g, dict):
         return {
@@ -5293,6 +5323,14 @@ def _close_lens_specs(args) -> list[dict]:
     return specs
 
 
+def _print_gate_summary(summary):
+    if summary is not None:
+        print("GO does not mean every check ran again on the final version.")
+        print("Last stated for another version:", ", ".join(summary["other_revision"]) or "none")
+        print("No version stated:", ", ".join(summary["no_revision"]) or "none")
+        print("Waived:", ", ".join(summary["waived"]) or "none")
+
+
 def _print_verdict(close_id: str, result: dict) -> None:
     print(f"{result['verdict']}  ({close_id})")
     for h in result["holds"]:
@@ -5425,6 +5463,9 @@ def cmd_close(args: argparse.Namespace) -> int:
 
     if action == "open":
         close_id = close_mod.validate_close_id(args.id)
+        if args.all_gate_scopes and (args.gate_scope is not None or args.acceptance_plan is not None):
+            sys.stderr.write("Use --all-gate-scopes without --gate-scope or --acceptance-plan.\n")
+            return 2
         prepared = None
         try:
             if getattr(args, "acceptance_plan", None):
@@ -5466,6 +5507,9 @@ def cmd_close(args: argparse.Namespace) -> int:
                 getattr(args, "non_lane_isolation_not_asserted", False)))
         record["revision_clean_state"] = "unknown" if unknown_cleanliness else ("clean" if clean else "not_clean")
         record["worktree_isolation"] = _close_worktree_eval(store, record)
+        if args.all_gate_scopes:
+            record["schema_version"] = close_mod.ALL_GATE_SCOPES
+            sys.stderr.write("To check or publish this close, use an agenttalk that supports --all-gate-scopes.\n")
         if prepared:
             # A crash before the freeze transaction must leave a HOLD-only close.
             record["schema_version"] = close_mod.ACCEPTANCE_SCHEMA_VERSION
@@ -5702,20 +5746,22 @@ def cmd_close(args: argparse.Namespace) -> int:
             record = json.loads(path.read_text(encoding="utf-8"))
         except (ValueError, OSError):
             record = {"close_id": args.id}  # corrupt -> compute_verdict -> malformed
-        gate_check = close_mod.check_remediation_gates(
-            store.root, scope=record.get("gate_scope") if isinstance(record, dict) else None)
         rec = record if isinstance(record, dict) else {}
+        gate_check = close_mod.check_remediation_gates(store.root, record=rec)
         # A malformed record is reported by the verdict itself; no evaluator may read it first.
         wellformed = close_mod._is_wellformed(record)
         signoff_eval = _build_signoff_eval(store, rec) if wellformed else None
         worktree_eval = _close_worktree_eval(store, rec) if wellformed else None
-        dod_eval = (_build_dod_eval(store, rec, acceptance_live=rec.get("status") != close_mod.PUBLISHED)
+        dod_eval = (_build_dod_eval(store, rec, state=gate_check.get("state"),
+                                    acceptance_live=rec.get("status") != close_mod.PUBLISHED)
                     if wellformed else None)
         result = close_mod.compute_verdict(
             rec, gate_check, signoff_eval, worktree_eval, dod_eval,
             external_workers=frozenset(close_mod.external_worker_agents(store.load_config())),
             active_agents=frozenset(store.active_agents()))
         left_out = (signoff_eval or {}).get("excluded_candidates") or {}
+        if "gate_summary" in gate_check:
+            result["gate_summary"] = gate_check["gate_summary"]
         if left_out:
             result["signoff_exclusions"] = left_out
         preflight = ((dod_eval or {}).get("acceptance") or {}).get("preflight")
@@ -5732,6 +5778,7 @@ def cmd_close(args: argparse.Namespace) -> int:
                               "worktree_isolation": worktree_eval}, indent=2))
         else:
             _print_verdict(args.id, result)
+            _print_gate_summary(result.get("gate_summary"))
             for set_id, names in sorted((result.get("signoff_exclusions") or {}).items()):
                 print(f"signoff {set_id}: paid gateway seat(s) {', '.join(names)} cannot give a sign-off "
                       "and are not counted")
@@ -5778,12 +5825,12 @@ def cmd_close(args: argparse.Namespace) -> int:
                         store, transaction, actor=actor)
                     barrier_in_progress = False
                 else:
-                    gate_check = close_mod.check_remediation_gates(
-                        store.root, scope=record.get("gate_scope"))
+                    gate_check = close_mod.check_remediation_gates(store.root, record=record)
                     wellformed = close_mod._is_wellformed(record)
                     signoff_eval = _build_signoff_eval(store, record) if wellformed else None
                     worktree_eval = _close_worktree_eval(store, record) if wellformed else None
                     dod_eval = (_build_dod_eval(store, record, acceptance_live=verdict == close_mod.VERDICT_GO,
+                                                state=gate_check.get("state"),
                                                 preflight_scan=preflight_scan) if wellformed else None)
                     record["worktree_isolation"] = worktree_eval
                     result = close_mod.compute_verdict(
@@ -5794,6 +5841,7 @@ def cmd_close(args: argparse.Namespace) -> int:
                         sys.stderr.write(
                             "agenttalk close publish: refusing GO - close check is HOLD:\n")
                         _print_verdict(args.id, result)
+                        _print_gate_summary(gate_check.get("gate_summary"))
                         return 3
                     # Persist the final verdict and a generation-bound barrier intent
                     # before attempting the message write. A retry can then resume
@@ -5832,6 +5880,7 @@ def cmd_close(args: argparse.Namespace) -> int:
             return 2
         print(f"published close {args.id}: {verdict} by {actor}"
               + (f"; release barrier {barrier_epoch}" if barrier_epoch else ""))
+        _print_gate_summary(record["final"].get("gate_summary"))
         return 0 if verdict == close_mod.VERDICT_GO else 3
 
     if action == "reopen":
@@ -10649,6 +10698,41 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
         print(f"{sub} {args.domain}/{args.key} by {actor} ({resolved_from})")
         return 0
 
+    if action == "show":
+        # #369: notes are cited by id, so one can be read by it. Retracted and replaced notes too: say so.
+        events, problems = kn.read_events(store)
+        position = next((i for i, e in enumerate(events, 1) if e.get("id") == args.note_id), None)
+        if position is None:
+            sys.stderr.write(f"agenttalk knowledge show: no note has the id {pc.meta_text(args.note_id)}"
+                             + (f" ({len(problems)} ledger problem(s), see doctor)" if problems else "") + ".\n")
+            return 2
+        note = events[position - 1]
+        # The normal reading checks every entry against the ones before it: an entry it rejects approves nothing.
+        views, refused = kn.resolve_views_with_problems(events)
+        rejected = next((p["error"] for p in refused if p["line"] == position), None)
+        latest = (views.get((note.get("domain_id"), note.get("key"))) or {}).get("latest") or note
+        if args.json:
+            shown = {**note, "latest_id": latest["id"]}
+            if rejected:
+                del shown["authority"]
+                shown["rejected"] = rejected
+            print(json.dumps(shown, indent=2))
+            return 0
+        lesson = note.get("lesson") or {}
+        state = "rejected" if rejected else (note.get("authority") or {}).get("state")
+        print(escape_controls(f"{note.get('domain_id')}/{note.get('key')}  {note['id']}  "
+                              f"({note.get('type')}, {state})"))
+        if rejected:
+            print(escape_controls(f"  not accepted by the normal reading: {rejected}"))
+        if latest["id"] != note["id"]:
+            print(escape_controls(f"  not the latest entry of this key: see {latest['id']} "
+                                  f"({(latest.get('authority') or {}).get('state')})"))
+        for label, value in (("trigger", lesson.get("trigger")), (note.get("type"), note.get("body")),
+                             ("evidence", lesson.get("evidence_ref")), ("expires", lesson.get("expires_at"))):
+            if value:
+                print(escape_controls(f"  {label}: {_kn_trim(value, sys.maxsize)}"))
+        return 0
+
     if action in ("pull", "search", "onboard"):
         type_filter = getattr(args, "type", None)
         scope = getattr(args, "scope", None)
@@ -10865,7 +10949,7 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
         return 0
 
     sys.stderr.write(
-        "agenttalk knowledge: expected publish, curate, pull, search, or onboard.\n")
+        "agenttalk knowledge: expected publish, curate, pull, search, show, or onboard.\n")
     return 2
 
 
@@ -11311,12 +11395,12 @@ def _attn_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _needs_operator_items(store: Store, for_agent: str, now) -> list[dict]:
+def _needs_operator_items(store: Store, for_agent: str, now, resolutions=None) -> list[dict]:
     """Pending operator questions from the shared reader plus the opener meta,
     with wrapper dead-letter/config-blocked twins coalesced (reviewer-2 F6). Requires a
     resolved for-agent (the caller guards None)."""
     from agenttalk import attention as A
-    pending = A.operator_question_rows(store, store.valid_messages(), for_agent, now)
+    pending = A.operator_question_rows(store, store.valid_messages(), for_agent, now, resolutions=resolutions)
     return A.needs_operator_items(pending)
 
 
@@ -11340,7 +11424,7 @@ def _usage_limit_park_views(store: Store, roster: list[str]) -> list[dict]:
     return views
 
 
-def _collect_attention_items(store: Store, *, for_agent: str | None, roster: list[str]) -> list[dict]:
+def _collect_attention_items(store: Store, *, for_agent: str | None, roster: list[str], resolutions=None) -> list[dict]:
     """Read every attention source, each INDEPENDENTLY FAIL-SAFE: one bad source yields a
     bounded source_error item, never blanks the queue (gate 8). Reuses PURE derivations
     (derive_threads, read_config_blocked_hold, list_dead_letters, check_gates,
@@ -11355,7 +11439,7 @@ def _collect_attention_items(store: Store, *, for_agent: str | None, roster: lis
     # warning instead, so the read-only view still surfaces the global sources (codex F4).
     if for_agent:
         try:
-            items += _needs_operator_items(store, for_agent, now)
+            items += _needs_operator_items(store, for_agent, now, resolutions)
         except Exception as e:  # noqa: BLE001 - a source read must never crash the queue
             items.append(A.source_error_item("needs_operator", str(e)))
     # config_blocked holds (per roster agent)
@@ -11586,12 +11670,12 @@ def cmd_attention(args: argparse.Namespace) -> int:
     # WARNING. Exit 2 is reserved for the disposition WRITE subcommands (they gate on an
     # authorized actor in _cmd_attention_disposition), never the read-only view.
     no_liaison = for_agent is None
-    items = _collect_attention_items(store, for_agent=for_agent, roster=roster)
-    disps, problems = A.read_dispositions(store)
+    disps, problems = A.read_dispositions(store)  # one reading for both decisions about a notice (#267)
+    items = _collect_attention_items(store, for_agent=for_agent, roster=roster, resolutions=disps)
     input_warnings = _attention_input_warnings(problems, no_liaison)
     if getattr(args, "stats", False):
         stats = A.compute_stats(items, disps, now_iso=_attn_now_iso())
-        if pending := sum(it["source"] == A.SOURCE_NEEDS_OPERATOR for it in items):
+        if pending := sum(map(A.is_question, items)):
             stats["operator_questions_pending"] = pending
         if getattr(args, "json", False):
             print(json.dumps({"stats": stats, "warnings": input_warnings, "for": for_agent},
@@ -11604,7 +11688,7 @@ def cmd_attention(args: argparse.Namespace) -> int:
                       include_deferred=all_flag or getattr(args, "include_deferred", False),
                       include_dismissed=all_flag or getattr(args, "include_dismissed", False),
                       include_resolved=all_flag or getattr(args, "include_resolved", False))
-    if pending := sum(it["source"] == A.SOURCE_NEEDS_OPERATOR for it in items):
+    if pending := sum(map(A.is_question, items)):
         q["operator_questions_pending"] = pending
     for w in input_warnings:
         q.setdefault("warnings", []).append(w)
@@ -11650,6 +11734,7 @@ def _print_attention(rows: list[dict], summary: dict, for_agent: str | None,
     print(f"attention for {for_agent or '(no liaison configured)'}  "
           f"(active={summary.get('active_count', 0)}, "
           f"deferred={summary.get('deferred_count', 0)})")
+    print(f"  {summary['kinds']['line']}")
     for w in warnings or []:
         for msg in (w.values() if isinstance(w, dict) else [w]):
             print(f"  ! {msg}")
@@ -13446,7 +13531,7 @@ def _write_stdout_line(text: str) -> None:
 
 
 @contextlib.contextmanager
-def _consuming_read_receipt(store: Store, agent: str, *, ack: bool, since: str | None):
+def _consuming_read_receipt(store: Store, agent: str, *, ack: bool, since: str | None, args: argparse.Namespace):
     """Report the consumed portion of the reader's snapshot on redirected output."""
     try:
         redirected = not sys.stdout.isatty()
@@ -13465,8 +13550,8 @@ def _consuming_read_receipt(store: Store, agent: str, *, ack: bool, since: str |
         after = store.cursor(agent)
         consumed = sorted({item for item in marked if before < item <= after})
         if consumed:
-            command = pc.cmd("agenttalk recv --for {n} --since {p} --include-control",
-                             n=agent, p=before or "0")
+            command = _cmd_here(args, "agenttalk recv --for {n} --since {p} --include-control",
+                                n=agent, p=before or "0")
             try:
                 sys.stderr.write(f"marked read {len(consumed)}: {consumed[0]}..{consumed[-1]}; re-read: {command}\n")
                 sys.stderr.flush()
@@ -13485,6 +13570,7 @@ def _do_recv(
     emit_hint: bool,
     limit: int | None,
     receipt=None,
+    args: argparse.Namespace,
 ) -> int:
     """Shared inbox-print path behind both `recv` and `drain`.
 
@@ -13536,7 +13622,7 @@ def _do_recv(
             sys.stderr.write(
                 f"hint: recv only peeks — cursor[{agent}] did NOT move. "
                 f"After handling messages in order, use "
-                f"`{pc.cmd('agenttalk ack --for {n}', n=agent)} --id <last handled message id>` to advance.\n"
+                f"`{_cmd_here(args, 'agenttalk ack --for {n} --id <last handled message id>', n=agent)}` to advance.\n"
             )
         except (AttributeError, OSError, ValueError):
             pass  # The hint must not break a completed read.
@@ -13604,7 +13690,7 @@ def cmd_recv(args: argparse.Namespace) -> int:
     blocked = _guard_lead_loop_consumer(store, agent, verb="recv")
     if blocked is not None:
         return blocked
-    with _consuming_read_receipt(store, agent, ack=args.ack, since=args.since) as receipt:
+    with _consuming_read_receipt(store, agent, ack=args.ack, since=args.since, args=args) as receipt:
         if getattr(args, "json", False):
             return _do_recv_json(store, agent, since=args.since, ack=args.ack,
                                  include_control=args.include_control, limit=args.limit, receipt=receipt)
@@ -13620,6 +13706,7 @@ def cmd_recv(args: argparse.Namespace) -> int:
             # deliberate history browsing, so don't nag there.
             emit_hint=args.since is None,
             receipt=receipt,
+            args=args,
         )
     _emit_owed_notice(store, agent, rc, quiet=args.quiet)
     return rc
@@ -13637,7 +13724,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
     blocked = _guard_lead_loop_consumer(store, agent, verb="drain")
     if blocked is not None:
         return blocked
-    with _consuming_read_receipt(store, agent, ack=True, since=None) as receipt:
+    with _consuming_read_receipt(store, agent, ack=True, since=None, args=args) as receipt:
         rc = _do_recv(
             store,
             agent,
@@ -13648,6 +13735,7 @@ def cmd_drain(args: argparse.Namespace) -> int:
             limit=args.limit,
             emit_hint=False,  # drain IS the remedy; never hint
             receipt=receipt,
+            args=args,
         )
     _emit_owed_notice(store, agent, rc, quiet=args.quiet)
     return rc
@@ -14505,13 +14593,15 @@ def cmd_whoami(args: argparse.Namespace) -> int:
         others = [a for a in roster if a != self_name]
         peer = others[0] if len(others) == 1 else None
 
-    role = member_of = unread = owed = None
+    role = member_of = owed = None
+    cursor = store.cursor(self_name) if in_roster else ""
+    messages = store.valid_messages() if in_roster else None
+    counts = store_mod.unread_counts(messages, self_name, cursor)
     if in_roster:
         role = roles.get(self_name)
         member_of = [g for g, ms in groups.items() if self_name in ms]
-        unread = len(store.unread_for(self_name))
         rows = th.derive_threads(
-            store.valid_messages(), agent=self_name, cursor=store.cursor(self_name),
+            messages, agent=self_name, cursor=cursor,
             closed_rids=_closed_rids(store, self_name),
             retired=set(store.retired_agents()),
         )
@@ -14530,7 +14620,7 @@ def cmd_whoami(args: argparse.Namespace) -> int:
         payload = {
             "root": str(store.root), "self": self_name, "self_in_roster": in_roster,
             "peer": peer, "role": role, "groups": member_of or [],
-            "roster": roster, "unread": unread, "owed": owed,
+            "roster": roster, **counts, "owed": owed,
             "warnings": warnings,
         }
         # Strict additivity (NFR-001): liaison keys appear only when the
@@ -14547,7 +14637,8 @@ def cmd_whoami(args: argparse.Namespace) -> int:
         print(f"peer:   {peer}")
     if in_roster:
         print(f"role:   {role or '-'}   groups=[{', '.join(member_of) or '-'}]")
-        print(f"unread: {unread}   owed (you must act): {owed}")
+        print(f"unread: {counts['unread_messages']}   notices: {counts['unread_control']}   "
+              f"owed (you must act): {owed}")
     if liaison is not None:
         of = "yes" if (self_name and self_name == liaison) else "no"
         print(f"operator-facing: {of} (liaison: {liaison})")
@@ -18180,6 +18271,7 @@ def cmd_wrap(args: argparse.Namespace) -> int:
             expected_nonce=getattr(args, "supervisor_launch_nonce", None),
         )
         args._wrapper_lifecycle_log = lifecycle_log
+        args._wrapper_store = None
         try:
             with capture_termination_signals(lifecycle_log):
                 result = _cmd_wrap_with_logging(args)
@@ -18288,12 +18380,17 @@ def cmd_wrap(args: argparse.Namespace) -> int:
             # (it would have let the original type propagate uncaught),
             # so this is not a new divergence to justify - it is the
             # STATUS QUO main() always had, kept intact.
+            if not lifecycle_log.enabled and args._wrapper_store is not None:
+                with contextlib.suppress(BaseException):  # Keep the original error even on a full disk.
+                    report = args._wrapper_store.save_wrap_crash(lifecycle_log.agent, traceback.format_exc())
+                    sys.stderr.write(f"agenttalk wrap: crash report saved in {report}\n")
             if not lifecycle_log.terminal_emitted:
                 lifecycle_log.wrapper_exception(exc)
-                traceback.print_exc(file=sys.stderr)
+                with contextlib.suppress(BaseException):
+                    traceback.print_exc(file=sys.stderr)
             raise
         finally:
-            del args._wrapper_lifecycle_log
+            del args._wrapper_lifecycle_log, args._wrapper_store
         if not lifecycle_log.terminal_emitted:
             lifecycle_log.wrapper_exited(
                 int(result),
@@ -18317,6 +18414,7 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
     # so the wrapper's render of the child's UTF-8 progress is clean without a
     # per-command reconfigure here.)
     store = _get_store(args)
+    args._wrapper_store = store  # A lane launch can change the working folder before a crash.
     roster = store.load_config().get("agents") or []
     agent = _resolve_self(args.agent, roster=roster)
     lifecycle_log = getattr(args, "_wrapper_lifecycle_log", None)
@@ -19787,6 +19885,17 @@ def cmd_supervise(args: argparse.Namespace) -> int:
             print(f"  {status}: {path}")
         return 0
     if args.select_pwsh:
+        # #28: without --pwsh, a recorded choice that still passes its identity check is the answer.
+        if args.pwsh is None and os.name == "nt" and supervisor_lifecycle.selection_path(store).exists():
+            try:
+                record = psh.selection_public_view(supervisor_lifecycle.read_selected_host(store))
+                print(json.dumps({**record, "attempts": []}, indent=2))
+                if warning := psh.host_warning(record.get("edition"), psh.PowerShellVersion(**record["version"])):
+                    sys.stderr.write(f"agenttalk supervise --select-pwsh: WARN: {warning}\n")
+                return 0
+            except (OSError, supervisor_lifecycle.SupervisorLifecycleError) as e:
+                sys.stderr.write(f"agenttalk supervise --select-pwsh: the recorded choice was not used ({e}). "
+                                 "Searching again.\n")
         try:
             record, attempts = supervisor_lifecycle.select_powershell_host(
                 store, explicit_path=args.pwsh,
@@ -20951,6 +21060,7 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
     from agenttalk import dev_gate as dev_gate_mod
 
     root = Path.cwd().resolve()
+    run_info: dict[str, str] = {}
     try:
         if args.root:
             raise dev_gate_mod.GateBlock(
@@ -20985,7 +21095,12 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
                 temp_base=Path(args.temp_root) if args.temp_root else None,
                 python_overrides=dev_gate_mod.parse_python_overrides(args.python),
                 part=args.part,
+                on_run_root=lambda path: run_info.update(run_root=str(path)),
             )
+    except (KeyboardInterrupt, SystemExit):
+        if run_info:
+            print(f"Gate run folder: {pc.line(run_info['run_root'])}", file=sys.stderr)
+        raise
     except Exception as caught:
         exc = (
             caught
@@ -21019,6 +21134,7 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
                         "evidence": str(evidence_path),
                         "evidence_sha256": evidence_sha256,
                         "candidate_sha": preflight_artifact["subject"]["candidate_sha"],
+                        **run_info,
                     },
                     sort_keys=True,
                 )
@@ -21026,6 +21142,8 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
         sys.stderr.write(f"agenttalk dev-gate: BLOCK [{exc.code}] {exc.detail}\n")
         if evidence_note:
             sys.stderr.write(f"agenttalk dev-gate: BLOCK [evidence_write_failed]{evidence_note}\n")
+            if run_info:
+                print(f"Gate run folder: {pc.line(run_info['run_root'])}", file=sys.stderr)
         return 2
     print(
         json.dumps(
@@ -21035,6 +21153,7 @@ def cmd_dev_gate(args: argparse.Namespace) -> int:
                 "evidence": str(result.evidence_path),
                 "evidence_sha256": result.evidence_sha256,
                 "candidate_sha": result.artifact["subject"]["candidate_sha"],
+                **run_info,
             },
             sort_keys=True,
         )
@@ -21699,6 +21818,9 @@ def build_parser() -> argparse.ArgumentParser:
     copen.add_argument("--from", dest="actor", help="Agent opening the close.")
     copen.add_argument("--scope", required=True, help="Close scope, e.g. release.")
     copen.add_argument("--gate-scope", help="Gate scope to check (default: --scope).")
+    copen.add_argument("--all-gate-scopes", action="store_true",
+                       help="Check every part of the project. Without required checks the result is HOLD. "
+                            "Omit --gate-scope and --acceptance-plan when using this option.")
     copen.add_argument("--revision", required=True,
                        help="Git resolves a ref or short ID to a commit. Without an acceptance plan, "
                             "a full 40-character commit ID can be recorded even if Git cannot verify it.")
@@ -22267,6 +22389,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="With --json, emit the legacy pointer-only array.")
     knsearch.set_defaults(func=cmd_knowledge)
 
+    knshow = knsub.add_parser("show", help="Show one note or lesson by its id (kn-...).")
+    knshow.add_argument("note_id", help="The id, as `publish` prints it and as replies cite it.")
+    knshow.add_argument("--json", action="store_true")
+    knshow.set_defaults(func=cmd_knowledge)
+
     knpack = knsub.add_parser(
         "pack", help="Lesson packs: curated lessons that a new team starts with (list, load, unload, export).")
     knpack.set_defaults(func=cmd_knowledge, pack_cmd=None)
@@ -22709,7 +22836,9 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--ack", action="store_true",
                     help="Mark messages read when written, even if the reader did not take them.")
     pr.add_argument("-n", "--limit", type=_positive_int_arg,
-                    help="Show at most N surfaced messages; with --ack, consume only that page.")
+                    help="Show at most N surfaced messages; with --ack, consume only that page. With --ack and a "
+                         "--since ahead of the read position, earlier unread messages are marked read together with "
+                         "a later one; when no message comes after --since, nothing is marked.")
     pr.add_argument("--quiet", action="store_true")
     pr.add_argument("--include-control", action="store_true",
                     help="Also surface control-plane kinds ('composing') that the "
@@ -23085,9 +23214,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     pdl = sub.add_parser(
         "dead-letter",
-        help="Inspect + recover dead-lettered (poison) messages: valid messages the "
-             "wrapped model failed deterministically, moved out of the inbox so it is "
-             "never blocked. Separate from `prune --invalid` (forged/invalid files).",
+        help="Inspect and recover valid messages the wrapper set aside so later messages can run. "
+             "Use `prune --invalid` for invalid files.",
     )
     pdl.set_defaults(func=cmd_dead_letter, dead_letter_cmd=None)
     dlsub = pdl.add_subparsers(dest="dead_letter_cmd")
@@ -23211,7 +23339,8 @@ def build_parser() -> argparse.ArgumentParser:
     gsup.add_argument("--refresh-scripts", dest="refresh_scripts", action="store_true",
                       help="Refresh generated PowerShell helpers and shim; preserve config/state.")
     gsup.add_argument("--select-pwsh", dest="select_pwsh", action="store_true",
-                      help="Select and probe PowerShell Core 7+ for this project.")
+                      help="Show the recorded PowerShell Core 7+ choice if it still passes its "
+                           "identity check; otherwise select one for this project.")
     gsup.add_argument("--repair-instance-marker", dest="repair_instance_marker",
                       action="store_true",
                       help="Explicitly recover an invalid singleton marker.")
@@ -24059,7 +24188,8 @@ def console_main(argv: list[str] | None = None) -> int:
     except BaseException:
         from .wrapper_logs import print_bounded_uncaught_exception
 
-        print_bounded_uncaught_exception()
+        with contextlib.suppress(OSError, ValueError):  # A closed error stream must not replace the crash.
+            print_bounded_uncaught_exception()
         return 1
     finally:
         call_argv = argv if argv is not None else sys.argv[1:]

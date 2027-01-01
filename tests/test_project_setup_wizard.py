@@ -68,6 +68,17 @@ def test_the_page_opens_plainly_and_pins_the_promises_the_design_makes() -> None
     assert "Java and Python are the languages the map covers" in flat and "one starter in this release" in flat
 
 
+def test_old_claim_recovery_wording_matches_refusal():
+    text = _text()
+    page = _flat(text.split("## 9.", 1)[1].split("<!-- project-setup:handover -->", 1)[0])
+    refusal = next(line for line in text.splitlines() if 'Refuse "Cannot verify claim marker ' in line)
+    expected = ("only when all seats are stopped and no hand-over is running, move the marker aside. "
+                "Move its target, or AGENTS.override.md.compose, only if it is there and really from that run. "
+                "If you are not sure, leave it and ask for help. Then run the page again.")
+    assert expected.lower() in page.replace("`", "").lower()
+    assert expected.lower() in refusal.lower()
+
+
 DAY_ONE_READER = ("A first-day draft therefore shows level 1: the heirs are not named yet, and the least experienced "
                   "plausible reader stays until they are.")
 
@@ -672,6 +683,48 @@ def test_a_claim_marker_somebody_else_left_is_not_the_wizards_claim_and_their_fi
 
 
 @needs_pwsh
+def test_old_interrupted_composition_can_be_safely_set_aside_and_finished(make):
+    world = make("codex", tracked=("AGENTS.md",))
+    _crash(world, "compose-written")
+    project = (world.seat / "AGENTS.md").read_bytes()
+    team = world.w8
+    compose = world.seat / "AGENTS.override.md.compose"
+    markers = list(world.scratch.glob("*.claim"))
+    for marker in markers:
+        target = Path(marker.read_text(encoding="utf-8").splitlines()[1])
+        marker.write_text(f"claimed {target.name}\n", encoding="utf-8")
+    (world.scratch / "handover-builder-1.run").unlink()  # older runs had no run record
+    before = world.snapshot()
+    done = world.run()
+    _refused(world, done, before, "AGENTS.override.md.compose")
+    page = _flat(_text().split("## 9.", 1)[1].split("<!-- project-setup:handover -->", 1)[0])
+    for words in ("all seats are stopped", "no hand-over is running", "AGENTS.override.md.compose",
+                  "if you are not sure, leave it and ask for help"):
+        assert words.lower() in page.lower() and words.lower() in done.stderr.lower()
+    for text in (page, done.stderr):
+        assert "handover-<seat>.run" in text and "do not move it" in text
+    aside = world.root / "aside"
+    aside.mkdir()
+    for path in [*markers, compose]:
+        path.rename(aside / path.name)
+    _ok(world.run())
+    assert (world.seat / "AGENTS.md").read_bytes() == project
+    assert (world.seat / "AGENTS.override.md").read_bytes() == _expected_team_file(world)
+    assert (world.scratch / "handover-builder-1.w8").read_bytes() == team
+
+
+@needs_pwsh
+def test_unclaimed_composition_is_refused_and_kept(make):
+    world = make("codex", tracked=("AGENTS.md",))
+    _crash(world, "exclude")
+    compose = world.seat / "AGENTS.override.md.compose"
+    compose.write_bytes(b"another person's draft")
+    before = world.snapshot()
+    _refused(world, world.run(), before, ".compose")
+    assert compose.read_bytes() == b"another person's draft"
+
+
+@needs_pwsh
 def test_the_wizards_own_claim_marker_still_resumes_its_own_leftover(make):
     """#1059 control: a run's marker lets it resume after a journal write is cut short."""
     world = make("claude")
@@ -783,7 +836,7 @@ def test_an_unverifiable_claim_marker_is_refused_naming_the_marker_and_its_targe
     done = world.run()
     _refused(world, done, before, str(marker))
     assert str(target) in done.stderr, done.stderr
-    assert "only when all seats are stopped and no hand-over is running, move it aside" in done.stderr
+    assert "only when all seats are stopped and no hand-over is running, move the marker aside" in done.stderr
 
 
 RESUMING = "Resuming hand-over from run record "

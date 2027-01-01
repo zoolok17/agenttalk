@@ -2004,6 +2004,11 @@
   }
 
   // Agent Card (clickable -> Agent Detail).
+  function appendTurn(node, agent) {
+    var text = agent.turn_facts && agent.turn_facts.text;
+    if (typeof text === 'string') node.appendChild(titled(el('div', 'tc-agent-role', text), text));
+  }
+
   function agentCard(root, a) {
     var info = agentStateInfo(a);
     var card = el('div', 'tc-agent-card');
@@ -2045,6 +2050,7 @@
       { nullText: 'no hb', noHb: info.noHb,
         title: "Last check-in (heartbeat) — how long since this agent reported it's alive; \"no hb\" = it hasn't" }));
     card.appendChild(r4);
+    appendTurn(card, a);
 
     // Row 5: RATE + CTX mini-meters (v0.76.0: hover explains what each gauge means).
     var meters = el('div', 'tc-agent-meters');
@@ -2394,7 +2400,14 @@
       // authority, and don't show an unqualified "N open").
       if (stale) wrap.appendChild(attentionStaleBanner());
       var list = el('div', 'tc-attn-list');
-      for (var i = 0; i < items.length; i++) list.appendChild(attentionCard(items[i]));
+      var cards = items.map(function (item) { return list.appendChild(attentionCard(item)); });
+      var first = cards.filter(function (c, i) { return items[i].source === 'escalation' && !items[i].notice; })[0];
+      if (attentionData.summary_line) {
+        var top = el(first ? 'button' : 'p', first ? 'tc-btn' : 'tc-recent-empty',
+          attentionData.summary_line + (first ? ' Go to the first question.' : ''));
+        if (first) on(top, 'click', function () { first.scrollIntoView(); });
+        wrap.appendChild(top);
+      }
       wrap.appendChild(list);
     }
     answerOrphans(wrap, items);
@@ -4254,6 +4267,7 @@
         { prefix: 'since ' }));
     }
     hInfo.appendChild(metaRow);
+    appendTurn(hInfo, a);
     headerCard.appendChild(hInfo);
     headerCard.appendChild(el('div', 'tc-spacer'));
 

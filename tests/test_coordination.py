@@ -1094,7 +1094,7 @@ def test_backcompat_json_shapes_without_new_features(tmp_path: Path, capsys) -> 
     shown_status = _json_of(["status", "--json", "--show-personal"], root, capsys)
     assert set(shown_status) == set(status) | {"root", "project_id"}
     for a in status["agents"]:
-        assert set(a) == {"name", "role", "cursor", "unread", "heartbeat",
+        assert set(a) == {"name", "role", "cursor", "unread", "unread_messages", "unread_control", "heartbeat",
                           "last_seen_seconds", "stale", "health", "waiting",
                           "waiting_stale"}  # operator_facing ABSENT
     from agenttalk import capacity
@@ -1112,8 +1112,24 @@ def test_backcompat_json_shapes_without_new_features(tmp_path: Path, capsys) -> 
     assert set(shown_alpha["capacity"]) == {"state", "observed_at", "reason", "account"}
     who = _json_of(["whoami", "--for", "alpha", "--json"], root, capsys)
     assert set(who) == {"root", "self", "self_in_roster", "peer", "role",
-                        "groups", "roster", "unread", "owed", "warnings"}
+                        "groups", "roster", "unread", "unread_messages", "unread_control", "owed", "warnings"}
     # liaison keys ABSENT (not null) when the feature is unused
+
+
+def test_turn_facts_add_only_one_key_to_wrapped_agent(store, capsys, monkeypatch):
+    from agenttalk import store as processes
+    from agenttalk.wrapper_runtime import WrapperRuntimeWriter
+
+    monkeypatch.setattr(processes, "_process_start_token", lambda pid: "2025-01-01T07:08:04.000000Z")
+    before = _json_of(["status", "--json"], store.root, capsys)
+    WrapperRuntimeWriter(store.state_dir, "alpha", "test").idle()
+    after = _json_of(["status", "--json"], store.root, capsys)
+    assert set(after) == set(before)
+    keys = {row["name"]: set(row) for row in before["agents"]}
+    keys["alpha"].add("turn_facts")
+    assert {row["name"]: set(row) for row in after["agents"]} == keys
+    alpha = next(row for row in after["agents"] if row["name"] == "alpha")
+    assert alpha["turn_facts"] == {"state": "waiting", "text": "Waiting"}
 
 
 def test_backcompat_old_reader_paths_with_new_traffic(tmp_path: Path, capsys) -> None:

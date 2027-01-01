@@ -311,7 +311,9 @@ Typed response status is strict:
 
 - `review-result`: `approved`, `rejected`, or `needs-info`; only approved and
   rejected close the review. `needs-info` returns the obligation to the
-  requester.
+  requester. Send the details in a `message` or `note` under the same request ID.
+  If neither request has work tags, you can also repeat the review request under that ID.
+  In a group review, send it to the reviewer who asked. It is their turn again.
 - `proposal-response`: `accepted`, `rejected`, or `countered`; all three are
   terminal for that proposal.
 - `task-response`: `done` or `declined` closes the task; `accepted` keeps it
@@ -362,6 +364,26 @@ Use `status` for a team-wide snapshot:
 agenttalk status
 agenttalk status --json
 ```
+
+`status` and `whoami` show unread messages and notices separately. A notice
+means someone is writing a reply or reporting progress. In JSON, `unread`
+is still the total. Use `unread_messages` to check for messages and
+`unread_control` to count notices. Checking these counts leaves the read
+position unchanged.
+
+For a wrapped agent, `status`, `doctor` and both dashboards also show what
+agenttalk can verify about the current turn. “AI program running” means
+the program agenttalk started is still present. Its start time stays fixed
+as the last reported progress changes. A quiet program may still be busy.
+If that program ends, another program may carry on the work. “Cannot tell”
+means agenttalk could not verify which program is running. Waiting and a
+successful finish are shown separately.
+
+In `status --json`, look for `turn_facts` on the agent. The same object
+appears in the dashboard data and under `data` in the agent's `doctor`
+heartbeat check. It contains `state` and `text`. For a running program,
+`started_at` and `last_progress_at` give UTC times when known and are
+`null` otherwise. Agents without a turn record omit `turn_facts`.
 
 Use `recv` to peek and `drain` to consume:
 
@@ -451,6 +473,28 @@ agenttalk dashboard
 agenttalk dashboard --port 0
 agenttalk dashboard --store D:\Projects\project-a --store D:\Projects\project-b
 ```
+
+### The list of what needs you
+
+On `/v2`, you can use the page while it waits up to 60 seconds for the list and for chat.
+If an update is late, check the age of the list. You may still see the previous results.
+
+`agenttalk attention`, the dashboard and the new page at `/v2` show the same list of entries that need a person.
+The line on top says how many are questions waiting for an answer, how many are messages that failed and how many are
+agents that are held. A held agent is one the supervisor will not start until you act. These three numbers do not
+cover every kind of entry, and the total still counts all entries. On the two pages, "Go to the first question" leads
+to it.
+
+An automatic notice about a failed message is not counted as a question. When the records cannot tell a notice from a
+question, it counts as a question. One fault normally shows once: the notice stands behind the failed message's entry.
+A "stopped on a message" notice stands behind the held agent's entry. The notice that an agent could not start at all
+shows beside the held agent's entry. If sending the answer to a notice fails, the notice
+appears in the list by itself until the answer is sent; repeat `agenttalk dead-letter resolve` to send it. A message
+that was reported while it was still failing, and was set aside later, can show twice: once as the failed message and
+once as that earlier notice.
+
+Where everything else that orders the list is equal, an entry whose age is unknown stands after those whose
+age is known.
 
 Start the message browser view:
 
@@ -557,6 +601,10 @@ $pwshPath = (agenttalk supervise --select-pwsh | ConvertFrom-Json).path
   -File .\.agenttalk\supervisor.ps1
 ```
 
+Once a host is recorded, `--select-pwsh` without a path returns it as long as it
+still passes its identity check. More than 24 hours after it was recorded it must
+also pass a fresh check. If either check fails, the command says why and searches
+again, even when the program file is unchanged.
 Use `--select-pwsh --pwsh 'C:\absolute\path\pwsh.exe'` for a nonstandard
 installation. That explicit candidate is terminal and never falls through to
 another installation. Selection and native file identity are same-user
@@ -770,7 +818,8 @@ for an ordinary read or when no Git checkout is found. Resume text still shows
 unavailable Git fields as `unknown`.
 
 If the bounded bus scan is incomplete, the saved `bus.truncated: true` means
-every bus list may be incomplete or out of date, and `bus.unread` is null (unknown).
+every bus list may be incomplete or out of date. The three counts
+`bus.unread`, `bus.unread_messages` and `bus.unread_control` are null (unknown).
 Empty lists do not mean there is no work; a listed question may already have
 been answered if its reply was not scanned. `checkpoint show`, `checkpoint resume`
 and the session-start text label those lists "may be incomplete or out of date"
@@ -1132,6 +1181,9 @@ exists. A blocker gate can be set green only with automation evidence. Use a
 waiver only when the operator deliberately accepts the residual risk; record the
 reason and expiration.
 
+Until a required check is green, `gate set` and `gate waive` refuse to move it to another part.
+You can still update it in the same part (`--scope`) or record it under `global`.
+
 Before irreversible actions tied to a request:
 
 ```powershell
@@ -1149,6 +1201,16 @@ agenttalk close open --id rel-070 --from claude-lead --scope release --revision 
 agenttalk close check --id rel-070
 agenttalk close publish --id rel-070 --from claude-lead --verdict go
 ```
+
+To close the whole project, add `--all-gate-scopes` to `close open` without `--gate-scope` or `--acceptance-plan`.
+Use different check names for different parts.
+At least one check must be required, and every required check must pass or have a valid waiver.
+A missing, empty or damaged checks file means HOLD.
+For a required repair, record a new passing result after accepting the finding, with evidence and an explicit `--revision` for this close.
+
+GO does not mean every check ran again on the final version. `close check --json` lists checks last recorded for another version,
+checks with no version and waived checks under `gate_summary`. A result can keep the last version named for that check.
+If an older agenttalk calls this close malformed, upgrade to a version that supports `--all-gate-scopes` and retry.
 
 Every mutation of an existing close is serialized and compares the loaded
 `generation` plus immutable `instance_id`. A conflict means another writer or
@@ -1231,6 +1293,7 @@ agenttalk knowledge pull --domain docs
 agenttalk knowledge pull --type lesson --scope docs
 agenttalk knowledge pull --type lesson --include-uncurated
 agenttalk knowledge search explicit-root --scope docs
+agenttalk knowledge show kn-0123456789ab  # one note by its id, as cited
 agenttalk knowledge search --domain docs --key docs-help-flags --type lesson --limit 1 --json -- docs-help-flags
 agenttalk knowledge onboard --scope docs --lesson-limit 5
 ```
@@ -1457,7 +1520,9 @@ Common cases:
   `ack --to-request` only when the thread is actually handled. If `ack` says a
   record file is busy, run it again; if it says the file is damaged, let
   `agenttalk doctor` name it and restore a good copy.
-- Dead letter. A wrapped agent hit its retry ceiling for a valid message.
+- Dead letter. The wrapper set a message aside so the next one can run.
+  A continuous Codex wrapper can do this on the first safety refusal if Codex records
+  `cyber_policy` for that turn. Questions whose answers the wrapper checks keep their usual retries.
   Inspect with `agenttalk dead-letter list` and
   `agenttalk dead-letter show --agent <agent> --id <id>`. Requeue only when the cause is fixed, or
   mark handled with `dead-letter resolve`. Resolve also closes matching wrapper
@@ -1475,7 +1540,9 @@ Common cases:
   A requeue of any kind is recorded, so a dead letter cannot normally be requeued twice: once it was requeued, repeating it is refused even after its copy was answered and compacted away, dead-lettered or purged. If that copy itself failed and can be retried (its stored message is readable and passes the same checks the requeue runs before it publishes: a valid message, a good signature when signing is on, a vendor stamp and frozen audience that can be carried over, a known kind, a sender and recipient on the roster), the message names the retry command; if it cannot, the message says the copy needs attention and names the commands that send the work again as new work. To deliberately send the same dead letter again, use `--again --reason TEXT`; the reason and earlier copy are recorded in the new message. A live task or review request with the same request ID still blocks requeue. Older non-opener dead letters requeued before this rule have no record, so their next requeue is accepted once. The record is the small file `.agenttalk/dead-letter/<agent>/<id>.requeue-state`. The record is claimed before the copy is published and marked published right after, and it names the copy and the store session. A record marked published normally refuses a repeat, wherever the copy has gone (quarantine, compaction, purge, a reset). A record that is only claimed lets the repeat through only when the store session is the same (a finished reset changes it) and the copy is found nowhere, the quarantine folder and the folders a reset fills included: the publish is then taken not to have happened, which these observations do not prove (see below). In every other case where the copy is not found nothing can tell what happened, so the requeue is refused and the message names the record and the commands that send the work again as new work: for a task `agenttalk task`, which only the lead or the liaison may run, and for a review request `agenttalk send --kind review-request` under a new request id. `agenttalk task` also needs the seat to have started and recorded its health (a reset removes that record, so start or restart the seat first); the lead or liaison can instead add `--force` on purpose to queue the task for when the seat starts, but only after checking that the seat's agenttalk is 0.88.0 or later. A requeue of an older task or review request with no vendor stamp is refused while another copy of that request is still live.
   Reset and retry now take turns: a reset that completes cannot let a claimed retry publish a second copy during the move or before the new session is saved. Stop the agents first: while reset holds publication, a send waiting there fails after 10 seconds. A send may first wait for retirement for up to 60 seconds while other turns finish, or stop after two quiet 10-second waits; a send already holding a store lock keeps one wait. Backup snapshots (`agenttalk backup`) and reset share one lock, so the second of the two waits for the first. If it cannot get the lock within 10 seconds it fails; a reset that fails this way leaves the store unchanged. Retry after the other operation has finished. A send whose temporary payload reset moves aside fails without publishing; send it again after reset. Wrapper operation sends and compaction batches can also report that their publication lock could not be released because reset moved its marker in state/ aside. In that case the waiting operation send publishes nothing and the waiting compaction batch moves no old message; the original data is kept under `archived/` by every reset. Restart agents after reset; starting one with `agenttalk wrap` also goes on with an interrupted reset. What is not protected: only requeues made by this version are recorded. Every earlier requeue is outside the protection and cannot be told apart from a first retry: requeues made by an older version, including those of the older tasks and review requests without a vendor stamp that `dead-letter requeue` accepted before #665 and #705, and any requeue made while an older agenttalk shares the store. Older reset writers that bypass the publication lock can still overlap a retry; upgrade every reset entry point sharing the store. A record or message deleted or edited by hand is outside the protection as well, and so is a crash between publishing the copy and writing the published mark, followed by a way of removing the copy that the lookup does not search. Where the system refuses a file rename (the Codex workspace sandbox on Windows) or has no room to write, the first claim cannot be written safely, so the requeue is refused, nothing is published and no record is changed; run it where renames work, or send the work as new work. If only the later published mark cannot be written, the copy is published, the record stays claimed, and the command prints a warning and still exits 0; do not requeue that dead letter again while the copy is in the store.
   Cost: the check runs while the message-publication lock is held. Finding the earlier copy by its name is one file lookup per place; only when it is not found are these folders listed, once each: the compacted-message folder, the dead-letter folder, the quarantine folder, the purge archive (one folder per purge) and the reset archive (one folder per archived session). Measured, with an earlier version of the check that listed only the compacted-message folder, the dead-letter folder and the purge archive: on a Windows machine with a local disk, 100,000 names in each of the compacted and dead-letter folders and 1,000 purge-archive folders: a lookup that finds the copy by its name took 0.2 ms, one that finds nothing and so lists the folders took 0.9 s (about 4 microseconds per name), and one answered from the purge archive took 0.6 s. With 5,000 names the slowest was 76 ms. Other sends wait for the lock for that time, so the cost grows with the folder sizes. The quarantine folder and the reset-archive folders were not part of that workload and have not been timed: each adds its own listing, so a quarantine folder or an archived session with very many names adds to the wait in the same way. Compacted-message folders beyond about 100,000 files would hold other sends for more than a second during a requeue.
-- Wrapper crash. Check `supervise --report`, `supervise --plan`, wrapper
+- Wrapper crash. If you started `wrap` by hand, run `agenttalk status` for the path and local time
+  of the last saved crash report. Keep it private. It may contain messages or personal paths.
+  For a supervised agent, check `supervise --report`, `supervise --plan`, wrapper
   health files, and the dead-letter sink. The wrapper owns the heartbeat for
   wrapped agents.
 - `doctor` reports a half-finished message file, or an ordered message that is
@@ -1540,7 +1607,7 @@ This is a compact operator map, not a full argparse dump. Use
 | Safety checks | `check`, `barrier`, `gate`, `close` | Check request currentness, mark epochs, manage gates, and aggregate HOLD/GO release evidence. |
 | Lanes | `domain`, `lane assign`, `lane workspace`, `lane check`, `lane deliver`, `lane approve-shared` | Bound work to domain paths and deliver from isolated worktrees. |
 | Onboarding | `onboarding create`, `onboarding record`, `onboarding show`, `onboarding state`, `onboarding list` | Track codebase-analysis segments, claims, drift, and blocking unknowns before implementation. |
-| Knowledge | `knowledge publish`, `knowledge curate`, `knowledge pull`, `knowledge search`, `knowledge onboard` | Capture, verify, retrieve, and search durable project notes and lessons. |
+| Knowledge | `knowledge publish`, `knowledge curate`, `knowledge pull`, `knowledge search`, `knowledge show`, `knowledge onboard` | Capture, verify, retrieve, and search durable project notes and lessons. |
 | Supervision | `supervise --bootstrap-check`, `supervise`, `wrap`, `heartbeat`, `request-restart`, `request-launch`, `managed-lead-loop`, `deadman` | Verify the roster is a live team, run unattended agents, maintain liveness, request restarts, and monitor stale work. |
 | Recovery | `checkpoint save`, `checkpoint resume`, `checkpoint show`, `dead-letter list`, `dead-letter show`, `dead-letter requeue`, `dead-letter resolve`, `dead-letter purge --resolved`, `prune`, `compact`, `reset` | Preserve compact-resume anchors, inspect poison messages, archive resolved poison evidence, quarantine invalid files, archive old messages, or clear active state. |
 | Web | `dashboard`, `serve`, `start` | Open local loopback UI surfaces and optional browser intent enqueueing. |
@@ -1584,8 +1651,7 @@ Lesson
   review, expiry, and sync visibility.
 
 Dead letter
-: A valid message moved out of a wrapped agent's inbox after deterministic
-  failures so the mailbox is not blocked forever.
+: A valid message the wrapper set aside after a failure so later messages can run.
 
 Intent
 : A typed local dashboard action record that the server validates and the

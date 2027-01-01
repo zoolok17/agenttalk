@@ -118,6 +118,7 @@ import threading
 import time
 import urllib.parse
 from collections import Counter, deque
+from concurrent.futures import Future
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -126,6 +127,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from agenttalk import __version__
+from agenttalk import wrapper_runtime
 from agenttalk import attention as _attention
 from agenttalk import avatars as _avatars
 from agenttalk import capacity as _capacity
@@ -139,7 +141,7 @@ from agenttalk import printed_commands as pc
 from agenttalk import signing as _signing
 from agenttalk import envelope_snapshot as _snapshots
 from agenttalk import threads as th
-from agenttalk.store import COMPOSING_INTENT_STALE_SECONDS, Message, Store
+from agenttalk.store import COMPOSING_INTENT_STALE_SECONDS, Message, Store, unread_counts
 from agenttalk.threads import Thread, derive_threads
 
 
@@ -983,7 +985,7 @@ def _acquire_scan_slot(store: Store):
         sem.release()
 
 
-def _scan_and_validate_bounded(store: Store, cfg: dict):
+def _scan_and_validate_bounded(store: Store, cfg: dict, listed=False):
     """Run the raw disk scan AND its validation inside ONE permit scope
     (#246 final round).
 
@@ -997,7 +999,7 @@ def _scan_and_validate_bounded(store: Store, cfg: dict):
     slot across both the scan and the validation (no nested acquisition -
     this is the ONLY place that acquires for this call) closes that gap."""
     with _acquire_scan_slot(store):
-        rows, invalid = store._scan_messages_with_paths()
+        rows, invalid = store._scan_messages_with_paths(paths=list(store.messages_dir.iterdir()) if listed else None)
         return _snapshots.validate_scanned_rows(store, cfg, rows, len(invalid))
 
 
@@ -1102,7 +1104,7 @@ def _closed_rids_for(store: Store, agent: str) -> dict[str, str | None]:
     return th.closed_rids(store, agent)
 
 
-def _validated_for_state(store: Store, cfg: dict) -> tuple[list[Message], int]:
+def _validated_for_state(store: Store, cfg: dict, listed=False) -> tuple[list[Message], int]:
     """Synchronous composition callers share the worker's canonical validator.
 
     The raw disk scan runs under the per-store-root concurrency bound (see
@@ -1116,8 +1118,10 @@ def _validated_for_state(store: Store, cfg: dict) -> tuple[list[Message], int]:
     another (#246 recast). The scan AND the validation now share ONE permit
     scope (see ``_scan_and_validate_bounded``, #246 final round) - validation
     used to run after the slot was released and could itself run unbounded.
+    With ``listed`` (the needs-you list and the lead chat, #251) the message folder is listed once, inside the slot, and
+    a folder that is missing or cannot be listed is an error: the scan by itself would answer "no messages".
     """
-    valid_rows, rejects = _scan_and_validate_bounded(store, cfg)
+    valid_rows, rejects = _scan_and_validate_bounded(store, cfg, listed)
     return [message for message, _path in valid_rows], rejects
 
 
@@ -1132,14 +1136,6 @@ def _epoch_from(msgs: list[Message]) -> str | None:
             if latest is None or m.id > latest:
                 latest = m.id
     return latest
-
-
-def _unread_count(msgs: list[Message], agent: str, cursor: str) -> int:
-    # Parity with messages_for(..., since_id=cursor): recipient filter +
-    # strictly-newer-than-cursor, over the same validated set.
-    since = cursor or ""
-    return sum(1 for m in msgs
-               if m.recipient == agent and (not since or m.id > since))
 
 
 def _epoch_status(opener_meta: dict, current: str | None) -> str:
@@ -1639,7 +1635,7 @@ class HealthTimelineRing:
             return []
 
 
-def _cli_child_verdicts(store: Store, now_epoch: float) -> dict[str, dict]:
+def _cli_child_verdicts(store: Store, now_epoch: float, messages=None) -> dict[str, dict]:
     """#105: the strict per-agent CLI-child verdict, best-effort. See
     ``supervisor.strict_child_verdicts`` - never scans OS processes, and any
     read/parse failure degrades to ``{}`` so a bad supervisor.json/state
@@ -1647,7 +1643,7 @@ def _cli_child_verdicts(store: Store, now_epoch: float) -> dict[str, dict]:
     try:
         from agenttalk import supervisor as _supervisor
 
-        return _supervisor.strict_child_verdicts(store, now_epoch=now_epoch)
+        return _supervisor.strict_child_verdicts(store, now_epoch=now_epoch, messages=messages)
     except Exception:  # noqa: BLE001 — advisory arm; never fail the root
         return {}
 
@@ -1733,7 +1729,7 @@ def _agent_entries(store: Store, cfg: dict, msgs: list[Message],
             verdict_state=verdict.get("state") if isinstance(verdict, dict) else None)
         if park_view is not None:
             e["usage_limit_park"] = park_view
-        e["unread"] = _unread_count(msgs, a, store.cursor(a))
+        e.update(unread_counts(msgs, a, store.cursor(a)))
         e["sent"] = sent_counts.get(a, 0)
         e["received"] = recv_counts.get(a, 0)
         threads_map = store.read_composing_intent(a).get("threads", {})
@@ -1847,6 +1843,28 @@ def _agent_entries(store: Store, cfg: dict, msgs: list[Message],
     return out
 
 
+_turn_lock = threading.Lock()
+_turn_reads: dict[Path, Future] = {}
+
+
+def _page_turns(store: Store, agents: list[dict]) -> dict:
+    """Share only in-flight checks. Never reuse a completed turn on a later refresh."""
+    mine = Future()
+    with _turn_lock:
+        pending = _turn_reads.setdefault(store.root, mine)
+    if pending is mine:
+        results = {}
+        try:
+            for agent in agents:
+                name = agent["name"]
+                results[name] = wrapper_runtime.observe_turn(store.state_dir, name)[1]
+        finally:
+            mine.set_result(results)
+            with _turn_lock:
+                del _turn_reads[store.root]
+    return pending.result()
+
+
 def _root_state(desc: RootDescriptor,
                 history: "HealthTimelineRing | None" = None, snapshots=None) -> dict:
     """One root's full snapshot — or its degraded errors-as-data form.
@@ -1930,6 +1948,10 @@ def _root_state(desc: RootDescriptor,
             threads_rows=threads_rows, owned_domains=owned_domains,
             avatar_prefs=avatar_prefs, history=history, root_label=label,
             managed_loop=managed_loop, cli_child_verdicts=cli_child_verdicts)
+        turns = _page_turns(store, out["agents"])
+        for agent in out["agents"]:
+            if facts := turns.get(agent["name"]):
+                agent["turn_facts"] = facts
         out["retired"] = store.retired_agents()
         out["threads"] = threads_rows
         out["broadcasts"] = broadcasts
@@ -2844,8 +2866,8 @@ def _group_dead_letters_for_display(wire: list[dict], *, root: str) -> list[dict
     return out
 
 
-def _collect_web_attention_items(store: Store, roster: list[str],
-                                 for_agent: str | None) -> list[dict]:
+def _collect_web_attention_items(store: Store, roster: list[str], for_agent: str | None,
+                                 messages=None, resolutions=None) -> list[dict]:
     """Mirror of cli._collect_attention_items, in-process (web must not import
     the CLI). Each source read is INDEPENDENTLY fail-safe — one bad source
     yields a bounded source_error item, never blanks the queue. needs_operator
@@ -2854,7 +2876,7 @@ def _collect_web_attention_items(store: Store, roster: list[str],
     items: list[dict] = []
     if for_agent:
         try:
-            items += A.needs_operator_items(_web_needs_operator(store, for_agent))
+            items += A.needs_operator_items(_web_needs_operator(store, for_agent, messages, resolutions))
         except Exception as e:  # noqa: BLE001
             # #246: a busy scan-concurrency bound must answer 503 at the
             # route level, never degrade into a per-source error item -
@@ -2878,7 +2900,7 @@ def _collect_web_attention_items(store: Store, roster: list[str],
     try:
         now_epoch = time.time()
         views = []
-        verdicts = _cli_child_verdicts(store, now_epoch)     # the same verdicts the agent rows use
+        verdicts = _cli_child_verdicts(store, now_epoch, messages)  # the same verdicts the agent rows use
         for name in roster:
             health = store.read_health(name, now_epoch=now_epoch, heartbeat=store.read_heartbeat(name))
             verdict = verdicts.get(name)
@@ -2983,8 +3005,9 @@ def _collect_web_attention_items(store: Store, roster: list[str],
         # supervisor.build_report() call (for active ephemeral reviewers)
         # may ALSO lazily call store.valid_messages() internally, with no
         # reuse hook of its own - the surrounding semaphore still bounds it.
-        with _acquire_scan_slot(store):
-            valid_messages = store.valid_messages()
+        # With the messages in hand there is no scan to bound, and no reason to wait behind one.
+        with _acquire_scan_slot(store) if messages is None else contextlib.nullcontext():
+            valid_messages = store.valid_messages() if messages is None else messages
             snapshot = _coordination_stall.build_snapshot(store, valid_messages=valid_messages)
         items += A.coordination_stall_items(snapshot.get("items") or [])
     except Exception as e:  # noqa: BLE001
@@ -2999,7 +3022,7 @@ def _collect_web_attention_items(store: Store, roster: list[str],
     return items
 
 
-def _web_needs_operator(store: Store, for_agent: str) -> list[dict]:
+def _web_needs_operator(store: Store, for_agent: str, messages=None, resolutions=None) -> list[dict]:
     """Pending operator questions from the shared reader, each
     as {request_id, subject, sender, age_seconds, meta, prompt_excerpt}. Parity
     with the CLI's ``_needs_operator_items``: an escalation is an opener carrying
@@ -3010,9 +3033,9 @@ def _web_needs_operator(store: Store, for_agent: str) -> list[dict]:
     only by action-enabled Attention cards."""
     now = datetime.now(timezone.utc)
     cfg = store.load_config()
-    msgs, _ = _validated_for_state(store, cfg)
-    return _attention.operator_question_rows(
-        store, sorted(msgs, key=lambda m: m.id), for_agent, now, prompt=_attention_prompt_excerpt)
+    msgs = _validated_for_state(store, cfg)[0] if messages is None else messages
+    return _attention.operator_question_rows(store, sorted(msgs, key=lambda m: m.id), for_agent, now,
+                                             prompt=_attention_prompt_excerpt, resolutions=resolutions)
 
 
 _HEALTH_REASON_DETAILS = {
@@ -3123,8 +3146,17 @@ def build_attention(desc: RootDescriptor,
             for_agent = store.operator_facing() or store.sole_lead()
         except Exception:  # noqa: BLE001 — a corrupt root can't resolve a liaison
             for_agent = None  # needs_operator source skips cleanly when None
-        items = _collect_web_attention_items(store, roster, for_agent)
-        disps, _problems = _attention.read_dispositions(store)
+        messages, unread = [], []
+        try:
+            messages = _validated_for_state(store, cfg, listed=True)[0]  # one fresh reading for every source
+        except ValueError as e:  # no usable team list: show what does not need it, and say the list is incomplete
+            if store._known_roster(cfg):  # noqa: SLF001 — the test validation itself uses
+                raise
+            unread = [_attention.source_error_item("messages", str(e))]
+        if not roster:  # retired names alone let the reading pass, so still claim nothing about questions
+            unread = [_attention.source_error_item("messages", "project config roster is empty")]
+        disps, _problems = _attention.read_dispositions(store)  # one reading for both decisions about a notice (#267)
+        items = unread + _collect_web_attention_items(store, roster, for_agent, messages, disps)
         queue = _attention.build_queue(items, disps,
                                        now_iso=now.isoformat().replace("+00:00", "Z"))
         wire: list[dict] = []
@@ -3152,6 +3184,7 @@ def build_attention(desc: RootDescriptor,
                 # convention the risk register already uses.
                 "age_unknown": bool(it.get("age_unknown")),
                 "human_can_unblock_now": bool(it.get("human_can_unblock_now")),
+                **({"notice": True} if "notice" in it else {}),  # the pages' jump to a question skips it (#267)
             }
             if src == _attention.SOURCE_STUCK_QUESTION and it.get("why_it_matters") == "compliance breaker tripped":
                 entry["detail"] = _operator_command_str(it.get("recommendation"))
@@ -3273,9 +3306,7 @@ def build_attention(desc: RootDescriptor,
             wire.append(entry)
         if agents is None:
             try:
-                agents = _agent_entries(store, cfg,
-                                        _validated_for_state(store, cfg)[0],
-                                        for_agent)
+                agents = _agent_entries(store, cfg, messages, for_agent)
             except Exception as e:  # noqa: BLE001 — stuck items are best-effort
                 # #246 final round: this used to swallow ScanBusy into a
                 # degraded agents=[] (empty stuck-agent list, no partial
@@ -3291,7 +3322,7 @@ def build_attention(desc: RootDescriptor,
         # the shared attention.py projector/dedupe_key, which stays exactly as
         # on master (so the CLI and /api/risk-register are ungrouped).
         wire = _group_dead_letters_for_display(wire, root=str(store.root))
-        pending = sum(it["source"] == _attention.SOURCE_NEEDS_OPERATOR for it in items)
+        pending = sum(map(_attention.is_question, items))
         return {
             "root": desc.label,
             "root_path": str(store.root),
@@ -3305,6 +3336,7 @@ def build_attention(desc: RootDescriptor,
             # Stuck items never go through attention.py's build_queue (no
             # grouping applied to them), so they count 1:1 same as len(wire).
             "count": len(wire),
+            **({} if unread else {"summary_line": queue["summary"]["kinds"]["line"]}),  # no counts of the unread
             **({"operator_questions_pending": pending} if pending else {}),
             "active_count": (
                 queue.get("summary", {}).get("active_count", 0) + len(stuck_items)
@@ -4097,12 +4129,12 @@ def build_thread(store: Store, rid: str) -> dict | None:
 # ------------------------------------------------------------ /api/lead-chat
 
 def _lead_chat_messages(
-    store: Store, *, request_id: str, operator: str, lead: str, limit: int
+    store: Store, *, request_id: str, operator: str, lead: str, limit: int, messages=None
 ) -> list[dict]:
     now = datetime.now(timezone.utc)
     allowed = {operator, lead}
     msgs = [
-        m for m in _all_messages(store)
+        m for m in (_all_messages(store) if messages is None else messages)
         if m.sender in allowed and m.recipient in allowed
         and (
             (m.meta or {}).get("request_id") == request_id
@@ -4132,8 +4164,8 @@ def _lead_chat_messages(
     return out
 
 
-def _lead_chat_pending_decisions(store: Store, operator: str, lead: str) -> list[dict]:
-    pending = _web_needs_operator(store, operator)
+def _lead_chat_pending_decisions(store: Store, operator: str, lead: str, messages=None) -> list[dict]:
+    pending = _web_needs_operator(store, operator, messages)
     out: list[dict] = []
     for item in pending:
         if _envelope_str(item.get("sender")) != lead:
@@ -4275,6 +4307,7 @@ def build_lead_chat(desc: RootDescriptor, *, limit: int = _LEAD_CHAT_LIMIT) -> d
         operator, lead = store.lead_chat_identities()
         request_id = store.lead_chat_request_id(operator=operator, lead=lead)
         liveness = store.lead_chat_liveness(lead=lead)
+        messages = _validated_for_state(store, _safe_load_config(store), listed=True)[0]  # one fresh reading
         payload.update({
             "operator": operator,
             "lead": lead,
@@ -4284,8 +4317,8 @@ def build_lead_chat(desc: RootDescriptor, *, limit: int = _LEAD_CHAT_LIMIT) -> d
             "liveness": liveness,
             "messages": _lead_chat_messages(
                 store, request_id=request_id, operator=operator,
-                lead=lead, limit=payload["limit"]),
-            "pending_decisions": _lead_chat_pending_decisions(store, operator, lead),
+                lead=lead, limit=payload["limit"], messages=messages),
+            "pending_decisions": _lead_chat_pending_decisions(store, operator, lead, messages),
         })
         if not payload["available"]:
             payload["error"] = "lead_unavailable"

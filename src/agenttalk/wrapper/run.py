@@ -1568,6 +1568,43 @@ def _codex_out_of_allowance(agent: str, said: str, logged: set[str]) -> bool:
     return False
 
 
+def _codex_refused_for_safety(thread_id: str | None, since: float) -> bool:
+    """#857: True only when this seat's own Codex session file ends a turn begun at ``since`` with exactly the
+    code cyber_policy. No file, no code or another code: False, and the seat behaves as before."""
+    from agenttalk import capacity
+
+    if not thread_id:
+        return False
+    # No scan limit: the shared Codex folder holds every session of the user, far more than a limited scan reaches.
+    found, _complete = capacity._newest_codex_rollouts(
+        capacity._codex_sessions_root(), max_files=1, max_scan_entries=sys.maxsize, name_suffix=f"-{thread_id}.jsonl")
+    if not found:
+        return False
+    since = int(since * 1000) / 1000        # Codex records thousandths of a second
+    started, ended, code = {}, None, None
+    try:
+        for _number, line in capacity.iter_lines(found[0]):
+            if line is None or ('"task_started"' not in line and '"task_complete"' not in line):
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            payload = rec.get("payload") if isinstance(rec, dict) else None
+            if not isinstance(payload, dict):
+                continue
+            turn = str(payload.get("turn_id") or "")
+            if payload.get("type") == "task_started":
+                started[turn] = _usage_park.iso_epoch(rec.get("timestamp")) or 0.0
+            elif payload.get("type") == "task_complete":
+                error = payload.get("error")
+                ended, code = turn, error.get("codex_error_info") if isinstance(error, dict) else None
+    except OSError:
+        return False
+    # The last end mark counts only with its own start mark from this launch: an earlier turn may end just before it.
+    return code == "cyber_policy" and bool(ended) and started.get(ended, 0.0) >= since
+
+
 def _looks_like_infra(text: str | None) -> bool:
     """Low-confidence legacy text marker; never authoritative for known infra."""
     t = (text or "").lower()
@@ -2552,6 +2589,7 @@ def _classify_drive_failure(
         CLASS_INFRA,
         CLASS_POISON,
         NEVER_STARTED_SUMMARY_PREFIX,
+        SAFETY_REFUSAL,
     )
 
     # A TRANSIENT, operator-resolvable gateway HOLD surfaced at mint time (#62): classify
@@ -2559,6 +2597,8 @@ def _classify_drive_failure(
     # when the hold clears. Deterministic explicit signal - checked before any text heuristics.
     if sig.get("gateway_transient_hold"):
         return CLASS_GATEWAY_HELD, "OVH gateway is temporarily held; retrying until it clears"
+    if sig.get("safety_refusal"):   # first: a command that failed earlier in the turn must not hide it
+        return CLASS_POISON, SAFETY_REFUSAL
 
     if backend_profile == "ovh-qwen":
         text = _ovh_qwen_failure_text(sig)
@@ -3378,6 +3418,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 return sig
             preflight_ok = True
         events_seen = 0
+        began = time.time()
         try:
             if runtime_writer is not None:
                 runtime_writer.starting(
@@ -3554,6 +3595,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         # cause of this turn's death. Its explicit wake ended the stream, so
         # rc/partial-stream signals are downstream noise. Carry it for _classify first.
         sig["watchdog"] = getattr(stream, "watchdog_result", None)
+        sig["safety_refusal"] = (cli == "codex" and sig["terminal"]
+                                 and _codex_refused_for_safety(session_state.codex_thread_id, began))
         _finalize_child_output()
         sig["ended_normally"] = (
             sig["completed"]
@@ -3754,6 +3797,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             sender_is_lead=sender_is_lead, reply_shell=reply_shell, reply_invocation=reply_invocation, seat=agent,
             relay_notice=relay_notice, source=source, answer_id=answer_id, review_answer_id=review_answer_id,
             operator_question=_prompt.operator_question_state(store, agent, record),
+            withdrawn_by=_prompt.withdrawn_by(store, agent, record),
             reply_by_id=_prompt.reply_needs_message_id(store, agent, record))
         _apply_fresh_request(store, agent, session_state, strict_save,
                              _fresh_owner_check(store, agent, wrapper_generation), lifecycle_log)  # #475
@@ -3785,7 +3829,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             except Exception:  # noqa: BLE001 - publish unknown before preserving failure
                 health_writer.unknown()
                 raise
-            attributable = _session.resume_failure_is_session_attributable(
+            attributable = not sig.get("safety_refusal") and _session.resume_failure_is_session_attributable(
                 resume_failure_class, resume_summary,
                 raw_tail=_child_output_tail_text(sig.get("discarded_output_tail")),
                 produced_model_output=bool(sig.get("produced_model_output")),

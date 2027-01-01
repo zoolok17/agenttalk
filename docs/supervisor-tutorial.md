@@ -437,9 +437,8 @@ their working-turn heartbeat still comes from the wrapper.
 
 ## 6. Run the monitor
 
-Select and record the PowerShell Core host first. Automatic selection considers
-only canonical Program Files installations; PATH entries are diagnostics, not
-execution candidates.
+On Windows, `--select-pwsh` returns the project's saved PowerShell if it still passes the checks.
+Otherwise it searches the standard locations under Program Files. It never runs a copy found through PATH.
 
 ```powershell
 $pwshPath = (agenttalk supervise --select-pwsh | ConvertFrom-Json).path
@@ -822,7 +821,7 @@ without ever rebuilding state.
 | Command | What it does |
 | --- | --- |
 | `agenttalk supervise --init [--force] [--source-checkout]` | Scaffold config plus four generated artifacts. `--force` refreshes generated files and preserves existing config/state; `--source-checkout` explicitly selects source mode. |
-| `agenttalk supervise --select-pwsh [--pwsh ABSOLUTE_PATH]` | Probe and record the PowerShell Core 7+ host. An explicit candidate never falls through. |
+| `agenttalk supervise --select-pwsh [--pwsh ABSOLUTE_PATH]` | Reuse a valid PowerShell Core 7+ choice or find one. With `--pwsh`, check only the named file. |
 | `agenttalk supervise --refresh-scripts [--pwsh ABSOLUTE_PATH]` | Regenerate/validate all four artifacts under the lifecycle lock; preserve config/runtime state. |
 | `agenttalk supervise --repair-instance-marker --quarantine --acknowledge-no-live-supervisor` | Explicitly quarantine an invalid singleton marker after the operator confirms no supervisor is live. |
 | `agenttalk supervise --reset-process-tree-ownership --from L --for A --hold-source-hash HASH --verified-launch-nonce NONCE --acknowledge-no-live-supervisor --acknowledge-owned-processes-stopped --reason TEXT` | Record an attended owned-tree boundary. Requires liaison/sole-lead authority, the kill switch, no live instance marker, the current Attention hash and nonce, and every recorded PID/start proven gone or recycled. Never kills or launches. |

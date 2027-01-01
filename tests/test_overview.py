@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from agenttalk import budget, cli, overview, web
+from agenttalk import attention, budget, cli, overview, web
 from agenttalk.store import Store
+from agenttalk.wrapper import recv_api
 
 
 def _store(tmp_path: Path) -> Store:
@@ -172,13 +173,20 @@ def test_the_terminal_text_uses_no_programmer_words_beyond_commands(tmp_path: Pa
 
 def test_an_unreadable_team_is_not_reported_as_empty(tmp_path: Path, capsys) -> None:
     s = _store(tmp_path)
+    failed = recv_api.next_record(s, "claude-a")
+    s.dead_letter("claude-a", failed, reason="deterministic", failure_class="poison_eligible",
+                  at="2026-07-02T00:00:00Z")
     s.config_path.write_text("{ not valid json", encoding="utf-8")
+    shown = [item["id"] for item in json.loads(_run(tmp_path, capsys, "--json"))["attention"]["items"]]
+    assert attention.item_id(attention.SOURCE_DEAD_LETTER, "claude-a", failed["id"]) in shown
+    assert attention.item_id(attention.SOURCE_ERROR, "messages") in shown  # the list says it is incomplete
     text = _run(tmp_path, capsys)
+    assert "attention source unavailable: messages" in text
     assert "Could not read the team" in text
     for claim in ("0 agents", "No agents.", "No open conversations.", "Nothing right now.",
                   "0 open conversations", "0 items needing attention"):
         assert claim not in text, claim
-    assert text.count("Could not be read, so this may not be empty.") == 2  # team and conversations
+    assert text.count("Could not be read, so this may not be empty.") == 2  # team, conversations
 
 
 def test_a_real_empty_team_still_says_so() -> None:

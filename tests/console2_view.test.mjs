@@ -740,7 +740,7 @@ test('attention problems are stated, not hidden: stale read, failed read, never 
   const failed = team({ attention: attention([], { ok: false }) });
   assert.deepEqual([failed.mode, failed.greeting.text, failed.chip.needsCount], ['needs-unavailable', 'Can\u2019t read what needs you.', null]);
   const loading = team({ attention: null });
-  assert.deepEqual([loading.mode, loading.greeting.sub, loading.chip.needsCount], ['loading', 'Waiting for the first snapshot.', null]);
+  assert.deepEqual([loading.mode, loading.greeting.text, loading.chip.needsCount], ['loading', 'Still putting together what needs you.', null]);
 });
 
 test('F2 (final sweep): a stale, EMPTY attention cache must not claim an unqualified all-clear', () => {

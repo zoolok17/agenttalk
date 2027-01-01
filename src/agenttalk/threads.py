@@ -99,10 +99,10 @@ def _classify_event(opener_kind: str, m: Message, requester: str, responder: str
             if meta.get("status") in TERMINAL_RESPONSE_STATUSES["review-result"]:
                 return ("terminal", None)    # approved / rejected
             return None
-        # The requester answering a needs-info: a plain message/note from
+        # The requester answering a needs-info: a plain message/note, or the request sent again (#1386), from
         # requester -> responder, but ONLY while the ball is on the requester.
         if (
-            m.kind in ("message", "note")
+            m.kind in ("message", "note", "review-request")
             and m.sender == requester and m.recipient == responder
             and ball == requester
         ):
@@ -368,7 +368,7 @@ class OperatorAnswerResolution:
     question_id: str | None = None
 
 
-def wrapper_notice_has_canonical_row(store, meta: dict, sender: str) -> bool:
+def wrapper_notice_has_canonical_row(store, meta: dict, sender: str, resolutions=None) -> bool:
     """True iff a wrapper dead-letter/config-blocked escalation is redundant.
 
     Fail-safe: any doubt returns False so a lone needs_operator signal is kept.
@@ -388,8 +388,12 @@ def wrapper_notice_has_canonical_row(store, meta: dict, sender: str) -> bool:
             return sender is not None and store.read_config_blocked_hold(sender) is not None
         if str(meta.get("dl_disposed", "")).lower() == "true":
             dl_id = str(meta.get("dl_msg_id") or "")
+            from agenttalk import attention as A
+            # A resolved card is not listed: a notice still pending then, with its answer unsent, stands alone.
             return any(
                 d.get("agent") == sender and d.get("message_id") == dl_id
+                and not A.dead_letter_resolved_for_state(store, agent=sender, message_id=dl_id, events=resolutions,
+                                                         source_hash_value=A.dead_letter_entry_source_hash(d))
                 for d in store.list_dead_letters(sender)
             )
     except (OSError, ValueError):
@@ -1441,7 +1445,7 @@ def derive_threads(
 
 
 def pending_operator_questions(store: Store, messages: list[Message], *,
-                               for_agent: str | None = None, now=None) -> list[Thread]:
+                               for_agent: str | None = None, now=None, resolutions=None) -> list[Thread]:
     """Pending operator questions from validated messages, without transferring threads.
 
     The current liaison sees every recipient; an explicit other view stays scoped.
@@ -1466,7 +1470,7 @@ def pending_operator_questions(store: Store, messages: list[Message], *,
             opener = openers.get((t.request_id, t.opener_sender)) or openers.get((t.request_id, None))
             if (opener is not None and t.operator_state == "pending"
                     and t.opener_recipient == recipient and t.opener_sender != recipient
-                    and not wrapper_notice_has_canonical_row(store, opener.meta or {}, t.opener_sender)):
+                    and not wrapper_notice_has_canonical_row(store, opener.meta or {}, t.opener_sender, resolutions)):
                 pending.append(t)
     return pending
 

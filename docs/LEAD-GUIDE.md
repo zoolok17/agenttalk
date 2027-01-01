@@ -112,7 +112,7 @@ skips opening a browser.
 ## 3. Drive the supervisor day-to-day
 
 - **See the team:** `agenttalk status` — per agent: `waiting`/`working_turn`,
-  heartbeat age, `supervisor=HEALTHY_IDLE`, and `unread` count. A stale
+  heartbeat age, `supervisor=HEALTHY_IDLE`, unread messages (`unread`) and separate progress and typing notices (`notices`). A stale
   heartbeat means the supervisor will relaunch that worker on backoff.
 - **Deeper health:** `agenttalk doctor` (or `--json`) — PowerShell host,
   generated artifacts, singleton marker, dead-letters, invalid messages.
@@ -131,7 +131,7 @@ skips opening a browser.
   never `taskkill`); workers stop when their owner is gone. See
   `docs/supervisor-tutorial.md` §10 for safe teardown and known limits.
 - **A worker keeps dying:** check `agenttalk dead-letter list` — a poison
-  message is quarantined after repeated failures rather than looping forever.
+  message usually appears there after repeated failures. A Codex safety refusal can put it there on the first try.
 - **A seat looks idle but you expected a report** (a fresh commit or file
   change, no message on the bus): this is not necessarily "the seat went
   quiet" — check `agenttalk status` for a `reply-refused: N` line, or
@@ -160,6 +160,8 @@ skips opening a browser.
   you have to ask for. It is purely advisory (no doctor check, nothing to
   resolve) and disappears once the worker goes idle again. A worker that
   posts one is still working — do not treat it as an answer or a stall.
+  Check the age. When a worker retries the same message, you may see its earlier note.
+  The note disappears during `degraded_output` and can return when the worker recovers.
 
 Go deeper: `docs/supervisor-tutorial.md` §6-§7, §10.
 

@@ -195,6 +195,11 @@ it before asking the user.
 
 Match it by `meta.request_id`:
 - `status=approved` -> proceed or ship only after any required gate check passes.
+  When a review you asked for approves your newest commit and your
+  order is finished, answer the order in the same turn: the lead may
+  not see the approval otherwise. If the approval names an older
+  commit, or the work is only half done, do not answer the order as
+  done.
 - `status=rejected` -> apply requested changes, then call
   `/agenttalk.handoff` again (new request_id) with the updated work.
 - `status=needs-info` -> answer the questions via `/agenttalk.send`

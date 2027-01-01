@@ -1029,6 +1029,228 @@ def test_cli_mutation_upgrades_legacy_close_inside_transaction(tmp_path: Path) -
     assert stored["draft"]["body"] == "latest"
 
 
+def _project_gate(root, name="probe", scope="part-1", *, status="green", severity="blocker",
+                  revision=SHA, required=True):
+    gates.set_gate(root, name=name, status=status, severity=severity, scope=scope, actor="ci",
+                   evidence_source="automation_ci", evidence=["run:1"], revision=revision, required=required)
+
+
+def _project_waiver(root, expires="2099-01-01"):
+    gates.waive_gate(root, name="probe", operator="lead", reason="exception", scope="part-1", expires=expires)
+
+
+@pytest.mark.parametrize("status", ["red", "unknown", "skipped", "waived"])
+@pytest.mark.parametrize("args", [
+    ["set", "--from", "lead", "--status", "green", "--evidence-source", "automation_ci", "--evidence", "run:2"],
+    ["set", "--from", "lead", "--status", "red", "--optional"],
+    ["waive", "--operator", "lead", "--reason", "exception", "--expires", "2099-01-01"],
+], ids=["set", "make-optional", "waive"])
+def test_required_check_cannot_move_to_another_part_before_passing(tmp_path, status, args, capsys):
+    Store(tmp_path).init(["lead"])
+    _project_gate(tmp_path, status="red" if status == "waived" else status, severity="warn")
+    if status == "waived":
+        _project_waiver(tmp_path)
+    before = gates.gates_path(tmp_path).read_bytes()
+    assert _run(["gate", *args, "--name", "probe", "--scope", "part-2"], tmp_path) == 2
+    error = capsys.readouterr().err
+    assert all(word in error for word in ("probe", "part-1", status, "another name", "first record"))
+    assert gates.gates_path(tmp_path).read_bytes() == before
+
+
+@pytest.mark.parametrize(("status", "required", "scope"), [
+    ("red", True, "part-1"), ("red", True, "global"), ("green", True, "part-2"), ("red", False, "part-2"),
+])
+@pytest.mark.parametrize("action", ["set", "waive"])
+def test_allowed_check_updates(tmp_path, status, required, scope, action):
+    Store(tmp_path).init(["lead"])
+    _project_gate(tmp_path, status=status, required=required)
+    if action == "set":
+        _project_gate(tmp_path, scope=scope, required=required)
+    else:
+        gates.waive_gate(tmp_path, name="probe", operator="lead", reason="exception", scope=scope, expires="2099-01-01")
+    saved = gates.load_gate_state(tmp_path)["gates"]["probe"]
+    assert saved["scope"] == scope
+    assert saved["status"] == ("green" if action == "set" else "waived")
+
+
+@pytest.mark.parametrize("severity", ["warn", "blocker"])
+def test_all_gate_scopes_needs_at_least_one_required_check(tmp_path, capsys, severity):
+    root = _init(tmp_path)
+    assert _open(root, "--all-gate-scopes") == _accept(root) == 0
+    _project_gate(root, required=False, severity=severity, status="red")
+    assert _run(["close", "check", "--id", "rel"], root) == 3
+    output = capsys.readouterr().out
+    assert "no required check is recorded in any part" in output
+    if severity == "blocker":
+        assert "probe" in output
+
+
+def test_all_gate_scopes_rejects_board_name_alongside_passing_required_check(tmp_path):
+    Store(tmp_path).init(["lead"])
+    _project_gate(tmp_path)
+    state = gates.load_gate_state(tmp_path)
+    state["required_gates"].append("wb.extra")
+    gates.gates_path(tmp_path).write_text(json.dumps(state), encoding="utf-8")
+    result = close.check_remediation_gates(tmp_path, record={"schema_version": 3, "revision": SHA})
+    assert result["verdict"] == "HOLD"
+    assert [g["name"] for g in result["blockers"]] == ["__gate_state__"]
+
+
+@pytest.mark.parametrize("severity", sorted(gates.VALID_SEVERITIES))
+@pytest.mark.parametrize(("status", "expected"), [
+    ("green", "GO"), ("red", "HOLD"), ("unknown", "HOLD"), ("skipped", "HOLD"),
+    ("waived", "GO"), ("expired", "HOLD"), ("missing", "HOLD"),
+])
+def test_all_gate_scopes_required_at_any_severity(tmp_path, severity, status, expected):
+    Store(tmp_path).init(["lead"])
+    _project_gate(tmp_path, "other", "part-2")
+    _project_gate(tmp_path, severity=severity, status=status if status in ("green", "unknown", "skipped") else "red")
+    if status in ("waived", "expired"):
+        _project_waiver(tmp_path, "2000-01-01" if status == "expired" else "2099-01-01")
+    if status == "missing":
+        state = gates.load_gate_state(tmp_path)
+        del state["gates"]["probe"]
+        gates.write_gate_state(tmp_path, state)
+    result = close.check_remediation_gates(tmp_path, record={"schema_version": 3, "revision": SHA})
+    assert result["verdict"] == expected
+    assert [g["name"] for g in result["blockers"]] == (["probe"] if expected == "HOLD" else [])
+
+
+@pytest.mark.parametrize("contents", [None, "", "{", "{}", "[" * 2000 + "]" * 2000,
+                                     '{"schema_version":1,"required_gates":[],"gates":{}}',
+                                     '{"schema_version":1,"gates":{"test":{"status":"green","severity":"info"}}}'])
+def test_all_gate_scopes_requires_intact_checks(tmp_path, contents):
+    root = _init(tmp_path)
+    assert _open(root, "--all-gate-scopes") == _accept(root) == 0
+    if contents is not None:
+        gates.gates_path(root).write_text(contents, encoding="utf-8")
+    assert _run(["close", "publish", "--id", "rel", "--from", "lead", "--verdict", "go"], root) == 3
+    assert close.load_close(Store(root), "rel")["status"] == close.OPEN
+
+
+@pytest.mark.parametrize("option", ["--gate-scope", "--acceptance-plan"])
+def test_all_gate_scopes_rejects_conflicting_options(tmp_path, option):
+    root = _init(tmp_path)
+    assert _open(root, "--all-gate-scopes", option, "part") == 2
+    assert not close.close_path(Store(root), "rel").exists()
+
+
+@pytest.mark.parametrize("change", ["inherited", "waiver", "old", "future", "same", "other", "legacy",
+                                   "missing-blocker", "bad-time", "explicit"])
+def test_all_gate_scopes_repair_needs_own_revision_after_decision(tmp_path, monkeypatch, change, capsys):
+    root = _init(tmp_path)
+    assert _open(root, "--all-gate-scopes") == 0
+    monkeypatch.setattr(gates, "_now_iso", lambda: "2020-01-01T00:00:00Z")
+    _project_gate(root)
+    monkeypatch.setattr(cli, "_iso_now", lambda: "2020-01-02T00:00:00Z")
+    _accept_gate_counter(root)
+    stamp = {"future": "2099-01-01T00:00:00Z", "same": "2020-01-02T00:00:00Z"}.get(change, "2020-01-03T00:00:00Z")
+    monkeypatch.setattr(gates, "_now_iso", lambda: stamp)
+    if change == "waiver":
+        _project_waiver(root)
+    elif change != "old":
+        _project_gate(root, revision={"inherited": None, "other": OTHER_SHA}.get(change, SHA))
+    if change == "legacy":
+        state = gates.load_gate_state(root)
+        del state["gates"]["probe"]["evidence"][-1]["write_revision"]
+        gates.write_gate_state(root, state)
+    if change in ("missing-blocker", "bad-time"):
+        with close.close_transaction(Store(root), "rel") as tx:
+            if change == "missing-blocker":
+                del tx.record["remediation_items"]["rem-probe-finding"]["blocker"]
+            else:
+                tx.record["counters"]["probe-finding"]["decided_at"] = "2020-01-02"
+            tx.commit()
+    if change == "explicit":
+        assert _check_holds(root, capsys) == (0, set())
+    else:
+        assert _check_holds(root, capsys) == (3, {close.HOLD_OPEN_BLOCKER})
+
+
+def test_all_gate_scopes_publishes_one_locked_snapshot(tmp_path, monkeypatch, capsys):
+    root = _init(tmp_path)
+    assert _open(root, "--all-gate-scopes") == _accept(root) == 0
+    assert "supports --all-gate-scopes" in capsys.readouterr().err
+    assert close.load_close(Store(root), "rel")["schema_version"] == 3
+    _write_coverage_dod(root)
+    _set_coverage_gate(root, percent=90.0)
+    policy = close.dod_policy_path(Store(root))
+    data = json.loads(policy.read_text(encoding="utf-8"))
+    data["scopes"]["release"]["assurance"] = {"gate": "assurance:release"}
+    policy.write_text(json.dumps(data), encoding="utf-8")
+    _project_gate(root, "assurance:release", "release")
+    _project_gate(root)
+    _project_gate(root, "old", "part-2", revision=OTHER_SHA)
+    _project_gate(root, "old", "part-2", revision=None)
+    _project_gate(root, "unbound", "global", revision=None)
+    _project_waiver(root)
+    capsys.readouterr()
+    check = ["close", "check", "--id", "rel"]
+    publish = ["close", "publish", "--id", "rel", "--from", "lead", "--verdict", "go"]
+    assert _run([*check, "--json"], root) == 0
+    summary = json.loads(capsys.readouterr().out)["gate_summary"]
+    assert summary["other_revision"] == ["old"]
+    assert summary["no_revision"] == ["unbound"]
+    assert summary["waived"] == ["probe"]
+    _project_gate(root, "late", "part-3", status="red", required=False)
+    assert _run(publish, root) == 3
+    refused = capsys.readouterr().out
+    assert "late" in refused
+    assert "Last stated for another version: old" in refused
+    assert "No version stated: unbound" in refused
+    assert "Waived: probe" in refused
+    assert close.load_close(Store(root), "rel")["status"] == close.OPEN
+    _project_gate(root, "late", "part-3", required=False, revision=OTHER_SHA)
+    assert _run(check, root) == 0
+    assert "late" in capsys.readouterr().out
+    reads = []
+    load = gates.load_gate_state
+
+    def observed(*args, **kwargs):
+        reads.append(close.holds_writer_lock())
+        return load(*args, **kwargs)
+
+    monkeypatch.setattr(gates, "load_gate_state", observed)
+    assert _run(publish, root) == 0
+    assert reads == [True]
+    output = capsys.readouterr().out
+    assert all(word in output for word in ("late", "old", "unbound", "probe", "final version"))
+    saved = close.load_close(Store(root), "rel")["final"]["gate_summary"]
+    assert saved["other_revision"] == ["late", "old"]
+    assert saved["waived"] == ["probe"] and saved["no_revision"] == ["unbound"]
+    assert "coverage:release" in saved["checked"]
+    assert "assurance:release" in saved["checked"]
+
+
+def test_all_gate_scopes_hold_saves_expired_waiver_and_red_required_check(tmp_path, capsys):
+    root = _init(tmp_path)
+    assert _open(root, "--all-gate-scopes") == _accept(root) == 0
+    _project_gate(root, severity="info", revision=None)
+    _project_waiver(root, "2000-01-01")
+    _project_gate(root, "broken", "part-2", status="red", severity="warn")
+    assert _run(["close", "publish", "--id", "rel", "--from", "lead", "--verdict", "hold"], root) == 3
+    capsys.readouterr()
+    assert _run(["close", "show", "--id", "rel"], root) == 0
+    final = json.loads(capsys.readouterr().out)["final"]
+    assert final["gate_verdict"] == "HOLD"
+    assert final["blockers"] == ["broken", "probe"]
+    summary = final["gate_summary"]
+    assert summary["required"] == ["broken", "probe"]
+    assert summary["waived"] == summary["no_revision"] == ["probe"]
+    assert summary["checked"]["broken"] == {"scope": "part-2", "status": "red", "severity": "warn"}
+
+
+def test_ordinary_close_keeps_its_scope_and_severity(tmp_path, capsys):
+    root = _init(tmp_path)
+    assert _open(root) == _accept(root) == 0
+    _project_gate(root, "outside", status="red", required=False)
+    _project_gate(root, "warning", "release", severity="warn", status="red")
+    assert _check_holds(root, capsys) == (0, set())
+    _project_gate(root)
+    assert _check_holds(root, capsys) == (3, {close.HOLD_GATE})
+    assert close.load_close(Store(root), "rel")["schema_version"] == 1
+
+
 def test_cli_full_go_lifecycle(tmp_path: Path) -> None:
     root = _init(tmp_path)
     assert _open(root) == 0

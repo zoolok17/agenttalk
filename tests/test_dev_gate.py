@@ -1384,26 +1384,82 @@ def test_safe_candidate_export_rejects_windows_escape_forms(tmp_path: Path, memb
         dev_gate._safe_extract_zip(archive, tmp_path / "out")
 
 
-def test_each_gate_phase_uses_a_distinct_committed_export(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    binding = _binding(dev_gate.validate_manifest(_manifest()))
-    calls: list[tuple[Path, Path]] = []
+def test_each_gate_phase_leaves_only_its_distinct_committed_export(tmp_path, monkeypatch):
+    repo = _gate_repo(tmp_path)
+    binding = dev_gate.capture_candidate_binding(repo)
+    runner = Path("src/agenttalk/dev_gate.py")
+    selected = (repo / runner).read_text(encoding="utf-8")
+    (repo / runner).write_text("# newer runner\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "Change the runner after selecting the commit")
+    (repo / "dev-gate.json").write_bytes(b"uncommitted")
+    destinations = []
+    export = dev_gate.export_candidate
 
-    def record_export(_binding, destination: Path, archive: Path) -> None:
-        assert _binding is binding
-        calls.append((destination, archive))
+    def record_export(binding, destination):
+        destinations.append(destination)
+        export(binding, destination)
 
     monkeypatch.setattr(dev_gate, "export_candidate", record_export)
+    run = tmp_path / "run"
+    run.mkdir()
+    roots = []
+    for phase in ("source", "package", "wheel", "static"):
+        root = dev_gate._export_phase(binding, run, phase)
+        roots.append(root)
+        assert (root / runner).read_text(encoding="utf-8") == selected
+        # A later phase must start clean even if this phase changed its copy.
+        (root / runner).write_text("# changed during the check\n", encoding="utf-8")
 
-    roots = [
-        dev_gate._export_phase(binding, tmp_path, phase)
-        for phase in ("source", "package", "wheel", "static")
-    ]
-
+    assert destinations == roots
     assert len(set(roots)) == 4
-    assert len({archive for _, archive in calls}) == 4
-    assert [destination for destination, _ in calls] == roots
+    assert set(run.iterdir()) == set(roots)
+    for root in roots:
+        assert json.loads((root / "dev-gate.json").read_bytes()) == json.loads(binding.manifest_bytes)
+
+
+@pytest.mark.parametrize("failure", [KeyboardInterrupt(), OSError("disk full"), zipfile.BadZipFile("damaged")])
+def test_unpack_failure_preserves_the_error_and_leaves_no_archive(tmp_path, monkeypatch, failure):
+    binding = dev_gate.capture_candidate_binding(_gate_repo(tmp_path))
+    run = tmp_path / "run"
+    run.mkdir()
+
+    def stop(archive, destination):
+        raise failure
+
+    monkeypatch.setattr(dev_gate, "_safe_extract_zip", stop)
+    with pytest.raises(type(failure)) as raised:
+        dev_gate._export_phase(binding, run, "source")
+    assert raised.value is failure
+    assert not list(run.iterdir())
+
+
+@pytest.mark.parametrize("failure", ["disk-full", "missing-commit"])
+def test_archive_failure_blocks_export_without_leaving_files(tmp_path, monkeypatch, failure):
+    binding = _binding(_manifest(), root=_gate_repo(tmp_path))
+    run = tmp_path / "run"
+    run.mkdir()
+
+    def full_disk(**kwargs):
+        raise OSError("disk full")
+
+    if failure == "disk-full":
+        monkeypatch.setattr(dev_gate.tempfile, "TemporaryFile", full_disk)
+    with pytest.raises(dev_gate.GateBlock) as raised:
+        dev_gate._export_phase(binding, run, "source")
+    assert raised.value.code == "candidate_export_failed"
+    if failure == "disk-full":
+        assert "disk full" in raised.value.detail
+    assert not list(run.iterdir())
+
+
+def test_export_does_not_overwrite_or_remove_another_file(tmp_path):
+    binding = dev_gate.capture_candidate_binding(_gate_repo(tmp_path))
+    other = tmp_path / "candidate-source.zip"
+    other.write_bytes(b"keep me")
+    with other.open("rb") as held:
+        dev_gate._export_phase(binding, tmp_path, "source")
+        assert held.read() == b"keep me"
+    assert other.read_bytes() == b"keep me"
 
 
 def test_evidence_validator_rejects_missing_nested_fields() -> None:
@@ -1681,6 +1737,41 @@ def test_cli_exposes_no_skip_dev_gate_surface() -> None:
         )
 
 
+@pytest.mark.parametrize("outcome", ["pass", "block", "error", "disk-full", "interrupt"])
+def test_cli_reports_the_run_folder_even_if_the_gate_stops(tmp_path, monkeypatch, capsys, outcome):
+    repo = _gate_repo(tmp_path)
+    temp = tmp_path / "external"
+    args = build_parser().parse_args(["dev-gate", "--temp-root", str(temp)])
+    monkeypatch.setattr(dev_gate, "discover_repo_root", lambda: repo)
+    monkeypatch.setattr(dev_gate, "reenter_candidate_source", lambda *_: None)
+
+    def checks(*args, **kwargs):
+        if outcome in {"error", "disk-full"}:
+            raise OSError("disk full")
+        if outcome == "interrupt":
+            raise KeyboardInterrupt
+        return ["git-binding", "final-binding"]
+
+    monkeypatch.setattr(dev_gate, "required_check_ids", checks)
+    monkeypatch.setattr(dev_gate, "_requested_minors", lambda *_: ("local", None, []))
+    monkeypatch.setattr(dev_gate, "write_run_evidence", lambda *_: "synthetic")
+    if outcome == "disk-full":
+        monkeypatch.setattr(dev_gate, "write_preflight_block_evidence", checks)
+    if outcome == "block":
+        (repo / "untracked").touch()
+    if outcome == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            cmd_dev_gate(args)
+    else:
+        assert cmd_dev_gate(args) == {"pass": 0, "block": 1, "error": 2, "disk-full": 2}[outcome]
+    folder, = (p for p in temp.glob("agenttalk-dev-gate-*") if p.is_dir())
+    output = capsys.readouterr()
+    if outcome in {"interrupt", "disk-full"}:
+        assert str(folder) in output.err
+    else:
+        assert json.loads(output.out)["run_root"] == str(folder)
+
+
 def test_cli_early_block_emits_normalized_machine_evidence(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1759,6 +1850,9 @@ def test_reentry_executes_committed_export_despite_hidden_worktree_edit(
         if argv[0] == sys.executable:
             committed_runner = Path(kwargs["env"]["PYTHONPATH"]) / "agenttalk" / "dev_gate.py"
             observed["runner"] = committed_runner.read_text(encoding="utf-8")
+            candidate = committed_runner.parents[2]
+            bootstrap = candidate.parent
+            assert list(bootstrap.iterdir()) == [candidate]
             assert argv[1:4] == ["-I", "-c", dev_gate._ISOLATED_SOURCE_LAUNCHER]
             assert Path(argv[4]) == committed_runner.parent.parent
             return SimpleNamespace(returncode=7)

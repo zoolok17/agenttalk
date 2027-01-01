@@ -313,6 +313,20 @@ _EVERY_TURN_RULES = (
 )
 
 
+def withdrawn_by(store, seat: str | None, record: dict) -> str | None:
+    from agenttalk import store as store_module, threads
+    meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
+    if (not seat or record.get("to") != seat or record.get("kind") not in ("task", "review-request", "proposal")
+            or meta.get("broadcast_id") or record.get("broadcast_id") or not meta.get("request_id")):
+        return None
+    try:
+        head = store_module.Message.from_dict(record)
+        log = [head, *store.messages_for(seat, since_id=head.id)]
+        return head.sender if threads.cancelled_request(log, head.kind, head.sender, seat, meta["request_id"]) else None
+    except Exception:  # noqa: BLE001 - advisory: uncertainty preserves the usual turn
+        return None
+
+
 def operator_question_state(store, seat: str | None, record: dict) -> str | None:
     """What an operator-marked question is for ``seat`` now: ``relay``, ``answered``, ``withdrawn`` or None.
 
@@ -378,7 +392,7 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
                          relay_notice: str | None = None,
                          answer_id: str | None = None,
                          review_answer_id: str | None = None,
-                         operator_question: str | None = None,
+                         operator_question: str | None = None, withdrawn_by: str | None = None,
                          reply_by_id: bool = False) -> str:
     """Render one inbound recv_api record into the per-turn prompt string.
 
@@ -503,6 +517,10 @@ def assemble_turn_prompt(record: dict, *, rules: str | None = None,
             _json_block(owed),
             "```",
         ]
+    elif withdrawn_by:
+        out += ["== THIS REQUEST WAS WITHDRAWN ==",
+                f"This request was withdrawn by {pc.line(withdrawn_by)} before your turn. Do not do the work, "
+                "do not send an answer and do not run a check for it. End the turn."]
     elif operator_question in ("answered", "withdrawn") and record.get("kind") == "question" and str(
         _meta.get("dead_letter", "")
     ).lower() != "true":

@@ -155,13 +155,25 @@ def test_response_status_validator_rejects_outside_enum(
 
 # --------------------------------------------- mutation fail-closed (the C1 core)
 
-def test_set_gate_refuses_on_corrupt_state_and_leaves_file_intact(tmp_path: Path) -> None:
+@pytest.mark.parametrize("automatic", [False, True])
+def test_set_gate_refuses_on_corrupt_state_and_leaves_file_intact(tmp_path: Path, automatic: bool) -> None:
     root = _root(tmp_path)
     _gp(root).write_text("{not json", encoding="utf-8")
     with pytest.raises(ValueError, match="refusing to overwrite"):
-        gates.set_gate(root, name="g1", status="red", severity="blocker",
-                       scope="global", actor="alpha", evidence_source="local_command")
+        gates.set_gate(root, name="coverage:release", status="red", severity="blocker", scope="release",
+                       actor="alpha", evidence_source="local_command", automatic_coverage=automatic)
     assert _gp(root).read_text(encoding="utf-8") == "{not json"   # NOT clobbered
+
+
+def test_automatic_coverage_cannot_move_a_check_for_another_profile(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    gates.set_gate(root, name="coverage:change", status="red", severity="blocker", required=True,
+                   scope="change", actor="alpha", evidence_source="local_command")
+    before = _gp(root).read_bytes()
+    with pytest.raises(ValueError, match="Required check 'coverage:change' in 'change' is red"):
+        gates.set_gate(root, name="coverage:change", status="red", severity="blocker", scope="release",
+                       actor="alpha", evidence_source="local_command", automatic_coverage=True)
+    assert _gp(root).read_bytes() == before
 
 
 def test_waive_gate_refuses_on_corrupt_state(tmp_path: Path) -> None:

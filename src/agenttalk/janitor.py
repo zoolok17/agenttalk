@@ -653,7 +653,13 @@ def find_candidates(
                 protected.add(Path(os.path.abspath(entry)))
                 keep(entry)
                 continue
-            if not _matches_any(entry.name, cfg.tmp_families or DEFAULT_TMP_FAMILIES):
+            # The gate's evidence files share the folder prefix. Only report real folders by default.
+            try:
+                gate_folder = (not cfg.tmp_families and entry.name.startswith("agenttalk-dev-gate-")
+                               and not is_link_like(entry) and entry.is_dir())
+            except OSError:  # Older Python can raise when the folder's status is unavailable.
+                continue
+            if not gate_folder and not _matches_any(entry.name, cfg.tmp_families or DEFAULT_TMP_FAMILIES):
                 continue
             if not cfg.tmp_families:
                 protected.add(Path(os.path.abspath(entry)))
@@ -666,7 +672,7 @@ def find_candidates(
             # apparently-old top-level directory would otherwise be
             # deleted. A link or a plain file has no nested tree, so
             # lstat is already correct/complete for those.
-            if is_link_like(entry) or not entry.is_dir():
+            if is_link_like(entry) or (not gate_folder and not entry.is_dir()):
                 try:
                     entry_mtime = os.lstat(entry).st_mtime
                 except OSError:
