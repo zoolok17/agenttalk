@@ -534,8 +534,9 @@ you will run, one per terminal; use real names rather than the default
 
 ```powershell
 agenttalk init --here --agents claude-dev,codex-rev
-agenttalk codex-config --enable   # see "Let Codex call agenttalk" below
 ```
+
+With a Codex agent, read [Let Codex call agenttalk](#let-codex-call-agenttalk) next.
 
 `init --here` is shorthand for `init --path .`; it writes
 `.agenttalk/config.json` with the roster you named.
@@ -582,8 +583,13 @@ runs; don't skip it.
 
 ### Let Codex call agenttalk
 
-Save a copy of `~/.codex/config.toml` first. `agenttalk codex-config --enable` writes a per-project block into Codex's
-own `~/.codex/config.toml`:
+If `~/.codex/config.toml` exists, save a copy first: this command replaces earlier settings for the project.
+
+```powershell
+agenttalk codex-config --enable
+```
+
+It writes a per-project block into Codex's own `~/.codex/config.toml`:
 
 ```toml
 trust_level = "trusted"

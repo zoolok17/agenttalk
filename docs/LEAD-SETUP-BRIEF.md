@@ -761,8 +761,8 @@ also grows with failures and exits. Expected `doctor` warnings for a new team ar
 `heartbeat.<lead>`, `codex_config` (the wizard leaves Codex's settings alone), and these two:
 `scratch_hygiene` because the team folder is not a Git repository, and `operator_facing` while you, the liaison,
 have no fresh heartbeat and no `wait` running. Say what they leave unchecked; any other `scratch_hygiene` or `operator_facing` result is a
-real finding. For `FAIL powershell_host`, read the reason beside it. Only if no host is selected, your human runs the W9 command;
-then run `doctor` again and read any warning.
+real finding. For `FAIL powershell_host`, read the reason beside it. Only if no host is selected, your human runs the W9 command.
+For a damaged choice, follow the printed repair advice. Then run `doctor` again and read any warning.
 
 ### W11. Stopping one seat
 
@@ -1740,8 +1740,8 @@ expected until the points below are dealt with:
   set up here, a continuous Codex wrapper has run here, or doctor could not check the files or the
   markers (an unreadable file or marker is an error, not `N/A`). This brief leaves the supervisor out, so
   a `FAIL` that names only the supervisor can wait. When the team has a Codex agent on Windows,
-  read the reason beside `ERROR` or `FAIL`.
-  Only if no host is selected, your human runs the W9 command; then run `status` again and read any warning.
+  read the reason beside `ERROR` or `FAIL`. Only if no host is selected, your human runs the W9 command. For a damaged
+  choice, follow the printed repair advice. Then repeat the check that failed and read any warning.
 - `FAIL codex_skills` (`7/7 missing`): Codex's skill files are not installed. If Codex is
   not used on this computer, it is harmless. Installing the skills (step 2b) clears it.
 - `warn escalation_target` and `warn task_kind_availability`: they appear because no seat
@@ -1969,9 +1969,9 @@ lessons before work). State these yourself as well:
 
 If you will use **Codex as the lead** (the assistant your human talks to), Codex
 asks permission for each agenttalk command unless the human allows it. Read what
-`agenttalk codex-config --status` says, explain the change, and run
-`agenttalk codex-config --enable` only after your human agrees. Before that, save
-a copy of `~/.codex/config.toml`; Codex documents only the trust setting for a project, so do not count on it never asking.
+`agenttalk codex-config --status` says. If `~/.codex/config.toml` exists, save a copy now. Explain the change and run
+`agenttalk codex-config --enable` only after your human agrees. Codex documents only the trust setting for a project, so
+do not count on it never asking.
 [Let Codex call agenttalk](https://github.com/zoolok17/agenttalk/blob/master/README.md#let-codex-call-agenttalk) says what it writes and how to undo it. Wrapped Codex seats got what they needed from
 the flags in the start script, so this is only for a Codex lead.
 
@@ -2186,7 +2186,8 @@ start_seat reviewer  codex  "$TEAM/seats/reviewer"  --effort high -- "$CODEX_BIN
    `agenttalk --root '<team>' status`. Each started seat should show
    `waiting health=idle_waiting` with `last_seen` a few seconds ago. With a Codex seat on Windows, `status` may also
    print `powershell: ERROR`. Read the reason on its `warning:` line. Only if no host is selected, your human runs the W9 command
-   (PowerShell 7 may be installed already); then run `status` again and read any warning.
+   (PowerShell 7 may be installed already). For a damaged choice, follow the printed repair advice. Then run `status` again
+   and read any warning.
 3. First take anything already waiting for you (step 6's `drain`): a seat you started
    after an earlier failure may already have written to you, and `wait` would return that
    instead. Then send each seat one cheap message to prove it replies (this uses a little
@@ -3160,7 +3161,8 @@ works from a fresh shell; and your human knows how to start, stop and restart.
   counts), and doctor could read all of them; a file or marker it cannot read is an error. The host is
   used by the supervisor and by the hang watchdog of a continuous Codex wrapper. Before you use the
   supervisor, or when the team has a Codex agent on Windows, read the reason beside `ERROR` or `FAIL`.
-  Only if no host is selected, your human runs the W9 command; then run `status` again and read any warning.
+  Only if no host is selected, your human runs the W9 command. For a damaged choice, follow the printed repair advice.
+  Then repeat the check that failed and read any warning.
 - **Fixed after 0.101.1:** the Linux and macOS start problem with a linked environment (step 2a)
   is fixed in 0.102.0, so with that release or a newer one the `--copies` workaround is not needed.
 

@@ -1110,16 +1110,18 @@ removed: the earlier checkout stays, kept in the lane record as a claim
 
 Commit the work first, in the folder that `lane workspace` prints (`git -C <workspace> add -A`, then
 `git -C <workspace> commit`). A staged change or an edit to a tracked file stops delivery. A new file Git does not track
-can be left out even when `deliver` says GO: if `cleanup_pending` follows, move it out of the lane, run `lane deliver`
+can be left out even when `deliver` says GO: if `cleanup pending` follows, move it out of the lane, run `lane deliver`
 again, and deliver it in a new lane. If you committed after delivering (`worktree HEAD changed before teardown`):
 
-1. Run `git -C <workspace> status --porcelain`. Stop if it fails or lists anything, and save those changes first.
+1. Run `git -C <workspace> status --porcelain --ignored --untracked-files=all`. Stop if it fails or lists anything. Save
+   that work outside the lane before retrying.
 2. Run `git -C <workspace> branch keep-work`. If that fails, stop, and use an unused name instead, here and below.
 3. Run `git -C <workspace> rev-parse keep-work HEAD`. Stop unless it works and prints the same number twice.
 4. Run `git -C <workspace> reset --keep <id>`, with the number after `@` in the first `delivered` line. Stop on an error.
 5. Run `lane deliver` again.
-6. Once the first delivery is merged, run `git -C <new-workspace> cherry-pick keep-work` (one saved commit) in a new lane.
-   Stop on a conflict; otherwise check the lane and deliver it.
+6. Once the first delivery is merged, create a new lane from the updated branch. Run
+   `git -C <new-workspace> cherry-pick keep-work` there (one saved commit). Stop on any error; otherwise check the lane and
+   deliver it.
 
 Deliver:
 

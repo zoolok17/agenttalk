@@ -902,18 +902,24 @@ agenttalk domain show docs
 ```
 
 A lane is a scoped assignment tied to a domain, base SHA, target ref, and path
-set. By default, `lane assign` provisions an isolated Git worktree.
+set. By default, `lane assign` provisions an isolated Git worktree. Replace `main` with your branch's name
+(`git branch --show-current`):
 
 ```powershell
 agenttalk lane assign --id docs-manual --from codex-lead --assignee codex-dev --domain docs --base main --target main --path docs
 agenttalk lane workspace --id docs-manual
+```
+
+**Do the work and commit it in the lane folder first** (`lane workspace` prints where it is). A staged change or an edit to
+a tracked file stops delivery. A new file Git does not track can be left out even when delivery says GO. Then:
+
+```powershell
 agenttalk lane check --id docs-manual
 agenttalk lane deliver --id docs-manual --from codex-dev
 ```
 
-Replace `main` with your branch's name (`git branch --show-current`). **Before you run `lane deliver`**, commit the work
-in the lane folder. A staged change or an edit to a tracked file stops delivery. A new file Git does not track can be left
-out even when `deliver` says GO: if `cleanup_pending` follows, move it out, run `lane deliver` again and use a new lane.
+If delivery says `cleanup pending` because of a new file, move it outside the lane before retrying and deliver it in a new
+lane.
 
 Release-class lanes require the provisioned worktree. `--no-worktree` is only
 valid with `--advisory` plus a recorded reason; that audit record does not prove
