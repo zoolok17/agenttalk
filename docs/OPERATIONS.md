@@ -1285,7 +1285,7 @@ Since 0.115.0, an interrupted write on Windows can leave a `.recover` copy. Use 
 1. **Before the backup command:**
    - Save lane work separately first. Backup skips the usual `.worktrees` folder but can include lane files kept inside `.agenttalk`.
    - Run `prune --invalid --dry-run` before backup and after restore. A clean result means the live `.json` files in `messages/` passed validation. It cannot tell you whether a message is missing, an archived message is damaged or unsigned text has changed. If it lists a file, see [A message file is damaged](#a-message-file-is-damaged) and keep your older backups.
-   - Check that `AGENTTALK_RECOVERY_DIR`, if set, points outside the project. If it does not, **stop** and change it. Deleting the store also deletes backups inside it. Check the printed `destination` before any cleanup. After a backup inside `.agenttalk`, later ones can fail (Windows: `WinError 206`) even with the setting fixed: first move that backup folder out of `.agenttalk`.
+   - Check that `AGENTTALK_RECOVERY_DIR`, if set, points outside the project. If it does not, **stop** and change it. Deleting the store also deletes backups inside it. Check the printed `destination` before any cleanup. Was a backup ever made inside `.agenttalk`? Every later backup then also copies that folder, and can fail with a 'too long' error on Windows. Move the folder out of `.agenttalk` first.
 
    Then run the store backup, especially before upgrades or cleanup:
 
