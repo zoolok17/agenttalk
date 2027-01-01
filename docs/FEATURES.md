@@ -2,7 +2,7 @@
 
 This page lists agenttalk's features in plain words: what it does today (Part 1) and what the team plans to build (Part 2). The [roadmap](https://github.com/zoolok17/agenttalk/blob/master/docs/ROADMAP.md) holds the detail: the order of the work, who builds it, and why.
 
-**Which version this describes.** Part 1 describes release 0.114.0, from 2027-01-18; the [change log](https://github.com/zoolok17/agenttalk/blob/master/CHANGELOG.md) lists every change.
+**Which version this describes.** Part 1 describes release 0.115.0, from 2027-01-25; the [change log](https://github.com/zoolok17/agenttalk/blob/master/CHANGELOG.md) lists every change.
 
 **Upgrading.** Upgrade everyone using the project together: every assistant and program. An assistant on an older version still has the faults that the newer one repairs. Never run a version older than 0.108.0 on a project that 0.108.0 or later has opened. To go back, restore the backup made before upgrading; what was written since then is lost. The steps are in [operations](https://github.com/zoolok17/agenttalk/blob/master/docs/OPERATIONS.md).
 

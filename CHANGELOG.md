@@ -10,6 +10,91 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.115.0] - 2027-01-25
+
+### Added
+
+- **The turn log can now show how many tokens a Codex turn used (#157).** Before, only Claude turns
+  showed counts. A missing count means unknown, not zero. If you continue a conversation after
+  restarting the wrapper or after a timer turn, the first message has no count. It gives the wrapper
+  a new starting point. If you already use the turn log, you need to change nothing. To turn it on,
+  use `agenttalk wrap --loop --turn-events`.
+
+- **A task can ask for a fresh conversation: `agenttalk task --fresh` (#475).** The receiving agent starts a new
+  conversation right before exactly that task. If that cannot be done for certain, the task waits and the wrapper tries to tell
+  you; you do not send it again. If you cancel a waiting task, it is skipped and no new conversation starts. It needs a wrapped
+  agent on agenttalk 0.115.0 or later.
+
+### Changed
+
+- **Upgrade everyone together, restart the wrappers and update the lead skills.** Save your edits before running `agenttalk install-skills --force`. Start a new session. `task --fresh` needs a receiving wrapper on 0.115.0 or later. Before going back to 0.114.0, check for waiting tasks and review requests. Save unsent drafts and any `.recover` copies. Read “Roll a runtime or release back” in `docs/OPERATIONS.md`.
+
+- **The lead guides now say what a lead checks after a restart (#695).** A restarted lead reads back over the time it was
+  away, including messages it had read but not acted on, starting at its last full check when that is earlier. It names
+  what it could not check, and the first pass has an end.
+
+### Fixed
+
+- **A code scan that recognises your code but can read none of it no longer says "complete" (#496).**
+  Before this, `agenttalk comprehension scan` on a Python project ended with `complete` although it had read nothing,
+  because only Java is understood. Such a run now says `degraded`, and scan, status and report add one plain line
+  saying why. It happens only when no Java file was read and the project has source files in another language from a
+  fixed list. A Java project with a few Python scripts stays `complete`. The command still exits 0.
+  For new scans, `status` and `report` also show how many source files were read (`supported_source_files_parsed`).
+  One limit: for most languages only the file name is looked at, so a Qt translation (`.ts`) or a FreeMind mind map
+  (`.mm`) counts as code. A project with only such files and no code is also reported as `degraded`.
+
+- **A refusal no longer calls the wrong folder your checkout (#808).** When the check for hidden changes could not find
+  the top folder of a checkout, its advice named the folder it had looked at as the "Checkout folder". Now it says
+  "Folder checked".
+
+- **A second try of a delivery no longer rejects a valid result (#852).** Before, when a lane (one seat's work area) had
+  its folder saved as `{ROOT}/...`, a retry started from another folder read it from the wrong place and set the result
+  aside. A first delivery failed the same way. Now the path is read from the team's folder.
+
+- **A test now catches more ways of building a seat file's name by hand (#877).** The test that keeps every such name in
+  one place missed 77 spellings. This changes tests only; nothing changes in how agenttalk behaves.
+
+- **A damaged stored review requirement now gives a plain refusal (#888).** Before, the command ended in an internal
+  error or reported missing evidence. Now it names the damaged entry, says to
+  restore that record from a backup first, and warns what is lost if you move it aside instead. The damaged record is not
+  changed. A new attempt that was refused can leave an unfinished record that keeps its number: after restoring the
+  original, try again under a new number.
+
+- **One failed start of an acceptance no longer blocks every later one (#898).** Before, a start that stopped half way
+  left an unfinished record behind, and every later start was refused, also for another project. Now such a record is
+  passed over when agenttalk can verify that it was only an unfinished start, with no findings or answers of its own.
+  A damaged record still blocks.
+
+- **A removal that stopped half way is no longer reported as "kept" (#943).** Before, the cleanup command could say a
+  folder was kept and not checked, although part of it was already deleted. Now it says the removal started and stopped.
+  A removal that completed stays reported as removed, even when releasing its lock failed afterwards.
+
+- **A closed error stream no longer changes the exit code when the stream hides its file number but still gives access
+  to the stream below its buffer (#1054).** Before, such a program ended with code 120 instead of its own code. A stream
+  with nothing usable below its buffer still receives its lines, but can still end with 120 when its reader has gone.
+
+- **Claude tasks and review requests now wait through connection trouble (#1297).** A continuous connection outage allows at most three starts, at 0, 15 and 75 minutes; other failures keep their own retry rules. Work already saved in files stays in place, and an order that still fails is set aside with a notice. If agenttalk cannot read whether an answer was already sent, it may start the order again within those three starts. If it cannot save the number of starts, restarting the wrapper begins the count again; when the wait cannot be saved, an order can get more than three starts, also without a restart; a failed save no longer makes the lead get the same waiting notice again and again. A later, separate outage of the same order counts on from the earlier one, so it can get fewer than three starts.
+
+- **A stopped write in the Codex sandbox on Windows now leaves a way to recover the lane list or team settings (#1384).**
+  Before, a write that stopped part-way could leave the only copy unreadable. Now agenttalk saves a complete copy
+  before writing directly into either file. If the original is damaged when it is read later and the
+  copy passes the usual checks, the error tells you where to find it. The copy can be old: check that it has the changes
+  you want before copying it over the original. The operations guide shows how ("Recover team settings or lanes").
+
+- **Lessons no longer disappear from the search without a word after an area's description changes (#1388).**
+  A lesson stored under an area that was described differently later still counts as out of date until somebody
+  looks at it. What is new: `knowledge search` now says how many matching lessons it left out for that reason and
+  how to see or confirm them, `knowledge pack list` says how many of a pack's lessons are out of date, and loading
+  a pack again brings its own untouched lessons back. Lessons your team changed, confirmed or retired stay as they
+  are.
+
+- **Close open now says unknown when the worktree state cannot be checked (#1392).**
+
+- **Damaged conversation and message-attempt files no longer stop an agent (#1393).** When a conversation file cannot be read at startup, agenttalk names it and explains why a new conversation begins.
+
+- **The needs-you list now warns when a message file cannot be opened, because the list may then be incomplete (#1394).** A damaged file that opens gives no such warning; `agenttalk status` reports it as INVALID. Other cards remain visible after a partial reading, and the pages keep showing cards while team settings cannot be read; the old page no longer leaves “All clear” showing when the list gets too old.
+
 ## [0.114.0] - 2027-01-18
 
 ### Added

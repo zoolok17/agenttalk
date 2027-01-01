@@ -1,5 +1,5 @@
 ---
-reviewed-against: "0.114"
+reviewed-against: "0.115"
 ---
 
 # Project profile: the format and the rules for using it

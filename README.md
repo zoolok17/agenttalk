@@ -162,7 +162,7 @@ assistant that talks to you.
 
 ## Get started
 
-New here? Give your assistant [`docs/LEAD-SETUP-BRIEF.md`](https://github.com/zoolok17/agenttalk/blob/v0.114.0/docs/LEAD-SETUP-BRIEF.md) and ask it to set up
+New here? Give your assistant [`docs/LEAD-SETUP-BRIEF.md`](https://github.com/zoolok17/agenttalk/blob/v0.115.0/docs/LEAD-SETUP-BRIEF.md) and ask it to set up
 agenttalk: it sets up a first team without the supervisor and tells you what only a person can decide.
 Once agenttalk is installed, the brief and the other guides for leads are on your machine too. After the steps below, which set `AGENTTALK_PY`,
 `& $env:AGENTTALK_PY -I -m agenttalk doctor` in PowerShell, or `"$AGENTTALK_PY" -I -m agenttalk doctor` on Linux and macOS, prints the installed `module path`, and the brief is `docs/LEAD-SETUP-BRIEF.md` under it.
@@ -179,7 +179,7 @@ Windows (PowerShell):
 ```powershell
 python -m venv agenttalk-env
 $env:AGENTTALK_PY = (Resolve-Path .\agenttalk-env\Scripts\python.exe).Path
-& $env:AGENTTALK_PY -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.114.0"
+& $env:AGENTTALK_PY -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.115.0"
 & $env:AGENTTALK_PY -I -m agenttalk install-skills
 ```
 
@@ -194,7 +194,7 @@ On Debian or Ubuntu, install the venv package first: `sudo apt install python3-v
 ```sh
 python3 -m venv agenttalk-env
 export AGENTTALK_PY="$(pwd)/agenttalk-env/bin/python"
-"$AGENTTALK_PY" -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.114.0"
+"$AGENTTALK_PY" -m pip install "git+https://github.com/zoolok17/agenttalk.git@v0.115.0"
 "$AGENTTALK_PY" -I -m agenttalk install-skills
 ```
 
@@ -240,7 +240,7 @@ to set up, repair or change an existing team, follow the brief's manual route (s
 of Claude Code and Codex, the wizard proposes a team of that one assistant.
 
 To work on a project you already have, ask your assistant to run the project-setup wizard: it follows
-[`docs/PROJECT-SETUP-WIZARD.md`](https://github.com/zoolok17/agenttalk/blob/v0.114.0/docs/PROJECT-SETUP-WIZARD.md)
+[`docs/PROJECT-SETUP-WIZARD.md`](https://github.com/zoolok17/agenttalk/blob/v0.115.0/docs/PROJECT-SETUP-WIZARD.md)
 (once agenttalk is installed, under the `module path` that `doctor` prints, like the brief). It reads the code, drafts a
 short map of how the project is organised, has a second reader check it, and asks you to confirm each row. For a new
 project it asks how you want the code arranged and, once you confirm, writes a small Java starter (it needs a JDK 17 or
@@ -495,7 +495,7 @@ Follow [Get started](#get-started) to create a private Python environment and in
 Use that same Python in every terminal. The examples below shorten the command to `agenttalk`; write
 `& $env:AGENTTALK_PY -I -m agenttalk` in PowerShell or `"$AGENTTALK_PY" -I -m agenttalk` on Linux and macOS.
 
-The install command pins a released tag (`@v0.114.0` in Get started), rather than a branch: commands and the message
+The install command pins a released tag (`@v0.115.0` in Get started), rather than a branch: commands and the message
 format can change between releases, and a tag keeps every agent in a project on the same version.
 
 The `install-skills` command installs the skills, the instructions each agent CLI
@@ -1712,13 +1712,20 @@ switch controls it together with the usage-limit park above.
   "What counts" below). The first such failure starts the same cool-down as "throttled". When the
   allowance is back, the seat does the waiting message by itself, up to 60 minutes later; nobody has to
   send it again.
-- **The provider cannot be reached, or has a server error** (Claude only, and only for a question the
-  wrapper checks an answer for, under the commit-gate policy). This covers a server error from 500 to
+- **Claude questions that require a checked answer.** This covers a server error from 500 to
   599, 529 included, and a lost connection that Claude reports. The question stays waiting and is tried
   again after 15, 30 and then every 60 minutes. A lost connection is waited for at most two hours from
   the first failure, because a wrong address or broken DNS looks the same. Then one more try is made,
   and if the connection still fails, the failure is handled as any other. Codex connection errors are
   not covered.
+- **Claude tasks and review requests.** If Claude reports a lost connection, the listening wrapper
+  waits 15 minutes after the first failure and 60 after the second. It keeps work saved in files.
+  If the connection still fails on the third start or on a try at or after the two-hour limit,
+  the wrapper sets the order aside and tries to tell the liaison, or else the only lead. It sends
+  no notice to itself. It checks for a withdrawal or a final answer before retrying or giving up.
+  If it cannot read the answer history, work can repeat.
+  Another outage on the same order uses the remaining tries. A failed save of the wait can allow
+  more than three starts, even without a restart. Other failures keep their own rules.
 
 **What you will notice**
 
@@ -1738,13 +1745,14 @@ switch controls it together with the usage-limit park above.
 - The liaison (your operator-facing agent), or else the only lead, gets one notice when a message starts
   cooling down, and one more each time the kind changes, in plain words. Not one per try. Its subject is
   "provider-wait park notice" (a proven usage limit keeps "usage-limit park notice"), and it names only the
-  saved next try, never a schedule after it. For a server error or a lost connection, the wrapper first
-  tries to send this notice on the third failed try.
+  saved next try, never a schedule after it. For a checked question during an outage, the wrapper
+  first tries to send this notice on the third failed try. For a task or review request that loses
+  its connection, the wrapper tries to send a notice when it sets the order aside.
 
 **What the seat does by itself**
 
-- It tries again at the saved time: 15 minutes after the first failure, then 30, then every 60. Each
-  saved time is used once.
+- Each saved time is used once. The usual waits are 15 minutes, then 30, then 60 each time.
+  A Claude task or review request with a lost connection skips the 30-minute step.
 - **A restart does not make it try sooner.** The saved time wins, so a restarting wrapper cannot hammer
   a busy provider. A saved time that is missing, malformed or already used, or that lies further ahead
   than any wait the schedule sets (for example after a clock change), is replaced once and not tried at
@@ -1773,7 +1781,8 @@ decides anything, and `allowed_warning` is harmless on its own. For a Codex seat
 is Codex's own final error, and only when its whole text is one of the sentences below. An error that quotes
 one of them, or adds anything to it, is handled as any failure. A usage limit that the stream proves (the
 park above) is decided first and is unchanged. For a checked Claude question (above), an error result with a
-status from 500 to 599, or a lost connection, counts too.
+status from 500 to 599 counts too. For that question, a task or a review request, the connection
+wait requires a Claude result with `is_error` true and `api_error` set to `connection_failed`.
 
 The whole text must be "You've hit your usage limit.", either alone or followed by exactly one of these:
 
@@ -1831,7 +1840,8 @@ Capital letters count; the apostrophe may be straight or curly.
 
 **Technical detail.** New fields in the message's attempt record (added only, none renamed): `park_kind`
 (`overloaded`, `throttled`, `outage` or `sign_in`; absent means a usage limit), `cooldown_step`, `soft_run`,
-`park_rev`, `park_detail`. The next try is the record's `wake_epoch`, written only by
+`park_rev`, `park_detail`. For tasks and review requests, `connection_failures` counts saved connection
+failures. The next try is the record's `wake_epoch`, written only by
 `usage_park.arm_cooldown_wake`. `park_rev` goes up on a new park and on every change of kind, and is what
 the attention card is bound to (never the next-try time); it is absent on a history that only ever held a
 usage limit.
@@ -2150,7 +2160,7 @@ automation to depend on):
 
 agenttalk follows [Semantic Versioning](https://semver.org/) and keeps
 a [Keep a Changelog](https://keepachangelog.com/)-formatted
-`CHANGELOG.md`. Install a specific tag (`@v0.114.0`, or whatever the
+`CHANGELOG.md`. Install a specific tag (`@v0.115.0`, or whatever the
 current release is) rather than a branch, since the CLI surface and
 message schema can change between releases. `agenttalk dev-gate
 --profile release` is the release-evidence gate itself: it builds the
