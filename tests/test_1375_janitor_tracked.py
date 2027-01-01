@@ -13,7 +13,8 @@ from test_janitor import _git, _init_repo
 def _configure(project):
     (project / ".agenttalk").mkdir(parents=True)
     settings = {"root": str(project.parent / "scratch"), "tmp_root": str(project.parent / "temp"),
-                "keep_days": 0, "tmp_keep_days": 0, "tmp_families": ["agenttalk-probe-*"]}
+                "keep_days": 0, "tmp_keep_days": 0, "tmp_families": ["agenttalk-probe-*"],
+                "repo_file_families": [".review-*.md"]}  # #1418: no longer a standard name
     (project / ".agenttalk/config.json").write_text(json.dumps({"scratch": settings}), encoding="utf-8")
 
 

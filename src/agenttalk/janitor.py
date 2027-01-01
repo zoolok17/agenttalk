@@ -56,12 +56,10 @@ from .scratch import _read_scratch_config, default_scratch_root, resolve_keep_da
 
 DEFAULT_REPO_DIR_FAMILIES = [
     ".review-*", ".pytest-*", ".pytest_cache", ".subreview-*", ".gw-*",
-    ".probe-*", "probe-*", "gateway-*", ".qa-*", ".codex-tmp-*",
-    ".codex-review-tmp", ".tmp_pytest*", ".task*-*",
+    ".probe-*", ".qa-*", ".codex-tmp-*", ".codex-review-tmp", ".tmp_pytest*", ".task*-*",
 ]
 DEFAULT_REPO_FILE_FAMILIES = [
-    ".review-*.tar", ".review-*.zip", ".review-*.md", ".agenttalk-*.txt",
-    ".agenttalk-*.md", ".coverage",
+    ".review-*.tar", ".review-*.zip", ".coverage",
 ]
 # Narrower than the repo-root families on purpose: the OS temp root is
 # shared with every OTHER program on the machine, so a family here must be
@@ -946,6 +944,20 @@ def _could_not_check(exc: Exception) -> str:
     return f"could not check ({type(exc).__name__}): {_one_line(_exception_text(exc))}"
 
 
+def _why_listed(c: Candidate, cfg: JanitorConfig) -> str:
+    """Why the preview lists `c` for removal, in plain words."""
+    if c.reason == "worktrees-dir":
+        return "a folder under .worktrees/"
+    if c.reason == "scratch-stale":
+        return "an old task folder in the scratch root"
+    names = [cfg.repo_dir_families, cfg.repo_file_families]
+    if c.reason == "repo-file":  # a file was matched by the file names, which `.review-*` of the folders overlaps
+        names.reverse()
+    families = cfg.tmp_families if c.reason == "tmp" else names[0] + names[1]
+    name = next((p for p in families if fnmatch.fnmatchcase(c.path.name, p)), c.path.name)  # never crash a report
+    return f"an old temporary item, name {name}" if c.reason == "tmp" else f"leftover name {name}"
+
+
 def format_report(report: JanitorReport, cfg: JanitorConfig, *, apply: bool) -> str:
     if report.registered_worktrees is None:
         # An unknown list is never printed as a count: not 0, not the best-effort reader's number.
@@ -955,10 +967,12 @@ def format_report(report: JanitorReport, cfg: JanitorConfig, *, apply: bool) -> 
             registered_text, dirty_text = f"unknown ({report.registered_unknown})", "unknown"
     else:
         registered_text, dirty_text = str(len(report.registered_worktrees)), str(len(report.dirty_worktrees))
+    held = {*report.in_use, *report.failed_candidates}
+    removals = [c for c in sorted(report.candidates, key=lambda c: c.mtime) if c.path not in held]
     lines = [
         f"agenttalk janitor  repo={cfg.repo}  tmp={cfg.tmp_root}  "
         f"scratch={cfg.scratch_root}  mode={'APPLY' if apply else 'REPORT'}",
-        f"candidates: {len(report.candidates)}   registered worktrees: {registered_text}",
+        f"candidates: {len(removals)}   registered worktrees: {registered_text}",
         f"dirty registered worktrees: {dirty_text}",
     ]
     if report.registered_worktrees is None and report.registered_unknown != NOT_CHECKED:
@@ -986,15 +1000,11 @@ def format_report(report: JanitorReport, cfg: JanitorConfig, *, apply: bool) -> 
         return [f"  KEPT {w}: {report.check_failures[w]}" for w in new]
 
     if not apply:
-        removals, protected = [], []
-        for c in sorted(report.candidates, key=lambda c: c.mtime):
-            if c.path in report.in_use or c.path in report.failed_candidates:
-                protected.extend(kept(c))
-            else:
-                removals.append(c)
+        protected = [line for c in sorted(report.candidates, key=lambda c: c.mtime) if c.path in held
+                     for line in kept(c)]
         for c in removals[:15]:
             when = datetime.datetime.fromtimestamp(c.mtime).strftime("%Y-%m-%d")
-            lines.append(f"  {when} {c.path}")
+            lines.append(f"  {when} {c.path}  ({_why_listed(c, cfg)})")
         if len(removals) > 15:
             action = "marked for removal" if report.registered_worktrees is not None else "kept without checking"
             lines.append(f"  ... and {len(removals) - 15} more {action}")
@@ -1012,8 +1022,8 @@ def format_report(report: JanitorReport, cfg: JanitorConfig, *, apply: bool) -> 
     lines += [f"  KEPT {w}: {why}" for w, why in report.check_failures.items() if w not in shown]  # apply: all
     lines.append(f"could not check: {len(report.check_failures)}")
     if not apply:
-        lines.append("re-run with --apply to preserve dirty removal candidates as WIP commits, "
-                      "delete, and prune.")
+        lines.append("re-run with --apply to delete and prune. Changes in a checkout are saved as a commit first; "
+                     "any other file or folder listed is deleted without a copy.")
     return "\n".join(store_mod.report_line(line) for line in lines)
 
 

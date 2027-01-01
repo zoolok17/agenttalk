@@ -272,7 +272,7 @@ def tree(tmp_path):
     # --- repo-root scratch families -------------------------------------
     (repo / ".review-abc123").mkdir()
     (repo / ".review-abc123" / "x.txt").write_text("x", encoding="utf-8")
-    (repo / ".review-notes.md").write_text("notes", encoding="utf-8")
+    (repo / ".review-notes.zip").write_text("notes", encoding="utf-8")
     # Never removed regardless of family match.
     (repo / "docs").mkdir()
     (repo / "docs" / "keep.md").write_text("keep", encoding="utf-8")
@@ -360,7 +360,7 @@ def test_report_finds_repo_root_candidates(tree):
     assert errors == []
     paths = {c.path for c in candidates}
     assert (tree["repo"] / ".review-abc123") in paths
-    assert (tree["repo"] / ".review-notes.md") in paths
+    assert (tree["repo"] / ".review-notes.zip") in paths
     assert (tree["repo"] / "docs") not in paths
 
 
@@ -552,7 +552,7 @@ def test_apply_removes_only_allow_listed_paths(tree):
     report = janitor.build_report(tree["cfg"])
     janitor.apply(tree["cfg"], report)
     assert not (tree["repo"] / ".review-abc123").exists()
-    assert not (tree["repo"] / ".review-notes.md").exists()
+    assert not (tree["repo"] / ".review-notes.zip").exists()
     assert (tree["repo"] / "docs" / "keep.md").exists()
     assert (tree["repo"] / "tracked.txt").exists()
 

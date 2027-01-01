@@ -2180,7 +2180,7 @@ def test_walk_every_report_line_kind_through_one_helper(tmp_path, monkeypatch):
     name = "name\nline\r\x1b[31m"
     path = tmp_path / name
     cfg = types.SimpleNamespace(repo=path, tmp_root=path / "tmp", scratch_root=path / "scratch",
-                                invalid_tmp_families=False)
+                                invalid_tmp_families=False, repo_dir_families=["*"], repo_file_families=[])
     outputs = set()
     real_line = getattr(store_mod, "report_line", str)
 

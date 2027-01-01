@@ -2074,8 +2074,15 @@ background “free space” job.
    & $ToolPy -I -m agenttalk --root $Project janitor
    ```
 
-   It lists allowed scratch-name families, `.worktrees` candidates, age-gated
-   temporary directories, stale scratch task trees and dirty registered worktrees.
+   It lists leftover names at the top of the project, `.worktrees` candidates, age-gated
+   temporary directories, stale scratch task trees and dirty registered worktrees, each with why it is listed.
+   The standard leftover names (case matters) are, for folders, `.review-*`, `.pytest-*`, `.pytest_cache`,
+   `.subreview-*`, `.gw-*`, `.probe-*`, `.qa-*`, `.codex-tmp-*`, `.codex-review-tmp`, `.tmp_pytest*` and
+   `.task*-*`; for files, `.review-*.tar`, `.review-*.zip` and `.coverage`; for links, both. **A listed file or
+   folder that is not a checkout is deleted without a copy**, so move your own things with such names first.
+   To change the names, set `repo_dir_families` or `repo_file_families` in the `scratch` object of
+   `.agenttalk/config.json`; your list replaces the standard one, so repeat the names that you want to keep using.
+   By default nothing in the temporary folder is removed; set `scratch.tmp_families` to allow it.
    Scratch age uses the newest nested file, not just the directory timestamp.
    Read `FAILED to list` and keep/refusal reasons too: incomplete discovery is not
    proof that nothing remains. A shared scratch root can include other seats' work.
