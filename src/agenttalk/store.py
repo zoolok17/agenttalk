@@ -7370,7 +7370,7 @@ class Store:
             try:
                 with os.scandir(self.compacted_dir) as it:
                     ns = {e.name for e in it if task_id not in order["messages"] or e.is_file(follow_symlinks=False)}
-            except FileNotFoundError:
+            except OSError:
                 ns = set()
             old = {p["id"] for p in missing if task_id in order["messages"]
                    and order["messages"][p["id"]] < order["messages"][task_id] and f'{p["id"]}.json' in ns}

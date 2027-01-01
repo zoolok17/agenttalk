@@ -241,3 +241,16 @@ def test_finish_reads_archive_once(draft_store, monkeypatch):
         unsent_drafts.finish(store, "builder", draft, digest, "aaaaaaaaaaaa", delivered=True, clean=True) == "ignored"
     )
     assert len(visits) == 1
+
+
+def test_a_plain_file_in_place_of_the_archive_folder_finds_nothing_and_does_not_stop(tmp_path):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    message = store.send(sender="alpha", recipient="beta", body="one")
+    (store.messages_dir / f"{message.id}.json").unlink()
+    if store.compacted_dir.exists():
+        store.compacted_dir.rmdir()
+    store.compacted_dir.parent.mkdir(parents=True, exist_ok=True)
+    store.compacted_dir.write_bytes(b"not a folder")
+    _, problems = store.validated_messages_with_problems(archived=True, task_id=message.id)
+    assert [p["id"] for p in problems] == [message.id]
