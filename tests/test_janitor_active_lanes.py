@@ -540,7 +540,7 @@ def test_a_checkout_that_appears_under_an_empty_candidate_is_kept_whatever_the_f
     reported as FAILED): a failed listing is never read as "no checkout". (When the report's own listing failed, every
     candidate is kept before this point; see the tests of an unknown list.)"""
     repo, wt, cfg = estate
-    parent = repo / ".probe-parent"
+    parent = repo / ".review-parent"
     parent.mkdir()
     real_git = janitor._run_git_checked
 
@@ -577,7 +577,7 @@ def test_every_candidate_is_kept_and_reported_as_failed_when_git_cannot_list_che
     """With no list of checkouts from Git, nothing can show that a candidate holds none at the delete, so none is
     removed."""
     repo, wt, cfg = estate
-    folder = repo / ".probe-folder"
+    folder = repo / ".review-folder"
     folder.mkdir()
     (folder / "note.txt").write_text("x")
     real_git = janitor._run_git_checked
@@ -611,7 +611,7 @@ def test_the_failed_list_never_tells_the_person_to_remove_a_folder_that_was_not_
     """A folder kept because Git could not list its checkouts may hold a live one: the report must not say to remove it
     by hand, which would skip the check that could not be made. Each is named with what to do instead."""
     repo, wt, cfg = estate
-    folders = [repo / ".probe-first", repo / ".probe-second"]
+    folders = [repo / ".review-first", repo / ".review-second"]
     for folder in folders:
         folder.mkdir()
     listing_fails(monkeypatch)
@@ -629,7 +629,7 @@ def test_mixed_failures_advise_removal_only_for_the_candidates_that_were_checked
     """One candidate could not be checked, another was checked and its delete failed: the old advice stays for the
     second one only, and the first one is never listed under it."""
     repo, wt, cfg = estate
-    unchecked, failed_delete = repo / ".probe-unchecked", repo / ".probe-failed"
+    unchecked, failed_delete = repo / ".review-unchecked", repo / ".review-failed"
     for folder in (unchecked, failed_delete):
         folder.mkdir()
     report = janitor.build_report(cfg)
@@ -657,8 +657,8 @@ def test_mixed_failures_advise_removal_only_for_the_candidates_that_were_checked
         old: lines[old + 1 : new] if old < new else lines[old + 1 :],
         new: lines[new + 1 : old] if new < old else lines[new + 1 :],
     }
-    assert ".probe-failed" in "\n".join(section[old]) and ".probe-unchecked" not in "\n".join(section[old]), text
-    assert ".probe-unchecked" in "\n".join(section[new]) and ".probe-failed" not in "\n".join(section[new]), text
+    assert ".review-failed" in "\n".join(section[old]) and ".review-unchecked" not in "\n".join(section[old]), text
+    assert ".review-unchecked" in "\n".join(section[new]) and ".review-failed" not in "\n".join(section[new]), text
     assert unchecked.exists() and report.apply_failed
 
 
@@ -681,7 +681,7 @@ def test_a_candidate_whose_identity_changed_is_never_advised_for_removal_by_hand
     """The path changed after discovery (or between the checks and the delete): its checkout and use were not
     established for what is there now, so it is listed as not checked, never under "remove it yourself"."""
     repo, wt, cfg = estate
-    folder = repo / ".probe-swapped"
+    folder = repo / ".review-swapped"
     folder.mkdir()
     report = janitor.build_report(cfg)
     assert any(c.path == folder for c in report.candidates)
@@ -708,13 +708,13 @@ def test_a_candidate_whose_identity_changed_is_never_advised_for_removal_by_hand
     assert report.apply_failed, text
     assert "remove it yourself" not in text and "Look at each one" not in text, text
     (heading,) = [h for h in found if "do not remove them by hand" in h]
-    assert any(".probe-swapped" in line for line in found[heading]), text
+    assert any(".review-swapped" in line for line in found[heading]), text
 
 
 def test_a_candidate_whose_delete_failed_still_gets_the_old_advice(estate, monkeypatch):
     """The checks completed and only the delete failed: the folder was checked, so the old advice is right for it."""
     repo, wt, cfg = estate
-    folder = repo / ".probe-failed"
+    folder = repo / ".review-failed"
     folder.mkdir()
     report = janitor.build_report(cfg)
     monkeypatch.setattr(janitor, "remove_plainly", lambda path: ("FAILED", "injected delete failure"))
@@ -723,7 +723,7 @@ def test_a_candidate_whose_delete_failed_still_gets_the_old_advice(estate, monke
 
     found = sections(text)
     (heading,) = [h for h in found if "remove it yourself" in h]
-    assert any(".probe-failed" in line for line in found[heading]), text
+    assert any(".review-failed" in line for line in found[heading]), text
     assert not [h for h in found if "do not remove them by hand" in h], text
 
 
@@ -751,7 +751,7 @@ def test_a_late_checkout_with_a_non_ascii_name_keeps_the_candidate_and_its_unsav
     folder after the report was not seen and was deleted with its unsaved files (data loss). The listing is read as
     bytes, with NUL record boundaries, and compared as the paths Git wrote."""
     repo, wt, cfg = estate
-    parent = repo / ".probe-parent"
+    parent = repo / ".review-parent"
     parent.mkdir()
     report = janitor.build_report(cfg)
     assert any(c.path == parent for c in report.candidates)
@@ -788,7 +788,7 @@ def test_a_late_checkout_with_a_non_ascii_name_keeps_the_candidate_and_its_unsav
 )
 def test_an_inventory_that_cannot_be_read_reliably_keeps_the_candidate_as_not_checked(estate, monkeypatch, answer):
     repo, wt, cfg = estate
-    folder = repo / ".probe-unreadable"
+    folder = repo / ".review-unreadable"
     folder.mkdir()
     report = janitor.build_report(cfg)
     real_git = janitor._run_git_checked
@@ -805,7 +805,7 @@ def test_an_inventory_that_cannot_be_read_reliably_keeps_the_candidate_as_not_ch
     assert folder.is_dir() and report.apply_failed, text
     found = sections(text)
     (heading,) = [h for h in found if "do not remove them by hand" in h]
-    assert any(".probe-unreadable" in line for line in found[heading]), text
+    assert any(".review-unreadable" in line for line in found[heading]), text
     assert "could not list the registered checkouts" in text and "then run the sweep again" in text, text
 
 
@@ -891,7 +891,7 @@ def test_a_listing_cut_short_never_lets_a_late_checkout_be_deleted(estate, monke
     output ends with two NULs (Git's own output: a locked worktree's last field is `locked`, then NUL NUL). A successful
     answer cut anywhere before that is incomplete: a checkout registered after the report may be in the missing part."""
     repo, wt, cfg = estate
-    parent = repo / ".probe-truncated"
+    parent = repo / ".review-truncated"
     parent.mkdir()
     report = janitor.build_report(cfg)
     lane = parent / "café"
@@ -914,7 +914,7 @@ def test_a_listing_cut_short_never_lets_a_late_checkout_be_deleted(estate, monke
     assert report.apply_failed and "removed: 1" not in text, text
     found = sections(text)
     (heading,) = [h for h in found if "do not remove them by hand" in h]
-    assert any(".probe-truncated" in line for line in found[heading]), text
+    assert any(".review-truncated" in line for line in found[heading]), text
 
 
 def test_the_parser_accepts_exactly_what_git_writes_and_nothing_cut_short():
@@ -963,7 +963,7 @@ def probe(repo, cfg, name, direction):
             _write_record(repo, "active-lane", lane)
             return lane
     else:
-        candidate = repo / ".probe-holder"
+        candidate = repo / ".review-holder"
         candidate.mkdir()
         lane = candidate / name
         unsaved = lane / "unsaved.txt"
@@ -1217,9 +1217,9 @@ def test_apply_keeps_preview_failure_even_if_later_check_would_pass(estate, monk
 
 def test_link_candidate_is_not_checked_or_counted(estate, tmp_path, monkeypatch):
     repo, wt, cfg = estate
-    link = repo / ".probe-link"
+    link = repo / ".review-link"
     directory_link(link, wt)  # a link that leads to a checkout: only the link would go, nothing is followed
-    asked = break_checks_of(monkeypatch, "done", ".probe-link")
+    asked = break_checks_of(monkeypatch, "done", ".review-link")
     report = janitor.build_report(cfg)
 
     preview = janitor.format_report(report, cfg, apply=False)
@@ -1506,11 +1506,11 @@ def test_an_old_scratch_task_folder_inside_a_saved_leftover_is_kept(estate):
 
 
 def test_a_saved_leftover_inside_a_repository_family_folder_keeps_that_folder(estate):
-    """#849: a lane's checkout was made inside a folder whose name a repository family lists (`.probe-*`), and the
+    """#849: a lane's checkout was made inside a folder whose name a repository family lists (`.review-*`), and the
     lane saved it as left behind. The family folder is kept whole by the preview and the apply step, with the lane
     named, and an unrelated clean checkout is still removed."""
     repo, wt, cfg = estate
-    holder, free = repo / ".probe-holder", checkout(repo, "free")
+    holder, free = repo / ".review-holder", checkout(repo, "free")
     saved, _row = put_saved_leftover(repo, holder / "left849")
     report = janitor.build_report(cfg)
     preview = janitor.format_report(report, cfg, apply=False)

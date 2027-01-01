@@ -66,7 +66,7 @@ def shapes(repo):
 SHAPE_NAMES = list(shapes("x"))
 
 
-def a_plain_candidate(repo, name=".probe-plain"):
+def a_plain_candidate(repo, name=".review-plain"):
     folder = repo / name
     folder.mkdir()
     (folder / "note.txt").write_text("kept")
@@ -203,7 +203,7 @@ def a_stale_link(repo, tmp_path):
     target = tmp_path / "linked-target"
     target.mkdir()
     (target / "precious.txt").write_text("only copy")
-    link = repo / ".probe-link"
+    link = repo / ".review-link"
     directory_link(link, target)
     return link, target
 
@@ -235,7 +235,7 @@ def test_a_link_is_kept_untouched_when_the_list_is_unknown(estate, tmp_path, mon
     assert "before the delete" not in text, text  # nothing was being deleted: the first list was what failed
     found = sections(text)
     (heading,) = [h for h in found if "do not remove them by hand" in h]
-    assert any(".probe-link" in line and "run the sweep again" in line for line in found[heading]), text
+    assert any(".review-link" in line and "run the sweep again" in line for line in found[heading]), text
 
 
 def test_a_sweep_with_no_candidates_fails_and_does_not_prune_when_the_list_is_unknown(estate, monkeypatch):
@@ -285,7 +285,7 @@ def test_GUARD_a_sweep_with_no_candidates_and_a_known_list_still_prunes_and_succ
 
 def test_a_failed_listing_after_the_prune_says_unknown_and_fails_the_sweep(estate, monkeypatch):
     repo, wt, cfg = estate
-    gone = a_plain_candidate(repo, ".probe-gone")
+    gone = a_plain_candidate(repo, ".review-gone")
     calls, state = stand_in(
         monkeypatch, lambda n, args, st: (1, b"", b"fatal: gone wrong (test)") if st["pruned"] else None
     )
@@ -301,7 +301,7 @@ def test_a_failed_listing_after_the_prune_says_unknown_and_fails_the_sweep(estat
 def test_GUARD_a_failed_final_listing_keeps_the_candidate(estate, monkeypatch):
     """#858: the re-listing made at the delete is separate from the first one; when it fails the folder is kept."""
     repo, wt, cfg = estate
-    kept = a_plain_candidate(repo, ".probe-kept")
+    kept = a_plain_candidate(repo, ".review-kept")
     stand_in(monkeypatch, lambda n, args, st: (1, b"", b"fatal: second reading failed (test)") if n == 2 else None)
 
     report = janitor.build_report(cfg)
@@ -589,7 +589,7 @@ def test_the_count_after_the_prune_says_unknown_when_git_times_out_or_cannot_be_
     estate, monkeypatch, kind
 ):
     repo, wt, cfg = estate
-    gone = a_plain_candidate(repo, ".probe-gone")
+    gone = a_plain_candidate(repo, ".review-gone")
     calls, state = stand_in(monkeypatch, raises(kind, after_prune=True))
 
     report = janitor.build_report(cfg)
@@ -602,7 +602,7 @@ def test_the_count_after_the_prune_says_unknown_when_git_times_out_or_cannot_be_
 
 def test_a_timeout_at_the_final_listing_keeps_the_candidate_and_says_why(estate, monkeypatch):
     repo, wt, cfg = estate
-    kept = a_plain_candidate(repo, ".probe-kept")
+    kept = a_plain_candidate(repo, ".review-kept")
     make, _ = NOT_AN_OSERROR["timeout"]
 
     def second_reading_times_out(n, args, state):
@@ -637,7 +637,7 @@ def test_the_report_exits_0_for_a_useful_partial_report(estate, monkeypatch, cap
     useful (the candidates it can safely find are listed) and no scan root could not be read."""
     repo, wt, cfg = estate
     monkeypatch.delenv("AGENTTALK_STORE_FENCE")  # the test run's own fence would refuse first: the unfenced path
-    candidate = a_plain_candidate(repo, ".probe-listed")
+    candidate = a_plain_candidate(repo, ".review-listed")
     calls, state = stand_in(monkeypatch, lambda n, args, st: (1, b"", b"fatal: the list failed (test)"))
 
     code = main(["--root", str(repo), "janitor"])

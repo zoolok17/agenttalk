@@ -61,6 +61,16 @@ def test_a_persons_own_names_are_neither_listed_nor_deleted(tmp_path):
     assert not owned.exists(), text
 
 
+def test_a_persons_own_task_qa_and_probe_names_stay(tmp_path):
+    cfg = _config(tmp_path)
+    own = [_old(cfg.repo / name) for name in (".tasks-for-monday", ".qa-notes", ".probe-results")]
+
+    report = janitor.build_report(cfg)
+    text = janitor.apply(cfg, report)
+
+    assert report.candidates == [] and all(path.is_dir() for path in own), text
+
+
 def test_a_name_from_the_settings_still_counts(tmp_path):
     cfg = _config(tmp_path, repo_dir_families=["probe-*"], repo_file_families=[".agenttalk-*.md"])
     notes = _old(cfg.repo / ".agenttalk-notes.md", folder=False)

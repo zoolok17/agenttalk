@@ -2077,8 +2077,8 @@ background “free space” job.
    It lists leftover names at the top of the project, `.worktrees` candidates, age-gated
    temporary directories, stale scratch task trees and dirty registered worktrees, each with why it is listed.
    The standard leftover names (case matters) are, for folders, `.review-*`, `.pytest-*`, `.pytest_cache`,
-   `.subreview-*`, `.gw-*`, `.probe-*`, `.qa-*`, `.codex-tmp-*`, `.codex-review-tmp`, `.tmp_pytest*` and
-   `.task*-*`; for files, `.review-*.tar`, `.review-*.zip` and `.coverage`; for links, both. **A listed file or
+   `.subreview-*`, `.gw-*`, `.codex-tmp-*`, `.codex-review-tmp` and `.tmp_pytest*`; for files, `.review-*.tar`,
+   `.review-*.zip` and `.coverage`; for links, both. **A listed file or
    folder that is not a checkout is deleted without a copy**, so move your own things with such names first.
    To change the names, set `repo_dir_families` or `repo_file_families` in the `scratch` object of
    `.agenttalk/config.json`; your list replaces the standard one, so repeat the names that you want to keep using.

@@ -56,7 +56,7 @@ from .scratch import _read_scratch_config, default_scratch_root, resolve_keep_da
 
 DEFAULT_REPO_DIR_FAMILIES = [
     ".review-*", ".pytest-*", ".pytest_cache", ".subreview-*", ".gw-*",
-    ".probe-*", ".qa-*", ".codex-tmp-*", ".codex-review-tmp", ".tmp_pytest*", ".task*-*",
+    ".codex-tmp-*", ".codex-review-tmp", ".tmp_pytest*",
 ]
 DEFAULT_REPO_FILE_FAMILIES = [
     ".review-*.tar", ".review-*.zip", ".coverage",

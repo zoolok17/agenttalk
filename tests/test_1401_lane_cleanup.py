@@ -191,7 +191,7 @@ def test_unfinished_cleanup_keeps_every_candidate_kind(estate, monkeypatch, kind
         candidate = saved if kind == "checkout" else saved.parent
         witness = saved / "source.txt"
     else:
-        saved = repo / (".probe-holder1401/held" if kind == "family" else "lane-checkouts/held1401")
+        saved = repo / (".review-holder1401/held" if kind == "family" else "lane-checkouts/held1401")
         if kind == "family":
             candidate, witness = saved.parent, saved / "only-copy.txt"
         elif kind == "temporary":
