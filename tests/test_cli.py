@@ -2091,12 +2091,20 @@ def test_status_a_torn_nonempty_cursor_file_is_a_sign_of_running(
     """`Store.cursor()` reads a truncated or blank cursor as "" on purpose, but a nonempty file (whitespace
     included: only a zero-byte file is the sentinel the store writes) is something a seat wrote."""
     (store.state_dir / "beta.cursor").write_bytes(content.encode("utf-8"))
-    assert store.cursor_unknown("beta")[0] in ("", None)
+    position, error = store.cursor_unknown("beta")
+    assert position in ("", None)
     store.send(sender="alpha", recipient="beta", body="one", kind="message")
 
     warnings, out = _beta_warnings(store, store_root, capsys)
 
-    assert warnings == [_OLD] and "Possible causes" not in out
+    assert (_unsure(warnings, error) if error else warnings == [_OLD]) and "Possible causes" not in out
+
+
+def _unsure(warnings: list[str], error: str) -> bool:
+    """The one warning with the reason; `status` may shorten the project folder in its path."""
+    start = "beta: the number of unread messages is not certain. Cannot read this agent's position ("
+    return (len(warnings) == 1 and warnings[0].startswith(start)
+            and warnings[0].endswith("beta.cursor" + error.split("beta.cursor")[1]) and "drain" not in warnings[0])
 
 
 def _deny_reading(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
@@ -2121,7 +2129,7 @@ def test_status_an_unreadable_nonempty_cursor_file_is_a_sign_of_running(
 
     warnings, _out = _beta_warnings(store, store_root, capsys)
 
-    assert warnings == [_OLD]
+    assert _unsure(warnings, store.cursor_unknown("beta")[1])
 
 
 def test_status_an_unreadable_zero_byte_cursor_file_is_the_stores_own_sentinel_and_no_sign(

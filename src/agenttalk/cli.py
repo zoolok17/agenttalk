@@ -1395,6 +1395,9 @@ def _status_warnings(agents: list[dict], no_sign: frozenset[str] | set[str] = fr
                     )
                 )
                 continue
+            if a.get("cursor_error"):  # #1237: nothing is known about what was read, so no advice to drain
+                warnings.append(f"{a['name']}: the number of unread messages is not certain. {a['cursor_error']}")
+                continue
             warnings.append(
                 f"{a['name']}: {n} unread but cursor=(none) — never acked. "
                 f"It is likely peeking with `recv`. {_drain_advice(a['name'])}"
