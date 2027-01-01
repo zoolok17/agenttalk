@@ -706,9 +706,11 @@ REFUSED_WRITE_REASONS = {
     "several_askers": ("more than one agent asked the operator under that request number: use reply --to-id and the "
                        "message id, in place of --to-request"),
     "relay_several_askers": ("more than one agent asked the operator under that request number: use "
-        "relay operator-answer --to-request with the same number and --to-id with the question id"),
+                             "relay operator-answer --to-request with the same number "
+                             "and --to-id with the question id"),
     "relay_operator_question_unnamed": ("more than one operator question is open under that request number: use "
-        "relay operator-answer --to-request with the same number and --to-id with the question id"),
+                                        "relay operator-answer --to-request with the same number "
+                                        "and --to-id with the question id"),
     "no_typed_work": ("that request number has no request of the kind your answer type belongs to: leave out --kind "
                       "and use reply --to-id and the message id"),
 }
