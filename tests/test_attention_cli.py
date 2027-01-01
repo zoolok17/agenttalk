@@ -209,7 +209,7 @@ def test_attention_marks_both_count_lines_while_a_note_is_locked(tmp_path, capsy
     assert cli.main([*_root(tmp_path), "attention"]) == 0
     out = capsys.readouterr().out
     mark = " - counted from what could be read"
-    assert "  Questions waiting for an answer: 0. Failed messages: 0. Held agents: 1." + mark in out.splitlines()
+    assert "  Questions waiting for an answer: 0. Failed messages: 0. Held agents: 1" + mark in out.splitlines()
     assert "  1 operator question(s) pending (including hidden cards)" + mark in out.splitlines()
     assert "nothing needs the operator" not in out
 

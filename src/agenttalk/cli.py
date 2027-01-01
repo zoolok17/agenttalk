@@ -11873,7 +11873,8 @@ def _print_attention(rows: list[dict], summary: dict, for_agent: str | None,
           f"(active={summary.get('active_count', 0)}, "
           f"deferred={summary.get('deferred_count', 0)})")
     partial = " - counted from what could be read" if any("messages" in w for w in warnings or []) else ""
-    print(f"  {summary['kinds']['line']}{partial}")
+    line = summary["kinds"]["line"]
+    print(f"  {line.removesuffix('.') if partial else line}{partial}")
     for w in warnings or []:
         for msg in (w.values() if isinstance(w, dict) else [w]):
             print(f"  ! {msg}")
