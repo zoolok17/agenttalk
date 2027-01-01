@@ -14420,14 +14420,14 @@ def _cmd_wait_core(args: argparse.Namespace) -> int:
         _clear_waiting_marker(store, agent, wait_token)
 
 
-def _ack_refusal(store: Store, agent: str, args: argparse.Namespace) -> str | None:
+def _ack_refusal(store: Store, agent: str, args: argparse.Namespace, *, position: str | None = None) -> str | None:
     """Why this ack must not run, or None. It changes nothing."""
     if args.id is not None and args.to_request is not None:
         return "use --id or --to-request, not both. Nothing was changed."
     for option, value in (("--to-request", args.to_request), ("--id", args.id)):
         if value == "":
             return f"{option} is empty (is a variable unset?). Nothing was changed."
-    if args.id is None or store.can_ack(agent, args.id):
+    if args.id is None or store.can_ack(agent, args.id, position=position):
         return None
     shown = pc.meta_text(args.id, source=pc.SUPPLIED_SOURCE)
     if not _ID_RE.match(args.id):
@@ -14442,12 +14442,18 @@ def cmd_ack(args: argparse.Namespace) -> int:
     blocked = _guard_lead_loop_consumer(store, agent, verb="ack")
     if blocked is not None:
         return blocked
+    damaged = False
     if args.to_request is None and args.id is not None and _ID_RE.match(args.id):
-        cursor = store.cursor(agent)
+        try:
+            cursor = store.cursor(agent)
+        except store_mod.CursorUnreadable as exc:
+            if exc.busy:
+                raise
+            damaged, cursor = True, ""  # #1199: a good id may replace a position that will not get better by itself
         if args.id <= cursor:
             print(f"cursor[{agent}] = {cursor}")
             return 0
-    refusal = _ack_refusal(store, agent, args)
+    refusal = _ack_refusal(store, agent, args, position="" if damaged else None)
     if refusal is not None:
         sys.stderr.write(f"agenttalk ack: refusing - {refusal}\n")
         return 2
@@ -14487,7 +14493,10 @@ def cmd_ack(args: argparse.Namespace) -> int:
             print(f"note: could not read {pc.meta_text(message_id)}.json while closing; it does not count as an "
                   "answer sent after the close. If it was your answer, send it again.")
         return 0
-    if args.id is not None:
+    if damaged:
+        store.set_cursor(agent, args.id, over_damage=True)
+        print(f"agenttalk ack: the damaged read position of {agent} was replaced.")
+    elif args.id is not None:
         store.advance_cursor(agent, args.id)
     else:
         msgs = store.messages_for(agent)

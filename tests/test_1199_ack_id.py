@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -329,3 +330,30 @@ def test_only_the_named_message_file_is_read_and_only_when_it_is_ahead(halfway, 
     assert read == []
     _accepted(store, "--id", unread, moves=unread)
     assert read == [unread] and last > unread
+
+
+@pytest.mark.parametrize("content", [b"rq-1", b"\xff\xfe"], ids=["no-message-id", "not-utf-8"])
+def test_a_named_message_replaces_a_damaged_position(halfway, capsys, content):
+    store, _, unread = halfway
+    (store.state_dir / "beta.cursor").write_bytes(content)
+    capsys.readouterr()
+    _accepted(store, "--id", unread, moves=unread)
+    assert capsys.readouterr().out.count("the damaged read position of beta was replaced") == 1
+
+
+@pytest.mark.parametrize("fault", ["busy", "no-id-given"])
+def test_a_damaged_position_still_stops_the_other_cases(halfway, capsys, monkeypatch, fault):
+    store, _, unread = halfway
+    position = store.state_dir / "beta.cursor"
+    position.write_bytes(b"rq-1")
+    real = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if fault == "busy" and path == position:
+            raise PermissionError(13, "held by another program", str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    assert _ack(store, *(["--id", unread] if fault == "busy" else [])) == 2
+    assert position.read_bytes() == b"rq-1"
+    assert "Cannot read this agent's position" in capsys.readouterr().err

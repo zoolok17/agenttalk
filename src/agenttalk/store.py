@@ -7553,8 +7553,8 @@ class Store:
         except CursorUnreadable as exc:
             return None, str(exc)
 
-    def set_cursor(self, agent: str, msg_id: str) -> None:
-        self.cursor(agent)  # #1237: a position that cannot be read raises here and is never overwritten
+    def set_cursor(self, agent: str, msg_id: str, *, over_damage: bool = False) -> None:
+        over_damage or self.cursor(agent)  # #1237: an unreadable one raises here; only `ack --id` goes over damage
         _atomic_write_text(self.state_dir / f"{agent}.cursor", msg_id)
 
     def rewrite_cursor(self, agent: str) -> None:
@@ -7569,7 +7569,7 @@ class Store:
         if msg_id > cur:
             self.set_cursor(agent, msg_id)
 
-    def can_ack(self, agent: str, msg_id: str) -> bool:
+    def can_ack(self, agent: str, msg_id: str, *, position: str | None = None) -> bool:
         """True if ``msg_id`` is at or behind the cursor, or an unread message to ``agent``.
 
         At or behind the cursor nothing would move, so nothing is looked up. Ahead of it,
@@ -7577,7 +7577,7 @@ class Store:
         """
         if not _ID_RE.match(msg_id):
             return False
-        if msg_id <= self.cursor(agent):
+        if msg_id <= (self.cursor(agent) if position is None else position):
             return True
         with os.scandir(self.messages_dir) as entries:
             if not any(entry.name == f"{msg_id}.json" for entry in entries):
