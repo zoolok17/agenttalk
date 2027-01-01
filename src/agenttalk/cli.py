@@ -20210,16 +20210,17 @@ def cmd_supervise(args: argparse.Namespace) -> int:
                 print(f"  {status}: {path} [{event}]")
         scope = ("selected Claude settings file; unrelated settings preserved"
                  if args.settings_file is not None else "PROJECT config only (never global, never clobbered)")
-        print(f"install-activity-hook: {scope}; the per-hook results above are authoritative. "
-              "Now set activity_hook=true for the instrumented agents in "
-              "supervisor.json to enable stuck-recovery.")
-        unread = ("skipped (unreadable", "skipped (malformed settings root", "skipped (malformed hook entry")
+        wired = any(s in ("installed", "already") for events in res.values() for s in events.values())
+        advice = (" Now set activity_hook=true for the instrumented agents in "
+                  "supervisor.json to enable stuck-recovery." if wired else "")
+        print(f"install-activity-hook: {scope}; the per-hook results above are authoritative.{advice}")
+        unread = ("skipped (unreadable", "skipped (malformed settings root", "skipped (malformed hooks part")
         damaged = [path for path, events in res.items() if any(s.startswith(unread) for s in events.values())]
         for path in damaged:
             # --settings-file names a Claude file, so it is no way round a damaged Codex file
             other = ("," if path == str(store.root / ".codex" / "hooks.json")
                      else ", or name another file with --settings-file;")
-            sys.stderr.write(f"agenttalk supervise --install-activity-hook: repair {path}, which cannot be read as "
+            sys.stderr.write(f"agenttalk supervise --install-activity-hook: repair {path}, which cannot be used as "
                              f"settings{other} then run the command again (exit 1).\n")
         return 1 if damaged else 0
     if args.seed_codex_config:

@@ -197,7 +197,7 @@ def test_control_default_install_is_blocked_by_a_placeholder_today(tmp_path, cap
     assert settings.read_bytes() == b""
     printed = capsys.readouterr()
     assert f"skipped (unreadable - merge by hand): {settings} [PostToolUse]" in printed.out
-    assert (f"repair {settings}, which cannot be read as settings, or name another file with --settings-file; "
+    assert (f"repair {settings}, which cannot be used as settings, or name another file with --settings-file; "
             "then run the command again (exit 1).") in printed.err
 
 

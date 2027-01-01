@@ -34,7 +34,7 @@ def test_install_activity_hook_refuses_damaged_entries(tmp_path, capsys, event, 
     output = capsys.readouterr()
     assert result == 1
     assert str(path) in output.out + output.err
-    assert f"malformed hook entry hooks.{event}[0]" in output.out
+    assert f"malformed hooks part hooks.{event}[0]" in output.out
     assert path.read_bytes() == original
 
 
@@ -51,7 +51,7 @@ def test_install_activity_hook_refuses_damaged_codex_entry(tmp_path, capsys):
     output = capsys.readouterr()
     assert result == 1
     assert str(path) in output.out + output.err
-    assert "malformed hook entry hooks.PostToolUse[0]" in output.out
+    assert "malformed hooks part hooks.PostToolUse[0]" in output.out
     assert path.read_bytes() == original
 
 
@@ -71,7 +71,7 @@ def test_install_activity_hook_refuses_damaged_hooks_container(tmp_path, capsys,
     assert cli.main(args) == 1
     output = capsys.readouterr()
     assert str(path) in output.out + output.err
-    assert "malformed hook entry hooks)" in output.out
+    assert "malformed hooks part hooks)" in output.out
     assert path.read_bytes() == original
 
 
@@ -93,5 +93,19 @@ def test_install_activity_hook_refuses_damaged_event(tmp_path, capsys, codex, ev
     assert cli.main(args) == 1
     output = capsys.readouterr()
     assert str(path) in output.out + output.err
-    assert f"malformed hook entry hooks.{event})" in output.out
+    assert f"malformed hooks part hooks.{event})" in output.out
     assert path.read_bytes() == original
+
+
+def test_the_next_step_is_printed_only_when_a_hook_is_there(tmp_path, capsys):
+    Store(tmp_path).init(["lead", "dev"])
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir(exist_ok=True)
+    settings.write_text('{"hooks": []}', encoding="utf-8")
+    args = ["--root", str(tmp_path), "supervise", "--install-activity-hook"]
+    assert cli.main(args) == 1
+    assert "Now set activity_hook=true" not in capsys.readouterr().out
+    settings.write_text("{}", encoding="utf-8")
+    for _ in ("installed", "already"):
+        assert cli.main(args) == 0
+        assert "Now set activity_hook=true" in capsys.readouterr().out

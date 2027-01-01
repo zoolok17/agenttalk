@@ -3991,7 +3991,7 @@ def test_install_activity_hook_reports_partial_malformed_event(
     assert _run(["supervise", "--install-activity-hook"], tmp_path) == 1
 
     output = capsys.readouterr().out
-    assert f"skipped (malformed hook entry hooks.PreCompact): {settings}" in output
+    assert f"skipped (malformed hooks part hooks.PreCompact): {settings}" in output
     assert settings.read_text(encoding="utf-8") == original
 
 
@@ -4009,7 +4009,7 @@ def test_install_activity_hook_reports_malformed_hooks_container(
 
     output = capsys.readouterr().out
     for event in ("PostToolUse", "PreCompact", "SessionStart"):
-        assert f"skipped (malformed hook entry hooks): {settings} [{event}]" in output
+        assert f"skipped (malformed hooks part hooks): {settings} [{event}]" in output
     assert "already:" not in output
     assert settings.read_text(encoding="utf-8") == original
 
@@ -4117,7 +4117,7 @@ def test_install_activity_hook_fails_and_names_a_settings_file_it_cannot_read(
     assert _run(["supervise", "--install-activity-hook", *flag], tmp_path) == 1
 
     err = capsys.readouterr().err
-    assert f"repair {settings}, which cannot be read" in err
+    assert f"repair {settings}, which cannot be used" in err
     assert ("or name another file with --settings-file" in err) == (not flag)
     assert settings.read_text(encoding="utf-8") == content
 

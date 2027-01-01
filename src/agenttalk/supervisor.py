@@ -16683,7 +16683,7 @@ def install_activity_hook(store: Store, *, claude: bool = True,
                 "skipped (malformed settings root)",
             )
         elif malformed := _malformed_hook_entry(settings, claude_events):
-            out[str(p)] = dict.fromkeys(claude_events, f"skipped (malformed hook entry {malformed})")
+            out[str(p)] = dict.fromkeys(claude_events, f"skipped (malformed hooks part {malformed})")
         else:
             # An explicit liaison binding is authoritative. Neutral installs
             # resolve once from the original file and retain only active
@@ -16733,7 +16733,7 @@ def install_activity_hook(store: Store, *, claude: bool = True,
                 "PostToolUse": "skipped (malformed settings root)",
             }
         elif malformed := _malformed_hook_entry(cfg, ("PostToolUse",)):
-            out[str(p)] = {"PostToolUse": f"skipped (malformed hook entry {malformed})"}
+            out[str(p)] = {"PostToolUse": f"skipped (malformed hooks part {malformed})"}
         else:
             status = _merge_post_tool_use_hook(
                 cfg,

@@ -419,7 +419,7 @@ stuck-recovery.
 Read each result first. A settings file that cannot be read, is not valid JSON
 or is a list at the top level ends the command with exit `1`. So does a readable
 file with a damaged `hooks` part, event list or hook entry: the result line names
-the damaged part, for example `skipped (malformed hook entry hooks.PreCompact)`,
+the damaged part, for example `skipped (malformed hooks part hooks.PreCompact)`,
 and the file is left unchanged. Repair the named file and run it
 again. `--settings-file` names another Claude file; it does not replace a damaged
 Codex file.
