@@ -15,7 +15,14 @@ PYTHON_TESTS = [
     if p != Path(__file__).resolve() and (p.name.startswith("test_") or p.name.endswith("_test.py"))
 ]
 REFERENCES = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in PYTHON_TESTS)
-UNNAMED = [p for p in sorted(TESTS.glob("*.test.mjs")) if p.name not in REFERENCES]
+
+
+def _unnamed(scripts, references):
+    """In double quotes, so that a longer file name does not count."""
+    return [p for p in scripts if f'"{p.name}"' not in references]
+
+
+UNNAMED = _unnamed(sorted(TESTS.glob("*.test.mjs")), REFERENCES)
 
 
 @pytest.mark.parametrize("script", UNNAMED, ids=lambda p: p.name)
@@ -44,3 +51,9 @@ def test_runner_skips_when_node_is_missing(monkeypatch, tmp_path):
     monkeypatch.setattr(shutil, "which", lambda _: None)
     with pytest.raises(pytest.skip.Exception):
         test_standalone_node_file(TESTS / "example.test.mjs", tmp_path)
+
+
+def test_a_longer_file_name_does_not_name_a_shorter_one():
+    script = TESTS / "page.test.mjs"
+    assert _unnamed([script], 'run("other_page.test.mjs")') == [script]
+    assert _unnamed([script], 'run("page.test.mjs")') == []
