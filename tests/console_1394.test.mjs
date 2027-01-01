@@ -66,6 +66,7 @@ const classic = new Function(`
   function renderSessions(){} function renderAgentDetail(){}
   function serverNow(){return 300000} function serverClockText(){return ''} function pollingStatus(){return {}}
   function updateAges(){} function renderFreshness(){} function refreshHealthIfChanged(){}
+  function updateDocumentTitle(){}
   function attentionFresh(){return state.now < 100000}
   function renderActiveViewFromPoll(){polls++; title.textContent='Queue status is out of date'}
   ${extract('renderActiveView')}
