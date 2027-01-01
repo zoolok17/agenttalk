@@ -2218,7 +2218,8 @@ class Store:
         old_session_id = cfg.get("session_id") or _new_session_id()
         validate_session_id(old_session_id)  # it becomes part of folder names: fail closed against traversal
         if not cfg.get("session_id"):  # #1215: a made-up number is saved first, so that a stopped reset finds it again
-            _atomic_write_text(self.config_path, json.dumps({**cfg, "session_id": old_session_id}, indent=2))
+            _atomic_write_text(self.config_path, json.dumps({**cfg, "session_id": old_session_id}, indent=2),
+                               recovery=True)
         archive_path = self.dir / "archived" / old_session_id
         archive_path.mkdir(parents=True, exist_ok=True)  # #1215: before anything changes; a file in the way stops here
         index = self.dir / "reset-index.json"

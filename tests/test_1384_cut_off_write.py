@@ -127,6 +127,22 @@ def test_init_and_reset_update_only_the_settings_copy(store, monkeypatch):
     assert list(store.dir.rglob("*.recover")) == [copy]
 
 
+def test_a_reset_that_saves_a_missing_session_number_leaves_a_complete_copy(store, monkeypatch):
+    """The reset saves a made-up number before it moves anything (#1215): a stop there may not cost the settings."""
+    settings = json.loads(store.config_path.read_bytes())
+    del settings["session_id"]
+    store.config_path.write_text(json.dumps(settings), encoding="utf-8")
+    monkeypatch.setattr(_atomic, "_sandbox_direct_write", True)
+    interrupt(monkeypatch, store.config_path)
+    with pytest.raises(OSError, match="write stopped"):
+        store.reset()
+    with pytest.raises(ValueError, match=r"config\.json\.recover"):
+        store.load_config()
+    saved = json.loads((store.dir / "config.json.recover").read_bytes())
+    assert saved.pop("session_id") and saved == settings
+    assert store.messages_dir.is_dir() and not (store.dir / "archived").exists()
+
+
 def test_failed_copy_flush_preserves_original(record, monkeypatch):
     path, _, save, _ = record
     before = path.read_bytes()
