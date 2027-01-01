@@ -117,6 +117,7 @@ class CopilotStart:
             raise RuntimeError("a CopilotStart is for one start only")
         self._used = True
         try:
+            # Always new and empty: a tool server in it starts despite --disable-builtin-mcps and an untrusted folder.
             self._home.mkdir(parents=True)
             self._made = os.lstat(self._home)
         except OSError as exc:
