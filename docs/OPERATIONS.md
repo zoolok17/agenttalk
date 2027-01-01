@@ -1234,7 +1234,7 @@ with its key.**
 1. Look, without changing anything: `doctor` (it names at most three files), then
    `prune --invalid --dry-run --json`. Read each file at `from`; `to` is only where it would go.
 2. Release a file that another program holds. To repair or restore a file, do this in order:
-   1. Pause every writer. Save the damaged file outside the project.
+   1. Pause every writer. For each attempt, create a new empty folder outside the project and save the damaged file there.
    2. Find a good copy of the same message: look in `.agenttalk/quarantine/`, then in a backup copy on another disk or device (older backups on the same disk can hold the same damage). Read it.
    3. Copy it to a new file beside the original, then replace the original with that file in one step, under its original name in `messages/`.
       **Never write over the damaged file, which backups can share, or link to the
@@ -1242,14 +1242,14 @@ with its key.**
 
    ```powershell
    $Damaged = "$Project\.agenttalk\messages\<id>.json"
-   Copy-Item -LiteralPath $Damaged -Destination '<folder-outside-the-project>\<id>.damaged'
+   Copy-Item -LiteralPath $Damaged -Destination '<new-empty-folder-outside-the-project>\<id>.damaged'
    Copy-Item -LiteralPath '<good-copy>' -Destination "$Damaged.repair"
    [System.IO.File]::Replace("$Damaged.repair", $Damaged, [NullString]::Value)
    ```
 
    ```bash
    Damaged="$Project/.agenttalk/messages/<id>.json"
-   cp -- "$Damaged" '<folder-outside-the-project>/<id>.damaged'
+   cp -- "$Damaged" '<new-empty-folder-outside-the-project>/<id>.damaged'
    cp -- '<good-copy>' "$Damaged.repair"
    mv -f -- "$Damaged.repair" "$Damaged"
    ```
@@ -1338,7 +1338,7 @@ store or rotate signing keys as a substitute for recovering them.
 **Before you set `$Project`:**
 - Use the original project path, especially for signed messages (step 4).
 - Check that Git ignores `.agenttalk/`, `.agenttalk-restore/` and `.agenttalk-displaced/`; add missing lines to `.gitignore`.
-- Check the saved setup and [scheduled tasks](#find-logs-and-scheduled-tasks) before skipping gateway steps. A missing folder cannot rule out a task. A printed name alone cannot confirm one. If unsure, stop and ask.
+- Check the saved setup and [scheduled tasks](#find-logs-and-scheduled-tasks) before skipping gateway steps. A missing folder cannot rule out a task. A printed name alone cannot confirm one. If `config.json` is missing, `gateway status` cannot print the task name. Confirm it from the saved setup and scheduled tasks or stop and ask.
 
 These steps use the supervisor's scheduled task name you chose in "Set up the host"
 and, if the project has a gateway, the gateway task's name: copy the `task_name` that
