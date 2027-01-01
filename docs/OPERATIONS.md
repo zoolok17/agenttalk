@@ -2,7 +2,7 @@
 
 For the person who installs agenttalk, keeps a team running, pays for model
 service and recovers the machine when something fails. This is a collection of
-operating procedures for agenttalk 0.113.0, primarily on Windows.
+operating procedures for agenttalk 0.114.0, primarily on Windows.
 
 ## In plain words
 
@@ -19,7 +19,7 @@ If agenttalk is already installed, start with this check in your operator shell:
 agenttalk --version
 ```
 
-For this guide's release, the expected output is `agenttalk 0.113.0`. If the command is
+For this guide's release, the expected output is `agenttalk 0.114.0`. If the command is
 missing or reports another version, use the explicit Python path below; do not
 assume the first command found on `PATH` is the team's runtime.
 
@@ -95,14 +95,14 @@ tool interpreter; they are not model-service credentials:
 
 ```powershell
 $Project = '<checkout>'
-$ToolPy = '<runtime-root>\v0.113.0\Scripts\python.exe'
+$ToolPy = '<runtime-root>\v0.114.0\Scripts\python.exe'
 ```
 
 In bash or zsh:
 
 ```bash
 Project='<checkout>'
-ToolPy='<runtime-root>/v0.113.0/bin/python'
+ToolPy='<runtime-root>/v0.114.0/bin/python'
 ```
 
 In this guide, the full form of an operating command is:
@@ -137,7 +137,7 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    restrictions. These example values select this guide's release:
 
    ```powershell
-   $Version = '0.113.0'
+   $Version = '0.114.0'
    $Source = '<source-checkout>'
    $BuildTree = '<scratch>\agenttalk-release-source'
    $Builder = '<scratch>\agenttalk-wheel-builder'
@@ -149,7 +149,7 @@ Windows check that it supplies both `python.exe` and `pythonw.exe`.
    In bash or zsh:
 
    ```bash
-   Version='0.113.0'
+   Version='0.114.0'
    Source='<source-checkout>'
    BuildTree='<scratch>/agenttalk-release-source'
    Builder='<scratch>/agenttalk-wheel-builder'
@@ -465,6 +465,19 @@ everything stopped and ask.
 Follow this one path to its end. Set `$Project`, `$ToolPy` and, with a
 supervisor, the values named in "Switch the team's tool runtime".
 
+**Going back from 0.114.0? Check for a decision covering the whole project.**
+If you used `agenttalk close open --all-gate-scopes`, save the record and any published decision.
+Finish any review of `.agenttalk/closes/<id>.json` on 0.114.0. Then move that file out of
+`.agenttalk/closes`, unchanged. 0.113.0 calls it malformed, even after publication, and can refuse
+new `close open --acceptance-plan` checks while it is there. Put it back on 0.114.0.
+0.113.0 cannot check or publish it ([#377](https://github.com/zoolok17/agenttalk/issues/377)). On 0.113.0, keep a
+separate check name for each part of the project. Recording a result for a different part under
+the same name can hide a failure.
+Save any unsent reports separately before restarting agents. If a question runs again after an
+agent reaches its usage limit, 0.113.0 can overwrite the first report ([#1307](https://github.com/zoolok17/agenttalk/issues/1307)). Check
+withdrawn work and requests sent again with the same number before handing out new work
+([#252](https://github.com/zoolok17/agenttalk/issues/252), [#287](https://github.com/zoolok17/agenttalk/issues/287), [#1386](https://github.com/zoolok17/agenttalk/issues/1386)).
+
 **Going back from 0.113.0? Pause automatic clean-up first.** Keep it off on 0.112.0.
 Do not run `janitor --apply` there. When `scratch.tmp_families` is missing or empty, 0.112.0
 can delete old files in a shared temporary folder that 0.113.0 keeps ([#336](https://github.com/zoolok17/agenttalk/issues/336)).
@@ -508,8 +521,8 @@ answered.
    step 13 at the latest: step 1 above put the kill switch back, and the agents do not
    start while it is there. Bring back any stopped gateway and check both readiness
    fields before restarting the team.
-   **Going back one version** (0.113.0 to 0.112.0, 0.112.0 to 0.111.0, 0.111.0 to 0.110.0,
-   0.110.0 to 0.109.0, or 0.109.0 to 0.108.0). Read the warnings above first. The safe way back is still the copy made before the upgrade;
+   **Going back one version** (0.114.0 to 0.113.0, 0.113.0 to 0.112.0, 0.112.0 to 0.111.0,
+   0.111.0 to 0.110.0, 0.110.0 to 0.109.0, or 0.109.0 to 0.108.0). Read the warnings above first. The safe way back is still the copy made before the upgrade;
    what was written since then is lost. Going back also brings back the faults that the newer one repairs.
    From 0.110.0, first get an answer to each question to which only a question, proposal, task or
    review request came back (a plain message counts): 0.109.0 can show it as closed, in a group too, and
@@ -1322,7 +1335,7 @@ also use `$ToolPy`, the full path of the Python that runs your agenttalk. In a n
 shell, set these again:
 
 ```powershell
-$ToolPy = '<runtime-root>\v0.113.0\Scripts\python.exe'
+$ToolPy = '<runtime-root>\v0.114.0\Scripts\python.exe'
 $SupervisorTask = '<your-task-name>'
 $GatewayTask = '<task_name-from-gateway-status>'
 ```
@@ -1331,7 +1344,7 @@ In bash or zsh (the two task names are for Windows):
 
 ```bash
 Project='<checkout>'
-ToolPy='<runtime-root>/v0.113.0/bin/python'
+ToolPy='<runtime-root>/v0.114.0/bin/python'
 ```
 
 1. Pause dispatch. Stop the supervisor, the wrappers and other bus writers. Skip the

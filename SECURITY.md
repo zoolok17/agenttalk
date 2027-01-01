@@ -1,6 +1,6 @@
 # Security policy & threat model
 
-> Last updated: 2027-01-11 (v0.113.0)
+> Last updated: 2027-01-18 (v0.114.0)
 
 agenttalk is a small file-backed message bus. The trust model is
 local: if you can write to a project's `.agenttalk/` directory, you

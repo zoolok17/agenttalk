@@ -10,6 +10,159 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.114.0] - 2027-01-18
+
+### Added
+
+- **You can now read one lesson or note by its id (#369).** Agents cite notes as `kn-...`, but there was no way to
+  look one up. `agenttalk knowledge show <id>` prints its text and says when a newer entry of the same key exists.
+  An entry that the normal reading rejects is shown with the reason, not as approved. The text output joins lines
+  and spaces and shows control characters as codes; `--json` keeps the entry as stored, including the file
+  reference. It only reads.
+
+- **You can now close a project whose required checks cover several parts (#377).**
+  Previously, choosing one part left required checks from other parts blocking the close.
+  Add `--all-gate-scopes` to `agenttalk close open` to include every part. Without any required checks, the result is HOLD.
+  Each required check must pass or have a valid waiver.
+  Even without this option, `gate set` and `gate waive` now refuse to move a required check to another part until it is green.
+  Use different names for different parts. You can still update the same part or record a result under `global`.
+  The decision names waived checks and those last recorded for another version or with no version.
+  GO does not mean every check ran again on the final version.
+
+### Changed
+
+- **Upgrade everyone together, restart the wrappers and update the skills.** Preview the skills with `agenttalk install-skills --dry-run --force`, save your edits, run `agenttalk install-skills --force` and start a new session. Check scripts that count unread messages or record required checks. Save unsent reports and any decision covering the whole project before going back to 0.113.0. Read “Roll a runtime or release back” in `docs/OPERATIONS.md`.
+
+- **See when an agent's program started and last reported progress (#255).**
+  A long, quiet task could leave you wondering whether the program was
+  still running. Now `status`, `doctor` and both dashboards show what
+  agenttalk can verify. If the first program ends, another may still be
+  doing the work. The display makes that uncertainty clear.
+
+- **The list of what needs you now says at the top how much of it is a question (#267).** The line counts the questions
+  waiting for an answer, the messages that failed and the held agents, in `agenttalk attention` and on both web pages.
+  On the pages it leads to the first question. An automatic notice about a failed message is not counted as a question.
+  An entry whose age is unknown is no longer treated as the oldest one. A notice whose answer could not
+  be sent used to disappear from the list; it now stays until the answer is sent. You may therefore see old notices
+  return. Nothing else is hidden or removed.
+
+- **A builder now answers its order when its own review approves the finished work (#514).** The lead may not see such an
+  approval, so the installed skills now say to answer in the same turn. An approval of an older commit, or half-done
+  work, is not answered as done.
+
+- **The operations guide says what long conversations and long pauses cost (#1390, #1389).** A new section tells you
+  where to see a conversation's size, when to start an agent fresh, how long the cache lasts and how to count tokens per
+  turn. The lead setup brief links to it.
+
+### Fixed
+
+- **The command that shows which PowerShell the supervisor uses now returns the recorded choice (#28).** Before,
+  `agenttalk supervise --select-pwsh` without a path searched again, and failed for a PowerShell installed outside
+  `Program Files` although a valid choice was on record. It now returns that choice while the program file is still
+  the same one. More than 24 hours after the choice was saved, it must also pass a fresh check. When either check
+  fails, for example after an update, the command says why and searches again, even if the file is unchanged.
+  To choose again while
+  the recorded one still works, name the path with `--pwsh`.
+
+- **After you fix a setup problem, restarting the agent lets it try the waiting message again (#147).** Before,
+  the first message could stay stuck even after a restart. Now the agent tries it again automatically. If the
+  same problem remains, the agent stops again and sends the usual notice. A confirmed withdrawal prevents a retry.
+  If the agent cannot check for a withdrawal, only this new retry waits. The older retry for a program that
+  repeatedly failed to start still goes ahead. Other failures follow the usual retry limits.
+  A request already answered, closed or replaced can get another turn. One-request mode (`--one-shot`) is unchanged.
+
+- **You can now find the last error after a wrapper you started by hand crashes (#181).**
+  Before, closing the window could leave you with only a short reason for the stop.
+  Now `agenttalk wrap` saves the error and the steps that led to it, up to the last 64 KiB per agent.
+  The error message gives the file path. Run `agenttalk status` to see the path and when the report was saved
+  in local time. Keep the report private because it may contain message text or personal paths.
+  Reset archives it with the other records.
+
+- **The web pages can show the "needs you" list in a project with a long message history (#251).** Before, a request
+  for the list could read the messages three times or more, and a request for the lead chat could read them twice. Each
+  request now reads them once and uses that reading for everything. Nothing is kept for the next request, so the answer
+  is as current as before. The new page waits up to 60 seconds for this list and for the chat, says "Still putting
+  together what needs you." until the first list arrives, and keeps showing the last list, marked as old, when a later
+  one is late. Nothing else on the page waits for them. If the message folder is missing or the server cannot list its
+  files, the list and the chat say that they could not be read, never that nothing needs you. If damaged settings stop
+  agenttalk from reading the list of agents, a newly opened page does not show what needs you: the newer page says it
+  cannot read the team, and the classic dashboard says “Degraded”. A classic dashboard that had already loaded the team
+  can still show failed messages and blocking release checks, with a warning that messages could not be read.
+  Otherwise, the classic dashboard (the older page) and the terminal command `agenttalk attention` read as before.
+
+- **Withdrawn tasks, reviews and proposals now tell the agent to end its turn without answering (#252).** Questions stay as they were because a plain answer to a withdrawn question is still accepted. A withdrawal that arrives after the look is noticed only in the next turn, as today; an agent that runs check despite the notice ends as today. The notice appears only when the withdrawal is in the agent's own messages; a request sent to a group is not covered yet.
+
+- **A cancelled group request now reaches everybody who is still in the team (#287, part).** Before, `rescind` stopped
+  at the first member who had left. Members after that one were never told, although the request already showed as
+  withdrawn. Now the command goes on, names those who have left, and ends with success if nobody else was missed. If
+  nobody can be told, it fails as before. A request to one person who has left, and a request that was handed on to
+  someone else, behave as before.
+
+- **Progress notices no longer prompt you to read an empty inbox (#289).**
+  Before, `status` counted progress and typing notices as messages and could
+  suggest reading the inbox when only notices were waiting. Now it shows the
+  counts separately. Programs can use `unread_messages` to check for messages
+  and `unread_control` to count notices. The JSON field `unread` still gives
+  the total.
+
+- **The local test gate shows where it kept your files and uses less disk space (#338).**
+  Previously, each run left a ZIP file beside each unpacked project copy.
+  `agenttalk dev-gate` now discards those ZIP files after unpacking and shows the run folder in
+  `run_root`, even when a check fails. By default, `agenttalk janitor` lists old run folders in
+  the system temporary directory as `KEPT`. Running it with `--apply` leaves those folders in place.
+
+- **The refusal of an answer that names another commit no longer advises leaving the commit out (#369).** An answer
+  without a commit counts for the commit the task names, so following that advice recorded an approval for a commit
+  nobody had read. It now says to name the task's commit only if that is the one you read, and otherwise to ask the
+  lead to send the task again. Which answers pass is unchanged.
+
+- **A progress note no longer disappears from `status` in the middle of a long turn (#369).** A note an agent wrote
+  about the message it was working on was hidden as soon as its state changed inside that turn, for example after
+  one odd piece of output, so a long, healthy run looked silent. The note now stays while the turn is on that
+  message and the agent counts as working; a note about another message is not shown. While the agent is shown as
+  `degraded_output` no note appears, as before, and it comes back when the agent recovers. An agent that runs the same message again may show the note of the earlier try, with its age.
+
+- **A request that the provider refuses for safety reasons is set aside at once (#857).** Before, a Codex agent tried
+  such a request again and again until it gave up, and every try cost a turn. Now the agent sets it aside at the first
+  refusal, with its full text, among the messages that could not be handled (the "dead letters"), and goes on with its
+  next message. The notice to the liaison or sole lead explains why and how to inspect the request. It may suggest
+  sending the request again. `dead-letter requeue` refuses a task or review request while another valid copy for
+  the same recipient and request id is in the message folder, even an answered one.
+  A new copy gets the usual tries unless another safety refusal sets it aside at once. If later requests are refused
+  too, you can start a new conversation with `agenttalk session fresh`. The agent does not do this automatically.
+  Only `cyber_policy` in Codex's own record of this turn triggers this change. A question whose answer
+  the wrapper checks (a setting that is off by default) keeps its usual retries. If the computer stops
+  between the refusal and the moment the request is set aside, it can be tried once more after the restart.
+
+- **Hand-over instructions now explain how to handle an old interrupted composition (#1221).** They say what to check before moving the temporary file and when to ask for help.
+
+- **Review refusals now show the allowed risk classes and the value sent (#1230).** Close commands show the same choices, and a close match can suggest the intended class.
+
+- **The commands that reading your messages prints now name the project you chose (#1238).** When you read messages
+  and mark them read (`drain`, or `recv --ack`) with output going to a file or another program, agenttalk prints a
+  command to read the same messages again. A plain `recv` prints a command to mark them read (`ack`). Before, if you
+  had chosen the project with `--root`, these commands left that out, so running them from another folder acted on
+  whatever project that folder belongs to. Now they carry `--root` with the project's folder, quoted when the path
+  has a space. A folder whose name cannot be written safely in a command is shown as `<root>`, with a note that
+  shows the real name, as other printed commands already do. Without `--root`, the commands are the same as before.
+  - The help for `recv --limit` now says that `--ack` with a `--since` ahead of your read position marks the earlier
+    unread messages read together with a later one, and marks nothing when no message comes after `--since`. The list of exit codes in the README now says that `wait --to-request` also ends
+    with code 7 when the operator question on that thread was already resolved.
+  - The warning about a message file with an odd id no longer speaks of a cancelled request, because the file can be
+    any message: it now says to ask the sender about the message. The advice to move the file to a backup only when
+    you are sure it is not a real message stays.
+
+- **An agent whose answers are checked no longer writes over a finished report (#1307).** This happened when it tried
+  the same question again after its usage allowance ran out. A copy of the earlier report is put aside first, and the
+  notice "not delivered" names the reports it can find. If no copy can be made (disk full, a file held by another
+  program or too large), the new try gets another file. Copies of earlier reports stay on the disk, in
+  `.agenttalk/state/owed-action/drafts/<agent>/`.
+
+- **A request sent again under its old number is followed like a first one (#1386).** When a reviewer asked for more
+  information and the sender sent the review request again, the next step stayed with the sender. It now goes back to
+  the reviewer, for one reviewer and for a group. And when a turn ended without an answer to a request that had been
+  sent again, nobody was told. Now the sender gets the "missing answer" note, once, as for a first request.
+
 ## [0.113.0] - 2027-01-11
 
 ### Added
