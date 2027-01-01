@@ -96,12 +96,12 @@ def test_nested_project_still_refused_and_report_uses_project_relative_names(rep
     assert f"REFUSED (kept) {file}: Git tracks" in preview
 
 
-def _watch_index(monkeypatch, failure=None):
+def _watch_index(monkeypatch, failure=None, only=None):
     real = subprocess.run
     calls = []
 
     def run(argv, **kwargs):
-        if "ls-files" in argv:
+        if "ls-files" in argv and (only is None or only in argv):  # only: this folder's list
             calls.append(argv)
             if failure == "denied":
                 raise PermissionError("no access")
@@ -146,10 +146,11 @@ def test_many_candidates_share_one_list_per_command(repo, capsys, monkeypatch):
 
 def test_other_cleanup_locations_do_not_need_the_project_file_list(repo, capsys, monkeypatch):
     folders = [repo.parent / "scratch/seat/task", repo.parent / "temp/agenttalk-probe-old", repo / ".worktrees/left"]
+    _git(repo, "worktree", "add", "-qb", "left", str(folders[2]))  # #842: a folder Git does not list is kept
     for folder in folders:
-        folder.mkdir(parents=True)
+        folder.mkdir(parents=True, exist_ok=True)
         (folder / ".review-notes.md").touch()
-    calls = _watch_index(monkeypatch, "denied")
+    calls = _watch_index(monkeypatch, "denied", only=str(repo))  # a listed checkout reads its own list
     codes, outputs = _both(repo, capsys)
     assert codes == (0, 0) and not calls, outputs
     assert all(not folder.exists() for folder in folders)
