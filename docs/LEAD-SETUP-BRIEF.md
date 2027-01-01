@@ -185,8 +185,9 @@ Before you offer anything, report each assistant in exactly one of these ways:
 - **Codex must be `codex.exe` itself.** If the lookup finds `codex.cmd`, `codex.bat` or `codex.ps1` (a shim in
   front of the program), report it as found as a shim and do not offer Codex: `agenttalk wrap` starts a Codex shim
   only for one npm folder layout and refuses every other, so a Codex seat started through a shim could stop on its
-  first message. Ask your human for the full path of `codex.exe` (an npm install keeps it inside its
-  `node_modules\@openai\codex` folder, under `vendor\x86_64-pc-windows-msvc\bin`) and check that path instead.
+  first message. Ask your human for the full path of `codex.exe` (in the npm folder, an npm install keeps it at
+  `node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe`)
+  and check that path instead.
 
 What you propose depends on the confirmed assistants:
 
@@ -252,6 +253,8 @@ Set-Location -LiteralPath '<team>'
 ```
 
 - Run them in the team folder or, if it does not exist yet, in its nearest existing parent folder.
+- With no store yet, `doctor` ends with `FAIL store.initialized` and `overall: ERROR` (exit 2), and `whoami` exits 2.
+  Both are expected. Do not follow their advice to run `init --here`: W8 makes the store.
 - **The version line runs here only if your human declined it in W1** (otherwise W1 ran it and W2 compared it): run
   it first and compare as W2 says; if the version is not the README's release, stop there, before the other two.
 - `doctor` prints the `module path`: where this agenttalk runs from. Ask your human whether that is the environment
@@ -722,7 +725,13 @@ is, and a Claude seat needs no repository.
 
 ### W9. Your human applies permissions and starts the team
 
-Your human applies any permission setting, or any increase, themselves. Then they run the start script:
+Your human applies any permission setting, or any increase, themselves.
+
+**On Windows, when the team has a Codex seat,** your human also runs this once, in their own window, with the Python's
+full path: `& '<python path>' -I -m agenttalk --root '<team>' supervise --select-pwsh`. Without it, a Codex seat that
+hangs is not stopped.
+
+Then they run the start script:
 
 <!-- wizard:start -->
 ```powershell
@@ -748,10 +757,11 @@ The set-up is done when:
 something. A fresh question answered under the seat's name shows that it works.** A fresh `last_seen` or heartbeat
 means only that the seat's wrapper, and during a turn its assistant, are alive: a wrapped Claude seat keeps its
 heartbeat ticking during a turn. A seat's log gaining lines is activity only, not proof that the seat works: the log
-also grows with failures and exits. Two `doctor` warnings are expected for a new team and nothing else:
+also grows with failures and exits. Expected `doctor` warnings for a new team are `skill_currency`,
+`heartbeat.<lead>`, `codex_config` (the wizard leaves Codex's settings alone), and these two:
 `scratch_hygiene` because the team folder is not a Git repository, and `operator_facing` while you, the liaison,
 have no fresh heartbeat and no `wait` running. Say what they leave unchecked; any other `scratch_hygiene` or `operator_facing` result is a
-real finding.
+real finding. `FAIL powershell_host` means that the `--select-pwsh` command of W9 has not been run.
 
 ### W11. Stopping one seat
 
@@ -1728,8 +1738,9 @@ expected until the points below are dealt with:
   through the normal check and can pass or fail. If it shows `FAIL`, the text says why: a supervisor was
   set up here, a continuous Codex wrapper has run here, or doctor could not check the files or the
   markers (an unreadable file or marker is an error, not `N/A`). This brief leaves the supervisor out, so
-  a `FAIL` that names only the supervisor can wait. A `FAIL` that names a Codex wrapper needs
-  `agenttalk supervise --select-pwsh`, because the wrapper's hang watchdog uses the host.
+  a `FAIL` that names only the supervisor can wait. When the team has a Codex agent on Windows,
+  your human runs `agenttalk supervise --select-pwsh` once, in their own window: without it, a Codex agent that hangs
+  is not stopped, and `doctor` shows `FAIL` once a continuous Codex wrapper has run.
 - `FAIL codex_skills` (`7/7 missing`): Codex's skill files are not installed. If Codex is
   not used on this computer, it is harmless. Installing the skills (step 2b) clears it.
 - `warn escalation_target` and `warn task_kind_availability`: they appear because no seat
@@ -2087,7 +2098,7 @@ function Start-Hidden([string]$Name, [string]$Cwd, [string[]]$ArgList) {
 
 function Start-Seat([string]$Name, [string]$Cli, [string]$Cwd, [string[]]$CliCommand, [string[]]$WrapFlags = @()) {
     if (Test-Running $Name "*agenttalk*wrap*--for $Name *") { Write-Host "$Name is already running"; return }
-    $argList = @('-m', 'agenttalk', 'wrap', '--for', $Name, '--cli', $Cli, '--loop') + $WrapFlags + @('--') + $CliCommand
+    $argList = @('-I', '-m', 'agenttalk', 'wrap', '--for', $Name, '--cli', $Cli, '--loop') + $WrapFlags + @('--') + $CliCommand
     Start-Hidden $Name $Cwd $argList
 }
 
@@ -2170,7 +2181,9 @@ start_seat reviewer  codex  "$TEAM/seats/reviewer"  --effort high -- "$CODEX_BIN
    in the script is wrong or missing.
 2. Wait about ten seconds, then:
    `agenttalk --root '<team>' status`. Each started seat should show
-   `waiting health=idle_waiting` with `last_seen` a few seconds ago.
+   `waiting health=idle_waiting` with `last_seen` a few seconds ago. With a Codex seat on Windows, `status` may also
+   print `powershell: ERROR`: no PowerShell host is selected. It says to install PowerShell 7, which may be installed
+   already; your human runs `agenttalk supervise --select-pwsh` once, in their own window.
 3. First take anything already waiting for you (step 6's `drain`): a seat you started
    after an earlier failure may already have written to you, and `wait` would return that
    instead. Then send each seat one cheap message to prove it replies (this uses a little
@@ -2367,6 +2380,10 @@ hand out work with `agenttalk task`:
   --work-item first-day --stage build --work-round 1 --work-head <full commit id> \
   --subject "First-day change" --file "<team>/orders/first-day-build.md"
 ```
+
+The first order of a work item can print lines that start with `agenttalk task: drift:`. The order is still sent. To
+give the work a time allowance, add `--meta allowance=<hours>h` to its first order. The line about
+`challenge evidence` is about work with no answered challenge (7c).
 
 `--stage` is one of `design`, `build`, `read`, `fix`, `delta`, `sweep` (anything else is
 refused). `read`, `delta` and `sweep` are reviews. An order with no work-item flags is
@@ -3134,8 +3151,9 @@ works from a fresh shell; and your human knows how to start, stop and restart.
   while no host is selected. Since 0.101.1: from the first release after v0.105.0, it says `N/A` instead
   only when no host is selected, there are no supervisor files, there is no continuous Codex wrapper marker (a Codex lead loop
   counts), and doctor could read all of them; a file or marker it cannot read is an error. The host is
-  used by the supervisor and by the hang watchdog of a continuous Codex wrapper: run
-  `agenttalk supervise --select-pwsh` before you use either.
+  used by the supervisor and by the hang watchdog of a continuous Codex wrapper. Before you use the
+  supervisor, or when the team has a Codex agent on Windows, your human runs `agenttalk supervise --select-pwsh` once,
+  in their own window: without it, a Codex agent that hangs is not stopped.
 - **Fixed after 0.101.1:** the Linux and macOS start problem with a linked environment (step 2a)
   is fixed in 0.102.0, so with that release or a newer one the `--copies` workaround is not needed.
 

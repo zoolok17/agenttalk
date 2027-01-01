@@ -164,6 +164,9 @@ agenttalk status
 agenttalk doctor
 ```
 
+Add `.agenttalk/`, `.worktrees/`, `.claude/settings.json` and `.codex/hooks.json` to your project's `.gitignore` and
+commit that file: a close needs a clean checkout.
+
 One agent is enough to start:
 
 ```powershell
@@ -181,6 +184,9 @@ config block:
 ```powershell
 agenttalk codex-config --enable
 ```
+
+This writes into your own Codex settings (`~/.codex/config.toml`). Codex then runs **every** command in this project
+without asking, not only agenttalk. Undo it with `agenttalk codex-config --disable`.
 
 When running outside the project root, put the global root option before the
 subcommand:
@@ -756,6 +762,10 @@ deadman.ps1
 bin/agenttalk.cmd
 ```
 
+The scaffold holds placeholder agents. Before you start the monitor, put your agents and their launch commands in
+`supervisor.json` and fix every error of `agenttalk supervise --bootstrap-check` except
+`supervisor_agent_not_fresh`, which clears once the monitor runs.
+
 The scripts require PowerShell Core 7+. Stable 7.4+ is recommended; stable
 7.0-7.3 and prereleases warn, while Windows PowerShell 5.1 is refused. Select
 the host and run the monitor through the returned absolute path:
@@ -901,6 +911,9 @@ agenttalk lane check --id docs-manual
 agenttalk lane deliver --id docs-manual --from codex-dev
 ```
 
+Replace `main` with your branch's name (`git branch --show-current`). Commit the work in the lane folder before you
+deliver: delivery takes only commits, and an uncommitted file is left out although `deliver` says GO.
+
 Release-class lanes require the provisioned worktree. `--no-worktree` is only
 valid with `--advisory` plus a recorded reason; that audit record does not prove
 isolation and cannot satisfy a release close.
@@ -949,8 +962,8 @@ Before a team edits a large existing project, record the analysis pass:
 ```powershell
 agenttalk onboarding create --id ob-api --from codex-lead --title "API onboarding" --base-ref main
 agenttalk onboarding record --id ob-api --from codex-dev --kind segment --key cli --status accepted --summary "CLI parser and README command reference mapped." --path src/agenttalk/cli.py --path README.md
-agenttalk onboarding record --id ob-api --from codex-review --kind drift --key docs.cli.reference --status open --segment cli --source docs --confidence medium --summary "README command table may lag parser help."
-agenttalk onboarding record --id ob-api --from codex-test --kind unknown --key release.owner --status open --blocking --summary "Need operator confirmation of the release owner."
+agenttalk onboarding record --id ob-api --from codex-reviewer --kind drift --key docs.cli.reference --status open --segment cli --source docs --confidence medium --summary "README command table may lag parser help."
+agenttalk onboarding record --id ob-api --from codex-dev --kind unknown --key release.owner --status open --blocking --summary "Need operator confirmation of the release owner."
 agenttalk onboarding show --id ob-api
 ```
 
@@ -978,7 +991,7 @@ waiver.
 ```powershell
 agenttalk gate set --from codex-lead --scope release:v1 --name tests --status unknown --severity blocker
 agenttalk gate check --scope release:v1
-agenttalk gate waive --from codex-lead --scope release:v1 --name tests --operator codex-lead --reason ci-unavailable --expires 2026-07-14
+agenttalk gate waive --from codex-lead --scope release:v1 --name tests --operator codex-lead --reason ci-unavailable --expires $((Get-Date).AddDays(7).ToString('yyyy-MM-dd'))
 ```
 
 An empty `gate check`, including `--release` or a scope with no applicable rows, says “nothing checked (0 applicable
@@ -989,10 +1002,11 @@ commands inspect recorded states, so the count is not a count of passing tests o
 existing unscoped gate view and `gates.count`.
 
 Close records aggregate gates, review lenses, sign-offs, remediation, and a
-frozen revision:
+frozen revision. A close reads only the checks of its own part (`--scope`, or `--gate-scope` if given), and a part
+with no check says GO, so name the part of the checks above:
 
 ```powershell
-agenttalk close open --id rel-071 --from codex-lead --scope release --revision <sha> --non-lane-isolation-not-asserted
+agenttalk close open --id rel-071 --from codex-lead --scope release --gate-scope release:v1 --revision <sha> --non-lane-isolation-not-asserted
 agenttalk close check --id rel-071
 agenttalk close publish --id rel-071 --from codex-lead --verdict go
 ```

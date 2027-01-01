@@ -71,6 +71,11 @@ older agenttalk installed there could run instead. To check which copy a termina
 inside the `agenttalk-env` folder (or the folder name you chose). The README also says how to call a
 project's own Python by its full path, without activating it.
 
+In Git Bash on Windows the environment's Python is `agenttalk-env/Scripts/python.exe`, not `bin/python`. Set
+`AGENTTALK_PY` with `$(pwd)`, as the README does, or write the path as `/c/...`. Do not put a `C:/...` path into
+PATH: PATH is split at the colon, so an older agenttalk elsewhere on PATH can run instead. Then check
+`command -v agenttalk`.
+
 If you run commands from inside a Codex sandbox and bare `agenttalk` is denied,
 use the module form with that environment's Python (on Linux or macOS write `"$AGENTTALK_PY"` instead of
 `& $env:AGENTTALK_PY`):
@@ -87,6 +92,18 @@ agenttalk status
 agenttalk doctor
 ```
 
+Keep agenttalk's own files out of Git. Add these four lines to your project's `.gitignore` and commit that file; a
+close (Section 10) needs a clean checkout:
+
+```text
+.agenttalk/
+.worktrees/
+.claude/settings.json
+.codex/hooks.json
+```
+
+If your project already tracks one of the last two files, commit its change instead.
+
 The roster must contain at least one agent. You can initialize a project for a
 single Claude or Codex terminal and add another roster member later:
 
@@ -94,6 +111,9 @@ single Claude or Codex terminal and add another roster member later:
 agenttalk init --here --agents claude
 agenttalk init --here --agents codex
 ```
+
+Run one of these two lines, not both. A second `init` keeps the first team list, although it says `initialized`. To
+add another assistant later, use `agenttalk roster add <name>`.
 
 With a single-agent roster, set only `AGENTTALK_SELF`; do not set
 `AGENTTALK_PEER` until another agent has been added. Messaging commands that
@@ -105,6 +125,10 @@ inside its workspace sandbox:
 ```powershell
 agenttalk codex-config --enable
 ```
+
+This writes a block for this project into your own Codex settings (`~/.codex/config.toml`). Codex then runs **every**
+command in this project without asking, not only agenttalk, and may write in the project folder. Check it with
+`agenttalk codex-config --status`; undo it with `agenttalk codex-config --disable` (the project stays trusted).
 
 On Windows PowerShell, set the current terminal identity like this:
 
@@ -403,8 +427,10 @@ Use `wait` for live listening:
 
 ```powershell
 agenttalk wait --for codex-rev --timeout 1800
-agenttalk wait --for codex-rev --to-request <request-id> --kind review-result
+agenttalk wait --for claude-dev --to-request <request-id> --kind review-result
 ```
+
+The one who asked for the review waits for its result: in Section 5 that is `claude-dev`.
 
 If `wait --refuse-stacked-wait` exits 6, another live waiter already owns that
 mailbox. Stop the duplicate; one live consumer per agent is the supported rule.
@@ -449,6 +475,9 @@ Basic lead cadence:
    agenttalk threads --for claude-lead
    agenttalk wait --for claude-lead --to-request <request-id>
    ```
+
+   A wait with `--to-request` shows the reply but leaves it unread. When you have handled it, close the thread with
+   `agenttalk ack --for claude-lead --to-request <request-id>`.
 
 4. Route human decisions through the liaison path. Workers should use
    `escalate`, not ask their own terminal:
@@ -589,6 +618,11 @@ agenttalk supervise --init
 This writes `.agenttalk/supervisor.json`, `.agenttalk/supervisor.ps1`,
 `.agenttalk/supervisor-task.ps1`, `.agenttalk/deadman.ps1`, and
 `.agenttalk/bin/agenttalk.cmd`.
+
+The scaffold holds placeholder agents. Before you start the monitor, put your agents and their launch commands in
+`.agenttalk/supervisor.json` (see the [supervisor tutorial](supervisor-tutorial.md)), and run
+`agenttalk supervise --bootstrap-check`. Fix every error it reports, except `supervisor_agent_not_fresh`, which
+clears once the monitor runs.
 
 The Windows scripts require PowerShell Core 7+. Stable 7.4+ is recommended;
 stable 7.0-7.3 and prereleases run with warnings, while Windows PowerShell 5.1
@@ -1019,6 +1053,8 @@ Assign a lane:
 agenttalk lane assign --id docs-manual --from claude-lead --assignee codex-dev --domain docs --base main --target main --path docs
 ```
 
+Replace `main` with your branch's name here and in `onboarding create` below; `git branch --show-current` prints it.
+
 Find the worktree:
 
 ```powershell
@@ -1072,6 +1108,14 @@ still exists or is in use: one that makes a new checkout is refused only while t
 lane branch exists, and `--no-worktree --advisory` goes ahead even then. Nothing is
 removed: the earlier checkout stays, kept in the lane record as a claim
 (`occupancy_worktrees`).
+
+Commit the work first, in the folder that `lane workspace` prints (`git -C <workspace> add -A`, then
+`git -C <workspace> commit`). Delivery takes only commits. A file that is not committed is left out, `deliver` still
+says GO, and the lane waits in `cleanup_pending`. Committing it then does not add it to the delivery: move the file
+out of the lane folder, run `lane deliver` again, and deliver the file with a new lane. If you already committed
+there, `deliver` answers `worktree HEAD changed before teardown`. With nothing uncommitted left there, keep your
+commit (`git -C <workspace> branch keep-work`), set the lane branch back to the delivered commit
+(`git -C <workspace> reset --hard <id>`, where `<id>` is the one after `@` in the `delivered` line) and deliver again.
 
 Deliver:
 
@@ -1160,8 +1204,8 @@ Record evidence as the team reads code and docs:
 
 ```powershell
 agenttalk onboarding record --id ob-api --from codex-dev --kind segment --key cli --status accepted --summary "CLI parser and README command reference mapped." --path src/agenttalk/cli.py --path README.md
-agenttalk onboarding record --id ob-api --from codex-review --kind drift --key docs.cli.reference --status open --segment cli --source docs --confidence medium --summary "README command table may lag parser help."
-agenttalk onboarding record --id ob-api --from codex-test --kind unknown --key release.owner --status open --blocking --summary "Need operator confirmation of the release owner."
+agenttalk onboarding record --id ob-api --from codex-rev --kind drift --key docs.cli.reference --status open --segment cli --source docs --confidence medium --summary "README command table may lag parser help."
+agenttalk onboarding record --id ob-api --from codex-dev --kind unknown --key release.owner --status open --blocking --summary "Need operator confirmation of the release owner."
 ```
 
 Inspect or update the run:
@@ -1186,11 +1230,12 @@ Gate examples:
 agenttalk gate set --from claude-lead --scope release:manual --name tests --status unknown --severity blocker
 agenttalk gate list
 agenttalk gate check --scope release:manual
-agenttalk gate waive --from claude-lead --scope release:manual --name tests --operator claude-lead --reason ci-unavailable --expires 2026-07-14
+agenttalk gate waive --from claude-lead --scope release:manual --name tests --operator claude-lead --reason ci-unavailable --expires $((Get-Date).AddDays(7).ToString('yyyy-MM-dd'))
 ```
 
 A blocker gate in `red` or `unknown` yields HOLD unless a valid scoped waiver
-exists. A blocker gate can be set green only with automation evidence. Use a
+exists. The waiver above ends in a week; in sh, write `--expires "$(date -d '+7 days' +%F)"` (macOS:
+`date -v+7d +%F`). `gate waive` also accepts a date in the past, and such a waiver counts as none. A blocker gate can be set green only with automation evidence. Use a
 waiver only when the operator deliberately accepts the residual risk; record the
 reason and expiration.
 
@@ -1207,10 +1252,12 @@ Exit `3` means stop: the request was withdrawn, it was sent before the latest
 epoch barrier, message history is unreadable or invalid, or a gate says HOLD.
 A message file anywhere that cannot be read or is not a well-formed message stops `check` with exit 3, even for an unknown request ID and without `--epoch`. A non-barrier file rejected only for its team, signature or unknown kind does not stop `check` (#1156); run `agenttalk doctor`. An invalid barrier stops `check --epoch`.
 
-Close records aggregate gates and review evidence for a frozen revision:
+Close records aggregate gates and review evidence for a frozen revision. A close reads only the checks of its own
+part: `--scope`, or `--gate-scope` if given. A part that holds no check says GO. The checks above are in
+`release:manual`, so name it:
 
 ```powershell
-agenttalk close open --id rel-070 --from claude-lead --scope release --revision <sha> --non-lane-isolation-not-asserted
+agenttalk close open --id rel-070 --from claude-lead --scope release --gate-scope release:manual --revision <sha> --non-lane-isolation-not-asserted
 agenttalk close check --id rel-070
 agenttalk close publish --id rel-070 --from claude-lead --verdict go
 ```
@@ -1307,9 +1354,11 @@ agenttalk knowledge pull --type lesson --scope docs
 agenttalk knowledge pull --type lesson --include-uncurated
 agenttalk knowledge search explicit-root --scope docs
 agenttalk knowledge show kn-0123456789ab  # one note by its id, as cited
-agenttalk knowledge search --domain docs --key docs-help-flags --type lesson --limit 1 --json -- docs-help-flags
+agenttalk knowledge search --domain docs --key docs-help-flags --type gotcha --limit 1 --json -- docs-help-flags
 agenttalk knowledge onboard --scope docs --lesson-limit 5
 ```
+
+Give `--type` the type the note was published with; another type answers `[]`.
 
 `search --domain <domain> --key <key>` returns only the note with exactly that key, chosen
 before `--limit` applies, so other notes that merely mention the key cannot crowd it out; the
@@ -1353,9 +1402,12 @@ validate` to check the registry.
 Publish a lesson with its required review fields:
 
 ```powershell
-agenttalk knowledge publish --from claude-lead --type lesson --key docs.explicit-root --scope docs --trigger manual-docqa --evidence-ref q-docqa-001 --applies-to docs --review-after 2026-08-01 --expires-at 2027-01-01 --anchor-kind request --request-id q-docqa-001 -m "Use explicit roots when documenting reusable commands."
+agenttalk knowledge publish --from claude-lead --type lesson --key docs.explicit-root --scope docs --trigger manual-docqa --evidence-ref q-docqa-001 --applies-to docs --review-after $((Get-Date).AddDays(30).ToString('yyyy-MM-dd')) --expires-at $((Get-Date).AddMonths(6).ToString('yyyy-MM-dd')) --anchor-kind request --request-id q-docqa-001 -m "Use explicit roots when documenting reusable commands."
 agenttalk knowledge pull --type lesson --scope docs --tags docs --include-uncurated
 ```
+
+Both dates must lie in the future: a lesson past its expiry date is hidden at once, although `publish` accepts it. In
+sh, write `$(date -d '+30 days' +%F)` and `$(date -d '+6 months' +%F)` (macOS: `date -v+30d +%F`, `date -v+6m +%F`).
 
 ### Lesson packs
 
