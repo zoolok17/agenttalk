@@ -2322,7 +2322,9 @@ worked for hours answers more slowly and carries stale ideas. In 0.101.1 no comm
 gives **one** seat a fresh conversation. Since 0.101.1: 0.102.0 adds
 `agenttalk session fresh --from lead --for <seat> --reason '...'` (`--from` names you as the requester; without it the command may not know who you are, see 2d), which starts that seat's next turn on a new
 conversation, between turns, without stopping it. The seat should write down what comes next first.
-This was read from the changelog and `--help`, not run; the steps below are the ones that were
+Since 0.115.0, `agenttalk task --fresh` asks the receiving wrapper (0.115.0 or later) to start a new conversation
+just before that task. If it cannot confirm a fresh start, the task waits and the wrapper retries. Do not resend it.
+For `session fresh`, we read the changelog and `--help` without running the command. The steps below were
 checked. (`agenttalk reset` exists, but it clears the
 whole team's messages and state: never use it for this.) A wrapped seat gets a new
 conversation when its **model or effort changes**; with the same settings it resumes its
@@ -2339,6 +2341,12 @@ says, in plain words: what was done, what is in progress and with whom, what is
 blocked and why, which decisions your human still owes, what each seat is doing, and
 what happens next. Someone who starts reading cold (including you, after your own
 window is reset) must be able to carry on from it.
+
+Every note carries `Picture last verified`; the first note after a restart fills in `Stopped at` (or unknown) and `Still uncertain`. `Picture last verified` is the time the bus and the code host were last checked in full.
+
+`Stopped at: <time or unknown>. Picture last verified: <time UTC>. Still uncertain: <list>.`
+
+Follow the restart steps in the [Claude lead skill](https://github.com/zoolok17/agenttalk/blob/master/src/agenttalk/skills/claude/agenttalk.lead.md#hard-boundaries) or the [Codex lead skill](https://github.com/zoolok17/agenttalk/blob/master/src/agenttalk/skills/codex/agenttalk-lead/SKILL.md#hard-boundaries) (`agenttalk-lead/SKILL.md`).
 
 ## Step 7. Giving work and checking it
 

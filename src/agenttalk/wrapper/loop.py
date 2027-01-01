@@ -342,6 +342,8 @@ def _with_reply_draft(store, agent: str, record: dict) -> dict:
         if path.is_file() and not (watchdog and reply_transport.preserve_interrupted_draft(path)):
             if not reply_transport.keep_earlier_draft(path):  # #1302: never at the cost of the new answer
                 print(f"agenttalk wrap: could not keep the earlier draft {pc.line(str(path))}", file=sys.stderr)
+                if prev.get("park_detail") == "connection":
+                    raise RuntimeError("could not keep the connection retry's earlier draft")
         path.unlink(missing_ok=True)
     except OSError:
         return record
@@ -875,6 +877,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
              on_contention_persisting: Callable[[dict], None] | None = None,
              on_runtime_idle: Callable[[], None] | None = None,
              on_idle_poll: Callable[[], None] | None = None,
+             prepare_head: Callable[[dict], bool] | None = None,
              on_runtime_dead_letter: Callable[[dict], None] | None = None,
              capacity_refresh: Callable[[], None] | None = None,
              capacity_interval_seconds: float = 60.0,
@@ -1011,7 +1014,8 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
                 max_turns=max_turns, max_polls=max_polls, max_wall=max_wall,
                 stamp=stamp, on_health_idle=on_health_idle,
                 on_runtime_idle=on_runtime_idle,
-                commit_gate=commit_gate, on_contention=on_one_shot_contention, on_reply_unsent=on_one_shot_unsent)
+                commit_gate=commit_gate, on_contention=on_one_shot_contention, on_reply_unsent=on_one_shot_unsent,
+                prepare_head=prepare_head)
         return _run_continuous(
             store, agent, drive, idle_interval=idle_interval,
             max_idle_interval=max_idle_interval, heartbeat_interval=heartbeat_interval,
@@ -1034,6 +1038,7 @@ def run_loop(store, agent: str, drive: Callable[[dict], object], *,
             on_contention_persisting=on_contention_persisting,
             on_runtime_idle=on_runtime_idle,
             on_idle_poll=on_idle_poll,
+            prepare_head=prepare_head,
             on_runtime_dead_letter=on_runtime_dead_letter,
             capacity_refresh=capacity_refresh,
             capacity_interval_seconds=capacity_interval_seconds,
@@ -1078,6 +1083,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                     commit_gate,
                     reminder_owner: str,
                     on_idle_poll: Callable[[], None] | None = None,
+                    prepare_head: Callable[[dict], bool] | None,
                     now_iso: Callable[[], str],
                     wrapper_generation: str | None = None,
                     on_message_disposed: Callable[[dict, str, dict], None] | None = None,
@@ -1091,7 +1097,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
 
         Called right after a consumption is confirmed, with the resolution the
         loop committed. Never raises and never changes what the loop does."""
-        if record.get("kind") == "question":
+        if record.get("kind") in ("question", "task", "review-request"):
             outage = _outage_state()
             if outage:
                 attempt = store.attempt_record(agent, record.get("id")) or {}
@@ -1639,6 +1645,8 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
             routed = False
         store.mark_usage_notice(agent, record.get("id"), routed=routed,
                                 next_at_epoch=None if routed else now_e + usage_park.NOTICE_RETRY_SECONDS)
+        rec.update(notice_routed=routed, notice_next_at=None if routed else now_e + usage_park.NOTICE_RETRY_SECONDS)
+        rec["notice_tries"] = _safe_int(rec.get("notice_tries")) + 1
         if outage:
             _outage_state("routed" if routed else "unrouted")
 
@@ -1738,7 +1746,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 # The saved time wins over a restart for a cool-down. A wake that cannot be trusted
                 # (absent, invalid, already used, or beyond any wake the schedule arms) is armed
                 # again here, at its current step, and the head is NOT probed at once.
-                rec = store.rearm_cooldown_wake(agent, head_id, now_epoch=now_e) or rec
+                rec = unsaved_waits.get(head_id) or store.rearm_cooldown_wake(agent, head_id, now_epoch=now_e) or rec
             wake_is_due = usage_park.wake_due(rec, now_e)
             if rec.get("park_detail") == "connection":
                 started = _outage_state().get("connection_at", _iso_epoch(rec.get("parked_at")) or now_e)
@@ -1775,7 +1783,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         sleep(fail_sleep)
         fail_sleep = min(max_idle_interval, fail_sleep * 2.0)
 
-    def _hold_park(record: dict) -> None:
+    def _hold_park(record: dict, *, notify: bool = True) -> None:
         """Blocked-but-alive RE-DRIVING park for a TRANSIENT gateway HOLD (CLASS_GATEWAY_HELD,
         #62): the mint refused because the gateway is held/unresolved - NO child spawned, NO
         spend. CLEAR the write-ahead attempt (drive() already stamped it via record_attempt_start)
@@ -1810,7 +1818,7 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         if held_head_id is not None and held_head_id != held_head_persisted:
             store.write_gateway_held(agent, held_head_id)     # a replacement wrapper must still know the head is held
             held_head_persisted = held_head_id
-        if isinstance(head_id, str) and head_id not in gateway_held_escalated:
+        if notify and isinstance(head_id, str) and head_id not in gateway_held_escalated:
             gateway_held_escalated.add(head_id)
             try:                              # a notification must never crash the loop
                 if on_escalate is not None:
@@ -2027,6 +2035,14 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         if (_head_is_held(record, held_rec)
                 and _stand_down_behind_held_head(record)):
             return turns
+
+        # #475 `task --fresh`: before anything is counted or reserved for this message
+        ready = prepare_head is None or prepare_head(record)
+        if ready is None and _commit(record):
+            continue                        # cancelled: consumed without a turn
+        if not ready:
+            _hold_park(record, notify=False)
+            continue
 
         legacy_gate_resolution = None
         if commit_gate is not None:
@@ -2559,6 +2575,15 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
         # re-probe.
         reprobe_generation_consumed: str | None = None
         head_id = record.get("id")
+        waiting = unsaved_waits.get(head_id) or store.attempt_record(agent, head_id) or {}
+        if (waiting.get("park_detail") == "connection"
+                and (missing_answer.withdrawn(store, agent, record)
+                     or reply_transport.landed_reply_exists(store, agent=agent, record=record))
+                and _commit(record, legacy_gate_resolution)):
+            _disposed(record, site="withdrawn", counted_turn=False)
+            store.clear_attempt(agent, head_id)
+            unsaved_waits.pop(head_id, None)
+            continue
         held, usage_probe = _usage_wait(record)
         if held:
             continue
@@ -2921,6 +2946,20 @@ def _run_continuous(store, agent: str, drive: Callable[[dict], object], *,
                 return turns
             continue
         # FAILED turn.
+        if (usage_limit_park and outcome.limit_provider == "claude" and outcome.limit_detail == "connection"
+                and outcome.failure_class == CLASS_INFRA and not outcome.interrupted
+                and record.get("kind") in ("task", "review-request")):
+            started = _outage_state("connection", continued=usage_probe is not None)["connection_at"]
+            if (_now_epoch() >= started + CONNECTION_OUTAGE_LIMIT_SECONDS
+                    or _safe_int((store.attempt_record(agent, head_id) or {}).get("connection_failures")) >= 2):
+                if ((missing_answer.withdrawn(store, agent, record) or reply_transport.landed_reply_exists(
+                        store, agent=agent, record=record)) and _commit(record, legacy_gate_resolution)):
+                    _disposed(record, site="withdrawn", counted_turn=False)
+                    store.clear_attempt(agent, head_id)
+                    continue
+                _dispose(record, failure_class=CLASS_AMBIGUOUS, reason="provider connection failed",
+                         child_output_tail=outcome.child_output_tail)
+                continue
         if (commit_gate is None and outcome.limit_fact is None and outcome.failure_class != CLASS_GATEWAY_HELD
                 and missing_answer.withdrawn(store, agent, record) and _commit(record)):
             _disposed(record, site="withdrawn", counted_turn=True, outcome=outcome)
@@ -3139,7 +3178,8 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
                   on_health_idle: Callable[..., None] | None = None,
                   on_runtime_idle: Callable[[], None] | None = None,
                   commit_gate=None, on_contention: Callable[[LockContention | None], None] | None = None,
-                  on_reply_unsent: Callable[[str], None] = lambda reason: None) -> int:
+                  on_reply_unsent: Callable[[str], None] = lambda reason: None,
+                  prepare_head: Callable[[dict], bool] | None = None) -> int:
     """SCOPED one-shot loop for an ephemeral reviewer (see run_loop). Receives only
     messages on ``rid`` so unrelated traffic neither starves it nor is consumed from
     the global inbox; bounded so it always terminates."""
@@ -3272,11 +3312,16 @@ def _run_one_shot(store, agent: str, drive: Callable[[dict], bool], *, rid: str,
             cur_sleep = min(max_idle_interval, cur_sleep * 2.0)
             continue
         cur_sleep = idle_interval
-        if is_terminal_control(record) and commit_gate is None:
-            # scoped record on a rescinded/closed thread: consume + stop (terminal).
+        # scoped record on a rescinded/closed thread, or a `task --fresh` cancelled (#475): consume + stop (terminal).
+        if (is_terminal_control(record) and commit_gate is None
+                or (ready := prepare_head is None or prepare_head(record)) is None):
             recv_api.commit(store, agent, record)
             _runtime_idle()
             return turns
+        if not ready:
+            _stamp()
+            sleep(max_idle_interval)
+            continue
         legacy_gate_resolution = None
         if commit_gate is not None:
             from .obligations import LANDED_REPLAY_CONTENDED, GateError, ResolverState

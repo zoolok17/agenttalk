@@ -40,7 +40,7 @@ import stat
 from pathlib import PurePath
 from typing import Any
 
-from agenttalk import barrier_advice
+from agenttalk import _atomic, barrier_advice
 from agenttalk import domains as dom
 from agenttalk import printed_commands as pc
 
@@ -1101,8 +1101,6 @@ def _integrity_secret_path(store):
 
 
 def _integrity_secret(store, *, create: bool = True) -> bytes:
-    from agenttalk import _atomic
-
     path = _integrity_secret_path(store)
 
     def read_existing() -> bytes | None:
@@ -1194,7 +1192,6 @@ def load_lanes(store) -> dict:
     """Load lanes.json. Missing = empty. A malformed file FAILS CLOSED for lane
     commands (LaneError) but the caller must ensure this never bricks unrelated bus
     commands — only lane commands call this."""
-    import json
     path = lanes_path(store)
     try:
         path.lstat()
@@ -1203,21 +1200,22 @@ def load_lanes(store) -> dict:
     except OSError as e:
         raise LaneError(f"could not inspect {pc.line(str(path))}: {e}") from e
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, OSError) as e:
+        return _atomic.read_recoverable(path, _parse_lanes)
+    except (ValueError, OSError, RecursionError) as e:
         raise LaneError(f"{pc.line(str(path))} is unreadable/corrupt: {e}") from e
+
+
+def _parse_lanes(text: str) -> dict:
+    data = json.loads(text)
     if not isinstance(data, dict) or not isinstance(data.get("lanes"), dict):
         raise LaneError("lanes.json is malformed (expected {schema_version, lanes})")
     return data
 
 
 def save_lanes(store, data: dict) -> None:
-    import json
-
-    from agenttalk import _atomic
     path = lanes_path(store)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic.write_text(path, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True))
+    _atomic.write_text(path, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True), recovery=True)
 
 
 def row_identity_reason(key: str, row: dict) -> str | None:

@@ -15,7 +15,7 @@ OPTIONS = set("""
     manage_waiting cadence guard_cadence on_health_idle on_proof_warning on_health_parked
     on_health_contention on_one_shot_contention on_one_shot_unsent on_contention_persisting
     on_runtime_idle on_idle_poll on_runtime_dead_letter capacity_refresh wrapper_generation
-    commit_gate on_message_disposed usage_limit_park
+    commit_gate on_message_disposed usage_limit_park prepare_head
 """.split())
 
 

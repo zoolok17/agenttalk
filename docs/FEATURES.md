@@ -116,7 +116,7 @@ This page lists agenttalk's features in plain words: what it does today (Part 1)
   Start with: `agenttalk checkpoint save` and `agenttalk checkpoint resume`.
   Details: [README, a restarted assistant can carry on](https://github.com/zoolok17/agenttalk/blob/master/README.md#what-it-does-well-that-you-might-not-guess).
 - **A fresh conversation on request.** Ask an assistant's wrapper to start the next turn in a new conversation, for example when the old one has grown so long that every turn is slow or costly. Nothing is stopped.
-  Start with: `agenttalk session fresh`.
+  Start with: `agenttalk session fresh` for the next turn. From 0.115.0, use `agenttalk task --fresh` to start a new conversation just before one specific task.
   Details: [README, command reference](https://github.com/zoolok17/agenttalk/blob/master/README.md#command-reference-by-category).
 - **Stopping one seat.** You tell the assistant you talk to why a seat should stop, and it passes your decision on. If no such assistant is named, only the team's one lead can do this. The seat stops by itself when it reads the decision. agenttalk cannot yet confirm that the program has ended, so make sure of that before you start the seat again.
   Start with: ask the assistant you talk to. The command it uses is `agenttalk release` with `--relay-human` and your reason.

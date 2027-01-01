@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -34,7 +35,7 @@ def _is_windows() -> bool:
 
 
 def write_text(path: Path, text: str, *, encoding: str = "utf-8",
-               newline: str = "\n", require_replace: bool = False) -> None:
+               newline: str = "\n", require_replace: bool = False, recovery: bool = False) -> None:
     """Durably write ``text`` to ``path`` - atomic where the platform allows it.
 
     Normal path (POSIX + ordinary Windows): write a sibling temp file, fsync it,
@@ -58,7 +59,7 @@ def write_text(path: Path, text: str, *, encoding: str = "utf-8",
     global _sandbox_direct_write
     path.parent.mkdir(parents=True, exist_ok=True)
     if _sandbox_direct_write and not require_replace:
-        _direct_write(path, text, encoding=encoding, newline=newline)
+        _direct_write(path, text, encoding=encoding, newline=newline, recovery=recovery)
         return
     fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
     try:
@@ -77,7 +78,7 @@ def write_text(path: Path, text: str, *, encoding: str = "utf-8",
             # final path; LATCH the flag ONLY after that SUCCEEDS (Codex
             # guardrail: never flip on a mere WinError5). A failing direct-write
             # raises loudly + leaves the flag false.
-            _direct_write(path, text, encoding=encoding, newline=newline)
+            _direct_write(path, text, encoding=encoding, newline=newline, recovery=recovery)
             _sandbox_direct_write = True
             try:
                 os.unlink(tmp)
@@ -93,9 +94,43 @@ def write_text(path: Path, text: str, *, encoding: str = "utf-8",
         raise
 
 
-def _direct_write(path: Path, text: str, *, encoding: str, newline: str) -> None:
-    """Direct (non-atomic) overwrite of the FINAL path - no temp, no rename, no
-    delete. The Codex-sandbox fallback write primitive (see write_text)."""
+@contextmanager
+def _recovery_file(path: Path, mode: str):
+    # Check the open file before cutting it short. A link could point back to the original.
+    copy = path.with_name(path.name + ".recover")
+
+    def opener(name, flags):
+        return os.open(name, flags | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
+
+    if copy.is_symlink():
+        raise OSError(f"Cannot use a link for {copy.name}")
+    with open(copy, mode, encoding="utf-8", newline="\n", opener=opener) as f:
+        opened = os.fstat(f.fileno())
+        if not copy.is_file() or opened.st_nlink != 1 or not os.path.samestat(copy.lstat(), opened):
+            raise OSError(f"Cannot use {copy.name} as a private copy")
+        yield f
+
+
+def read_recoverable(path: Path, parse) -> dict:
+    try:
+        return parse(path.read_text(encoding="utf-8"))
+    except (ValueError, RecursionError) as exc:
+        # A previous copy can be out of date. Leave the decision to the person reading the error.
+        try:
+            with _recovery_file(path, "r") as f:
+                parse(f.read())
+        except (ValueError, OSError, RecursionError):
+            raise exc from None
+        raise ValueError(f"{exc}. If {path.name}.recover has the right changes, copy it over {path.name}.") from exc
+
+
+def _direct_write(path: Path, text: str, *, encoding: str, newline: str, recovery: bool) -> None:
+    if recovery:
+        with _recovery_file(path, "a") as copy:
+            copy.truncate(0)
+            copy.write(text)
+            copy.flush()
+            os.fsync(copy.fileno())
     with open(path, "w", encoding=encoding, newline=newline) as f:
         f.write(text)
         f.flush()

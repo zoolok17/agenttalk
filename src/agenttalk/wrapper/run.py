@@ -2884,15 +2884,55 @@ def _result_usage(raw: object) -> dict | None:
     }
 
 
+def _codex_total(usage: object) -> dict | None:
+    """Codex sends conversation totals, with all zeros when no reading arrived."""
+    from agenttalk.turn_events import _is_int
+
+    if not isinstance(usage, dict):
+        return None
+    total = {key: usage.get(key) for key in ("input_tokens", "output_tokens")}
+    total["cache_read_tokens"] = usage.get("cached_input_tokens")
+    total["reasoning"] = usage.get("reasoning_output_tokens")
+    if "cache_write_input_tokens" in usage:
+        total["cache_write_tokens"] = usage["cache_write_input_tokens"]
+    if not all(map(_is_int, total.values())) or not any(total.values()):
+        return None
+    if total["cache_read_tokens"] > total["input_tokens"] or total["reasoning"] > total["output_tokens"]:
+        return None
+    total.setdefault("cache_write_tokens", None)
+    return total
+
+
+def _codex_usage(total: dict | None, previous: dict | None) -> dict | None:
+    """Only a fresh launch can start from zero (an empty previous total)."""
+    if total is None or previous is None:
+        return None
+    delta = {}
+    for key, value in total.items():
+        before = previous.get(key, 0)
+        if value is not None and before is not None and value < before:
+            return None
+        delta[key] = None if value is None or before is None else value - before
+    if not delta["input_tokens"] and not delta["output_tokens"]:
+        return None
+    delta["input_tokens"] -= delta["cache_read_tokens"]
+    reasoning = delta.pop("reasoning")
+    if delta["input_tokens"] < 0 or reasoning > delta["output_tokens"]:
+        return None
+    return delta
+
+
 class _DispatchTrace:
     """What one dispatch did, for the optional turn journal. Observe-only."""
 
-    __slots__ = ("launched", "spawn_error", "usage")
+    __slots__ = ("launched", "spawn_error", "usage", "thread_id", "codex_total")
 
     def __init__(self) -> None:
         self.launched = False
         self.spawn_error = False
         self.usage: dict | None = None
+        self.thread_id: str | None = None
+        self.codex_total: dict | None = None
 
     def mark_launched(self) -> None:
         self.launched = True
@@ -3080,6 +3120,47 @@ def _apply_fresh_request(store, agent: str, session_state, persist, owner_check=
         if lifecycle_log is not None:
             lifecycle_log.fresh_request_pending(exc)
         return
+
+
+def fresh_before(store, agent: str, session_state, persist, record: dict, told: set) -> bool | None:
+    """A task sent with `task --fresh` starts on a new conversation (#475). False: hold the task, do not run it.
+    None: it was cancelled, so let it go without a reset and without a turn."""
+    from agenttalk import printed_commands as pc, threads
+
+    from . import missing_answer, session as _session
+
+    meta, sender, rid = record.get("meta") or {}, record.get("from"), f"msg-{record.get('id')}"
+    if record.get("kind") != "task" or meta.get("fresh_start") != "1":
+        return True
+    # The one rule: cancelled for certain, it goes; started fresh, it runs; anything else, it waits.
+    try:
+        gone = (threads.cancelled_request(store.valid_messages(), "task", sender, agent, meta.get("request_id"))
+                or missing_answer.withdrawn(store, agent, record))
+        if gone:
+            return None
+        if gone is None:
+            raise ValueError("a damaged message file may be its cancellation")
+        saved = _session._saved_record(store, agent) or {}  # on disk: already started for this message
+        if saved.get("fresh_request_id") != rid and sender not in (store.sole_lead(), store.operator_facing()):
+            raise ValueError(f"{sender} is no longer the lead or the liaison")
+        _session.apply_fresh_request(store, agent, session_state, persist,
+                                     {"request_id": rid, "requested_by": sender, "reason": "task --fresh"})
+        return True
+    except Exception as exc:  # noqa: BLE001 - whatever failed, the old conversation must not get this task
+        try:  # "told" decides about the notice only, never about whether the task runs
+            if not (rid in told or any(m.sender == agent and m.meta.get("fresh_held_for") == record["id"]
+                                       for m in store.valid_messages())):  # read once per task, also after a restart
+                store.send(sender=agent, recipient=sender, kind="note", subject="task waiting: fresh start failed",
+                           meta={"fresh_held_for": record["id"]}, body=(
+                               f"{agent} has not run your task {record['id']}: the new conversation you asked for with "
+                               f"--fresh could not start ({pc.line(str(exc))}). The task is waiting and is tried again "
+                               "by itself, so do not send it again. If it keeps waiting, fix that cause. To give the "
+                               "task up, cancel it: "
+                               + pc.cmd("agenttalk rescind --to-request {r} -m TEXT", r=meta.get("request_id"))))
+            told.add(rid)
+        except Exception as notice_exc:  # noqa: BLE001 - told on a later try
+            sys.stderr.write(f"agenttalk wrap: could not report the waiting task: {pc.line(str(notice_exc))}\n")
+        return False
 
 
 def _owner_path(store, agent: str):
@@ -3277,6 +3358,7 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
     active_message_id: str | None = None
     active_message_at: str | None = None
     active_checked = False
+    active_request = False
     if spawn is not None:
         spawner = spawn                     # tests inject their own (argv, stdin) spawner
     else:
@@ -3454,12 +3536,19 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
                 _session.observe_event(session_state, raw)   # capture codex thread_id
                 sig["conversation_fold"].note(raw)           # W1: this conversation's size
                 if isinstance(raw, dict) and cli == "claude" and raw.get("type") == "result":
-                    sig["connection_error"] = (active_checked and raw.get("is_error") is True and
+                    sig["connection_error"] = ((active_checked or active_request) and raw.get("is_error") is True and
                                                raw.get("api_error") == "connection_failed")
                 if trace is not None and cli == "claude":
                     usage = _result_usage(raw)
                     if usage is not None:
                         trace.usage = usage
+                elif trace is not None and cli == "codex" and isinstance(raw, dict):
+                    if raw.get("type") == "thread.started":
+                        tid = raw.get("thread_id")
+                        trace.thread_id = tid if isinstance(tid, str) and tid else None
+                        trace.codex_total = None
+                    elif raw.get("type") == "turn.completed":
+                        trace.codex_total = _codex_total(raw.get("usage"))
                 if cli == "claude":
                     # Folded regardless of `park_on` - the park FEATURE can be off while two
                     # OTHER consumers still need this same fold to validate against the
@@ -3628,6 +3717,8 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
         including preflight refusal, a held or capped gateway, an OS error and any
         other exception, which is re-raised untouched."""
         if turn_events is None or not active_message_id or cli not in ("claude", "codex"):
+            if cli == "codex" and hasattr(session_state, "_codex_totals"):
+                session_state._codex_totals.clear()
             return _run_one_body(spec, turn_id=turn_id, after_spawn=after_spawn)
         trace = _DispatchTrace()
         began = time.monotonic()
@@ -3649,6 +3740,12 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             # `sig` is None only when an exception is propagating; nothing in
             # this block may replace it or the returned result.
             try:
+                if cli == "codex" and trace.launched:
+                    # Shared with timer turns, outside the dataclass fields saved to disk.
+                    before = getattr(session_state, "_codex_totals", {}).get(trace.thread_id)
+                    session_state._codex_totals = {trace.thread_id: trace.codex_total}
+                    if trace.thread_id:
+                        trace.usage = _codex_usage(trace.codex_total, before if resumed else {})
                 fields = _dispatch_end_fields(
                     trace, sig, backend_profile=backend_profile,
                     duration_ms=int((time.monotonic() - began) * 1000),
@@ -3666,10 +3763,10 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
 
         fact = _usage_limit_fact(sig, failure_class) if park_on else None
         if fact is None:
-            if (park_on and checked and failure_class == CLASS_INFRA and not sig.get("error")
-                    and not _usage_park.local_cause_present(sig) and
+            if (park_on and (checked or sig.get("connection_error")) and failure_class == CLASS_INFRA
+                    and not sig.get("error") and not _usage_park.local_cause_present(sig) and
                     (sig.get("connection_error") or
-                     cli == "claude" and sig.get("soft_stream", {}).get("provider_outage"))):
+                     checked and cli == "claude" and sig.get("soft_stream", {}).get("provider_outage"))):
                 return {"limit_fact": _usage_park.FACT_OUTAGE, "limit_provider": cli,
                         "limit_detail": "connection" if sig.get("connection_error") else None}
             soft = _soft_limit_fact(sig, failure_class) if park_on else None
@@ -3710,8 +3807,9 @@ def make_drive(store, agent: str, cli: str, session_state, base_argv: list[str],
             runtime_writer.idle()
 
     def drive(record: dict) -> DriveOutcome:
-        nonlocal active_message_id, active_parent_request_id, active_message_at, active_checked
+        nonlocal active_message_id, active_parent_request_id, active_message_at, active_checked, active_request
         active_checked = isinstance(record.get("owed_action"), dict)
+        active_request = record.get("kind") in ("task", "review-request")
         meta = record.get("meta") if isinstance(record.get("meta"), dict) else {}
         parent = meta.get("request_id")
         active_parent_request_id = parent if isinstance(parent, str) and parent else None
@@ -4124,6 +4222,9 @@ def make_cadence_drive(store, agent: str, cli: str, session_state, base_argv: li
                     message_id=None,
                     turn_id=f"cadence-{uuid.uuid4().hex[:12]}",
                 )
+            # Even a failed timer turn can spend tokens without advancing the turn counter.
+            if cli == "codex" and hasattr(session_state, "_codex_totals"):
+                session_state._codex_totals.clear()
             stream = spawner(argv, spec.stdin)
             for line in stream:
                 s = line.strip()

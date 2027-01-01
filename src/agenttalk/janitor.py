@@ -1154,8 +1154,8 @@ def remove_plainly(path: Path) -> tuple[str, str | None]:
     a symlink or junction found nested in the tree without entering it (a
     link swapped in by another process during the delete is out of scope;
     see `_path_change_reason`). Returns ('absent', None), ('removed', None)
-    or ('FAILED', reason); 'absent' and 'removed' need a confirmed not-found
-    (`_exists`). On FAILED the path stays as the failed attempt left it, for
+    ('FAILED', reason), or ('stopped', reason); 'absent' and 'removed' need a confirmed not-found
+    (`_exists`). On stopped the path stays as the failed attempt left it, for
     the caller to keep and report - files removed before the failure stay
     removed, and read-only flags may have been cleared (`_make_tree_writable`).
     No ownership takeover, no permission grant and no mirror delete: each of
@@ -1174,10 +1174,10 @@ def remove_plainly(path: Path) -> tuple[str, str | None]:
     try:
         gone = not _exists(path)
     except OSError as exc:
-        return "FAILED", delete_reason or f"could not confirm it is gone: {_os_error_text(exc)}"
+        return "stopped", delete_reason or f"could not confirm it is gone: {_os_error_text(exc)}"
     if gone:
         return "removed", None
-    return "FAILED", delete_reason or "still present after the delete"
+    return "stopped", delete_reason or "still present after the delete"
 
 
 def _exists(path: Path) -> bool:
@@ -1302,6 +1302,7 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
         return refuse_ancestry(reason)
     summary: dict[str, int] = {}
     failed: list[tuple[Path, str]] = []
+    stopped: list[tuple[Path, str]] = []
     not_checked: list[tuple[Path, str]] = []  # kept because nothing could show whether anything uses them
     from . import worktree_release  # imported here: that module imports this one
 
@@ -1314,6 +1315,7 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
             # Not checked unless the checks completed and the delete itself ran: an identity or ancestry failure at any
             # point leaves what is at the path unestablished, and the report must not advise removing it by hand.
             unchecked = True
+            committed = False
             # A check the preview could not make stays a failure: a later read that passes does not clear it (#909).
             fence_stop = report.fence_stops.get(c.path)  # the preview's fence refusal stops the sweep here
             failed_here = report.failed_candidates.get(c.path)
@@ -1409,6 +1411,7 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                         if commit.refused:
                             refused = True
                             break
+                        committed = True
                 if refused:
                     summary["refused"] = summary.get("refused", 0) + 1
                     continue
@@ -1435,6 +1438,8 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                     result = "FAILED"
                 else:
                     keep = None
+                    removal = None
+                    window_error = None
                     try:
                         # The last look, made at the removal: every record again under the lane writers' lock, and
                         # the set of checkouts that this removal takes with it.
@@ -1445,28 +1450,56 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
                                 guard.reread()  # the very last look, after the comparison above
                             if keep is None:
                                 unchecked = False  # every check completed; a failure from now on is the delete's own
-                                result, reason = remove_plainly(c.path)
+                                removal = remove_plainly(c.path)
+                                result, reason = removal
                     except (worktree_release.FenceRefused, store_mod.StoreFenceError) as exc:
                         # The fence refused a path after the preflight (a checkout registered outside the fence in the
                         # meantime, or a record path that leads outside): nothing after this touches Git or the disk
                         # (no further candidate, no prune). A `Refused` that is only "in use" is handled below.
-                        result, reason, unchecked = "FAILED", _use_check_failure(exc), True
-                        fence_stop = reason
+                        window_error = _use_check_failure(exc)
+                        fence_stop = window_error
                     except worktree_release.Refused as exc:
-                        keep = _in_use_text(exc)
+                        if removal is None:
+                            keep = _in_use_text(exc)
+                        else:
+                            window_error = _in_use_text(exc)
                     except _UseCheckFailed as exc:
-                        result, reason, unchecked = "FAILED", str(exc), True
+                        window_error = str(exc)
                         if exc.fence:
-                            fence_stop = reason
+                            fence_stop = window_error
                     except Exception as exc:  # any ordinary error at the last look: could not check (#941)
                         if not unchecked and not isinstance(exc, (OSError, ValueError, TypeError)):
                             raise  # from the removal itself, which may have begun: never reported as kept (as before)
-                        result, reason, unchecked = "FAILED", _use_check_failure(exc), True
+                        window_error = _use_check_failure(exc) if unchecked else _exception_text(exc)
+                    if window_error is not None:
+                        if removal is None:
+                            # no result, but the delete had begun (unchecked is off): part of it may be gone
+                            result, reason = "FAILED" if unchecked else "stopped", window_error
+                            unchecked = True
+                        elif result == "stopped":
+                            reason = f"{reason}; {window_error}"
+                        else:
+                            report.apply_failed = True
+                            lines.append(f"FAILED: {_scanned_root_relative(c.path, cfg)}: {window_error}")
                     if keep:
                         lines.append(f"  REFUSED (kept) {c.path}: {keep}")
                         summary["refused"] = summary.get("refused", 0) + 1
                         continue
-            summary[result] = summary.get(result, 0) + 1
+            summary_key = "FAILED" if result == "stopped" else result
+            summary[summary_key] = summary.get(summary_key, 0) + 1
+            if result == "stopped":
+                report.apply_failed = True
+                detail = reason or "unknown"
+                if worktrees:
+                    if committed:
+                        detail += "; work was committed before removal"
+                    detail += "; git worktree list may still name the checkout until the folder is gone"
+                # What is left may hold a store (#1366). After a fence stop nothing more is read: warn without looking.
+                if why := "not checked for a team's store" if fence_stop else _leftover_keep_reason(c, cfg):
+                    lines.append(f"  FAILED (removal started and stopped, do not remove it by hand) {c.path}: "
+                                 f"{detail}. {why}")
+                else:
+                    stopped.append((c.path, detail))
             if result == "FAILED":
                 report.apply_failed = True
                 if not unchecked and (why := _leftover_keep_reason(c, cfg)):
@@ -1534,6 +1567,12 @@ def apply(cfg: JanitorConfig, report: JanitorReport) -> str:
         lines.append(f"FAILED ({len(failed)}) - kept, not removed: janitor never forces a delete. "
                      "Look at each one, then remove it yourself:")
         for path, reason in failed:
+            lines.append(f"  {_scanned_root_relative(path, cfg)}: {reason}")
+    if stopped:
+        lines.append(f"FAILED ({len(stopped)}) - removal started and stopped: part of each folder may already be gone, "
+                     "and read-only marks inside it may have been cleared. Do not treat it as whole. Look at what is "
+                     "left, starting where it stopped, and save what you need before you remove the rest:")
+        for path, reason in stopped:
             lines.append(f"  {_scanned_root_relative(path, cfg)}: {reason}")
     if not_checked:
         # Never "remove it yourself": a folder whose checkout status could not be established may hold a live

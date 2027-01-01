@@ -251,17 +251,28 @@ class BoundedStreamTee:
         self._original = original
         # #1050: the installed stderr forwards below its buffered layer, through the raw writer, so a refused write
         # leaves nothing behind for Python to flush again at exit (exit 120). Under -u or PYTHONUNBUFFERED the buffer
-        # is itself raw (a FileIO, no .raw): it is written to directly. Only an operating-system stream (a buffer with
-        # a working fileno()) takes this path: an in-memory sink such as a BytesIO or pytest's capture cannot refuse a
-        # write, so it keeps the buffered path below, and so does a buffer with no raw writer to go below (it would
+        # is itself raw (a FileIO, no .raw): it is written to directly. Only an operating-system stream takes this
+        # path. The raw layer may expose a descriptor even if its buffer does not. In-memory sinks without a
+        # descriptor keep the buffered path below, and so does a buffer with no raw writer to go below (it would
         # otherwise forward nothing); a bufferless original keeps .write().
         buffer = getattr(original, "buffer", None)
         try:
             os_stream = buffer is not None and buffer.fileno() is not None
-        except (AttributeError, OSError, ValueError):  # io.UnsupportedOperation: no descriptor, in memory
+        except (AttributeError, OSError, ValueError):  # the buffer does not expose a descriptor
             os_stream = False
-        unbuffered = buffer if isinstance(buffer, io.RawIOBase) else None
-        self._raw = getattr(buffer, "raw", unbuffered) if raw_original and os_stream else None
+        raw = None
+        if raw_original:
+            try:
+                raw = buffer if isinstance(buffer, io.RawIOBase) else getattr(buffer, "raw", None)
+                # A FileIO may hide its fileno but still be a real OS stream.
+                if isinstance(raw, io.FileIO):
+                    os_stream = True
+                elif isinstance(raw, io.RawIOBase):
+                    os_stream = os_stream or raw.fileno() is not None
+            except Exception:  # noqa: BLE001 - custom stream inspection must not prevent startup
+                raw = None
+                os_stream = False
+        self._raw = raw if raw_original and os_stream else None
         self._raw_only = self._raw is not None
         self.base_path = Path(base_path)
         self.max_bytes = int(max_bytes)
@@ -572,7 +583,7 @@ class BoundedStreamTee:
                 written = self._raw.write(remaining)
             except (OSError, ValueError):  # BrokenPipeError is an OSError
                 return
-            if not written:  # 0 or None: no progress
+            if not isinstance(written, int) or written <= 0:  # no usable progress
                 return
             remaining = remaining[written:]
 

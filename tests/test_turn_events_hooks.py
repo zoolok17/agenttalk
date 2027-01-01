@@ -87,14 +87,24 @@ def _claude_turn(usage: dict | None = USAGE_LINE, *, error: bool = False) -> lis
     return [json.dumps(line) for line in lines]
 
 
-def _codex_turn() -> list[str]:
+def _total(inputs=100, reads=30, writes=20, outputs=7, reasoning=2) -> dict:
+    return {
+        "input_tokens": inputs,
+        "cached_input_tokens": reads,
+        "cache_write_input_tokens": writes,
+        "output_tokens": outputs,
+        "reasoning_output_tokens": reasoning,
+    }
+
+
+def _codex_turn(usage, thread="t-1") -> list[str]:
     return [
         json.dumps(line)
         for line in (
-            {"type": "thread.started", "thread_id": "t-1"},
+            {"type": "thread.started", "thread_id": thread},
             {"type": "turn.started"},
             {"type": "item.completed", "item": {"type": "agent_message", "text": "done"}},
-            {"type": "turn.completed"},
+            {"type": "turn.completed", **({} if usage is None else {"usage": usage})},
         )
     ]
 
@@ -203,12 +213,157 @@ def test_missing_usage_is_unknown_never_zero(tmp_path):
     }
 
 
-def test_a_codex_turn_has_no_usage_in_this_version(tmp_path):
+FIRST = {"input_tokens": 70, "cache_read_tokens": 30, "cache_write_tokens": 20, "output_tokens": 7}
+SECOND = {"input_tokens": 8, "cache_read_tokens": 2, "cache_write_tokens": 3, "output_tokens": 4}
+
+
+def _codex_counts(tmp_path, *totals, state=None):
     sink = _Sink()
-    _s, drive = _drive(tmp_path, sink, lambda argv, stdin: _codex_turn(), cli_name="codex")
-    assert drive(_record()).ok is True
-    started, ended = sink.of("dispatch_started")[0], sink.of("dispatch_ended")[0]
-    assert started["cli"] == "codex" and ended["usage"] is None and ended["outcome"] == "success"
+    events = iter(_codex_turn(total) for total in totals)
+    _s, drive = _drive(tmp_path, sink, lambda *_: next(events), cli_name="codex", state=state)
+    for i in range(len(totals)):
+        assert drive(_record(f"m-{i}")).ok
+    ended = sink.of("dispatch_ended")
+    assert sink.of("dispatch_started")[0]["cli"] == "codex"
+    for event in ended:
+        assert event["outcome"] == "success"
+        _valid("dispatch_ended", event)
+    return [e["usage"] for e in ended]
+
+
+def test_codex_fresh_turn_separates_reads_and_counts_reasoning_once(tmp_path):
+    assert _codex_counts(tmp_path, _total()) == [FIRST]
+
+
+def test_codex_second_turn_counts_only_the_increase(tmp_path):
+    assert _codex_counts(tmp_path, _total(), _total(110, 32, 23, 11, 3)) == [FIRST, SECOND]
+
+
+@pytest.mark.parametrize("writes", [20, 21])
+def test_codex_no_new_input_or_output_is_unknown(tmp_path, writes):
+    assert _codex_counts(tmp_path, _total(), _total(writes=writes), _total(110, 32, writes + 3, 11)) == [
+        FIRST, None, SECOND,
+    ]
+
+
+def test_codex_fully_cached_input_is_still_a_reading(tmp_path):
+    assert _codex_counts(tmp_path, _total(), _total(105, 35))[1] == {
+        "input_tokens": 0, "cache_read_tokens": 5, "cache_write_tokens": 0, "output_tokens": 0,
+    }
+
+
+def test_codex_restart_needs_one_total_before_counting_again(tmp_path):
+    state = session.SessionState(cli="codex")
+    store, drive = _drive(tmp_path, _Sink(), lambda *_: _codex_turn(_total()), cli_name="codex", state=state)
+    assert drive(_record()).ok
+    session.save_session(store, "beta", state)
+    saved = (store.state_dir / "beta.wrapper-session.json").read_text(encoding="utf-8")
+    assert "input_tokens" not in saved
+    resumed = session.load_session(store, "beta", "codex")
+    assert resumed.codex_thread_id == "t-1"
+    assert _codex_counts(tmp_path / "restart", _total(110, 32, 23, 11), _total(120, 34, 26, 15),
+                         state=resumed) == [None, SECOND]
+
+
+@pytest.mark.parametrize("total", [
+    _total(0, 0, 0, 0, 0), _total(reads=True), _total(writes=False), _total(reasoning=8),
+    _total(outputs=9.0), _total(reads=101), _total(outputs=2**63), _total(writes=-1),
+])
+def test_codex_invalid_first_total_is_unknown(tmp_path, total):
+    assert _codex_counts(tmp_path, total) == [None]
+
+
+@pytest.mark.parametrize("bad", [
+    None, [], _total(0, 0, 0, 0, 0), _total(True), _total(reads="3"), _total(outputs=8.0),
+    _total(outputs=-1), _total(20, 21), _total(2**63), {"input_tokens": 100},
+])
+def test_codex_gap_leaves_two_turns_unknown(tmp_path, bad):
+    assert _codex_counts(tmp_path, _total(), bad, _total(200, 60, 40, 14), _total(210, 62, 43, 18)) == [
+        FIRST, None, None, SECOND,
+    ]
+
+
+@pytest.mark.parametrize("previous", [
+    _total(120), _total(reads=40), _total(writes=25), _total(outputs=12), _total(99, 20),
+])
+def test_codex_impossible_difference_still_sets_a_new_start(tmp_path, previous):
+    assert _codex_counts(tmp_path, previous, _total(), _total(110, 32, 23, 11))[1:] == [None, SECOND]
+
+
+def test_codex_missing_writes_do_not_turn_into_zero(tmp_path):
+    partial = _total()
+    del partial["cache_write_input_tokens"]
+    assert _codex_counts(tmp_path, partial, _total(110, 32, 23, 11), _total(120, 34, 26, 15)) == [
+        dict(FIRST, cache_write_tokens=None), dict(SECOND, cache_write_tokens=None), SECOND,
+    ]
+
+
+def test_codex_retry_of_one_message_counts_a_failed_attempt_only_once(tmp_path):
+    class Failed(list):
+        returncode = 1
+
+    sink = _Sink()
+    events = iter([Failed(_codex_turn(_total())), _codex_turn(_total(110, 32, 23, 11))])
+    _s, drive = _drive(tmp_path, sink, lambda *_: next(events), cli_name="codex")
+    assert not drive(_record()).ok
+    assert drive(_record()).ok
+    assert [e["usage"] for e in sink.of("dispatch_ended")] == [FIRST, SECOND]
+
+
+def test_codex_never_subtracts_a_different_threads_total(tmp_path):
+    sink = _Sink()
+    events = iter([_codex_turn(_total()), _codex_turn(_total(110, 32, 23, 11), "t-2")])
+    _s, drive = _drive(tmp_path, sink, lambda *_: next(events), cli_name="codex")
+    assert drive(_record()).ok
+    assert drive(_record("m-2")).ok
+    # A resume that reports a different thread gives no proof that it started from zero.
+    assert [e["usage"] for e in sink.of("dispatch_ended")] == [FIRST, None]
+
+
+def test_codex_fresh_request_starts_again_at_zero(tmp_path):
+    sink = _Sink()
+    state = session.SessionState(cli="codex")
+    events = iter([_codex_turn(_total()), _codex_turn(_total(), "t-2")])
+    _s, drive = _drive(tmp_path, sink, lambda *_: next(events), cli_name="codex", state=state)
+    assert drive(_record()).ok
+    session.mark_resume_unavailable(state, "fresh_requested")
+    assert drive(_record("m-2")).ok
+    assert [e["usage"] for e in sink.of("dispatch_ended")] == [FIRST, FIRST]
+
+
+def test_codex_interrupted_resume_breaks_the_comparison(tmp_path):
+    sink = _Sink()
+    events = iter([_codex_turn(_total()), _codex_turn(None)[:2], _codex_turn(_total(110, 32, 23, 11))])
+    _s, drive = _drive(tmp_path, sink, lambda *_: next(events), cli_name="codex")
+    assert drive(_record()).ok
+    assert not drive(_record("m-2")).ok
+    assert drive(_record("m-2")).ok
+    assert [e["usage"] for e in sink.of("dispatch_ended")] == [FIRST, None, None]
+
+
+@pytest.mark.parametrize("timer", ["complete", "interrupted", "config_blocked"])
+def test_codex_message_never_includes_an_unlogged_turn(tmp_path, timer):
+    sink = _Sink()
+    state = session.SessionState(cli="codex")
+    events = iter([_codex_turn(_total()), _codex_turn(_total(110, 32, 23, 11)), _codex_turn(_total(120, 34, 26, 15))])
+    store, drive = _drive(tmp_path, sink, lambda *_: next(events), cli_name="codex", state=state)
+    lines = _codex_turn(_total(105, 31, 21, 9))
+    if timer == "interrupted":
+        lines = lines[:2]
+    elif timer == "config_blocked":
+        lines.insert(-1, json.dumps({"type": "item.completed", "item": {
+            "id": "i1", "type": "command_execution", "command": "agenttalk send --from beta --to lead -m x",
+            "aggregated_output": "python: No module named agenttalk", "exit_code": 1, "status": "failed",
+        }}))
+    refused = []
+    cadence = run.make_cadence_drive(store, "beta", "codex", state, ["codex"], clock=lambda: 0.0,
+                                     render=False, spawn=lambda *_: lines, on_refused=refused.append)
+    assert drive(_record()).ok
+    assert cadence({"agent": "beta"}, []) is (timer == "complete")
+    assert bool(refused) is (timer == "config_blocked")
+    assert drive(_record("m-2")).ok
+    assert drive(_record("m-3")).ok
+    assert [e["usage"] for e in sink.of("dispatch_ended")] == [FIRST, None, SECOND]
 
 
 def test_a_failed_turn_is_launched_and_failed_with_a_closed_class(tmp_path):

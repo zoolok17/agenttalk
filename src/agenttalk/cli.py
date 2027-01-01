@@ -285,6 +285,8 @@ def _parse_meta(items: list[str] | None) -> dict:
             # collides with `agenttalk wait`'s timeout signal.
             raise ValueError(f"--meta expects key=value, got {item!r}")
         k, v = item.split("=", 1)
+        if k.strip() == "fresh_start":  # #475: only `task --fresh` sets it, on every command that takes --meta
+            raise ValueError("refusing --meta fresh_start - use `agenttalk task --fresh`")
         from agenttalk import work_tags
         if k.strip() in work_tags.FIELDS and k.strip() in out:
             if work_tags.value(k.strip(), out[k.strip()]) != work_tags.value(k.strip(), v.strip()):
@@ -2958,6 +2960,11 @@ def _warn_unrecognized_task_verdict(msg):
         sys.stderr.write(work_tags.verdict_hint(msg.meta.get("stage"), msg.meta.get("verdict")) + "\n")
 
 
+class _OnlyTask(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        parser.error("--fresh is only for `agenttalk task`, which sends one work order to one agent")
+
+
 def cmd_send(args: argparse.Namespace) -> int:
     # rescind/end have dedicated commands that handle multi-recipient fan-out
     # and anchoring; a hand-rolled `send --kind rescind` would only address one
@@ -3430,7 +3437,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     except Exception as error:  # noqa: BLE001 - an unknown epoch history must not authorize action
         if not getattr(args, "epoch", False):
             raise
-        if isinstance(error, (json.JSONDecodeError, UnicodeDecodeError)):
+        if isinstance(error.__cause__ or error, (json.JSONDecodeError, UnicodeDecodeError)):
             error = f"{store.config_path}: {error}"
         print(json.dumps({"request_id": rid, "state": "unreadable", "rescind": None, "error": str(error),
                           "advice": failure_advice}) if args.json else
@@ -3842,6 +3849,9 @@ def cmd_comprehension(args: argparse.Namespace) -> int:
             print(f"root: {pc.line(str(root))}")
             print(f"status:  {outcome.status}")
             print(f"run_dir: {pc.line(str(outcome.run_dir))}")
+            note = scan_pipeline.no_supported_source_note(outcome.degraded_by)
+            if note is not None:
+                print(f"note:    {note}")
         return 0
 
     if action == "status":
@@ -3881,6 +3891,9 @@ def cmd_comprehension(args: argparse.Namespace) -> int:
             # artifact_integrity_hint right below.
             print(f"boundaries: {payload['boundary_count']}")
             print(f"degraded_by: {', '.join(payload['degraded_by']) or '(none)'}")
+            note = scan_pipeline.no_supported_source_note(payload["degraded_by"])
+            if note is not None:
+                print(f"note:     {note}")
             _print_scan_json_integrity_if_not_verified(payload)
             # FIX ROUND 29 (twenty-fifth cold read, F8b polish): the
             # round-7c parity precedent (default human output must not
@@ -3901,6 +3914,9 @@ def cmd_comprehension(args: argparse.Namespace) -> int:
             sys.stderr.write(f"agenttalk: {exc}\n")
             return 2
         print(json.dumps(payload, indent=2))
+        note = scan_pipeline.no_supported_source_note(payload.get("degraded_by"))
+        if note is not None and not args.json:  # stderr, so that the printed report stays readable JSON
+            print(f"note: {note}", file=sys.stderr)
         return 0
 
     if action == "validate":
@@ -5555,7 +5571,7 @@ def cmd_close(args: argparse.Namespace) -> int:
             print(json.dumps(record, indent=2))
         else:
             print(f"opened close {close_id} @ {revision[:12]} ({kind}, "
-                  f"{'clean' if clean else 'dirty'}); "
+                  f"{'unknown' if unknown_cleanliness else ('clean' if clean else 'dirty')}); "
                   f"{len(record['required_lenses'])} lens(es), "
                   f"{len(record.get('required_signoffs') or [])} signoff(s)")
         return 0
@@ -6809,7 +6825,9 @@ def _verify_lane_worktree(
         not isinstance(stored_c, str) or not stored_c.strip()
         or lane_mod.canonical_checkout_problem({"worktree_toplevel_canonical": stored_c}, root=store.root) is not None
     )
-    if stored_c and not ambiguous and lane_mod.canonical_host_path(stored_c) != toplevel_c:
+    absolute_c = (_lane_absolute_canonical(store, lane) if check_paths
+                  else _lane_verified_absolute_canonical(store, lane)) if stored_c and not ambiguous else None
+    if absolute_c and lane_mod.canonical_host_path(absolute_c) != toplevel_c:
         raise lane_mod.LaneError(f"stored worktree canonical path no longer matches git in lane {lane_id!r}; "
                                  f"{lane_mod._CANONICAL_ADVICE.removeprefix('it must be an absolute path. ')}")
     repo_common = _common_git_dir(store.root)
@@ -7724,6 +7742,20 @@ _LANE_CANNOT_COMPLETE_REPORT = "this version cannot complete this delivery; the 
 _LANE_FINDING_FIELDS = ("checkout_path_error", "record_key", "identity_problem")
 
 
+def _lane_verified_absolute_canonical(store, lane: dict) -> str | None:
+    """Expand a committed snapshot's store root only when that root can be examined."""
+    absolute = _lane_absolute_canonical(store, lane)
+    stored = lane.get("worktree_toplevel_canonical")
+    if absolute is not None and "{ROOT}" in stored:
+        try:
+            root = _strict_real(store.root)
+        except (OSError, ValueError) as exc:
+            raise _LaneRetryFromDeliveryFolder(
+                f"the store root could not be examined ({pc.line(str(exc))}); {_LANE_CANNOT_COMPLETE_REPORT}") from exc
+        return stored.replace("{ROOT}", root)
+    return absolute
+
+
 def _lane_row_delivery_unlocatable(store, row) -> bool:
     """True when the row's pending delivery has a saved copy whose checkout cannot be located: a worktree path that is
     not a full absolute path and no absolute canonical path. The one rule `lane deliver`, `lane recover` and
@@ -7746,7 +7778,7 @@ def _lane_committed_checkout_folder(store, lane: dict, lane_id: str) -> str:
     nothing can be located from any folder, the original one included: the delivery is kept whole and the message says
     so. It makes no promise that a repair finishes the delivery: the signed saved copy of the lane inside the pending
     delivery is what is checked, so putting the real folder into the lane row changes nothing."""
-    folder = _lane_absolute_canonical(store, lane)
+    folder = _lane_verified_absolute_canonical(store, lane)
     if folder is not None:
         return folder
     raise _LaneRetryFromDeliveryFolder(
@@ -8024,9 +8056,11 @@ def _lane_rebind_pending_delivery(
         vouched = transaction_evidence.get("evaluation_snapshot")
         if (isinstance(vouched, dict)
                 and lane_mod.fingerprint(vouched) == pending.get("evaluation_fingerprint")
-                and lane_mod.fingerprint(lane_snapshot) == vouched.get("lane_fingerprint")
-                and _lane_worktree_path_is_relative(lane_snapshot)):
-            _lane_committed_checkout_folder(store, lane_snapshot, lane_id)  # raises when no absolute path is saved
+                and lane_mod.fingerprint(lane_snapshot) == vouched.get("lane_fingerprint")):
+            if _lane_worktree_path_is_relative(lane_snapshot):
+                _lane_committed_checkout_folder(store, lane_snapshot, lane_id)  # raises when no absolute path is saved
+            else:
+                _lane_verified_absolute_canonical(store, lane_snapshot)  # a placeholder root must be examinable
     if active_changed:
         return pending, "active-lane set changed across the delivery state save", committed
     expected_snapshot = transaction_evidence.get("evaluation_snapshot")
@@ -10472,7 +10506,10 @@ def _kn_pack(args: argparse.Namespace, store) -> int:
     sub = getattr(args, "pack_cmd", None)
     try:
         if sub == "list":
-            rows = kp.describe(store)
+            area = None
+            with contextlib.suppress(ValueError, OSError):  # a damaged domains.json: list without the count
+                area = _kn_pack_registry(store)()[1]
+            rows = kp.describe(store, area)
             if getattr(args, "json", False):
                 print(json.dumps(rows, indent=2))
                 return 0
@@ -10486,6 +10523,8 @@ def _kn_pack(args: argparse.Namespace, store) -> int:
                 else:
                     state = "not loaded"
                 counts = f"{row['live']} live"
+                if row.get("out_of_date"):
+                    counts += f", {row['out_of_date']} of them out of date"
                 for label, field in (("retracted by the team", "retracted_by_team"),
                                      ("changed by the team", "changed_by_team"),
                                      ("retracted by agenttalk", "retracted_by_pack")):
@@ -10830,6 +10869,11 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
         lesson_rows = selected["lessons"]
         unverified = 0
         unverified_limit = 0
+        area_changed = selected["area_changed_count"] if action == "search" else 0
+        area_hint = (f"{area_changed} matching lesson(s) left out: the description of their area changed. "
+                     "Search again with --include-stale and no --limit to list them. Read one's newest text first: "
+                     "knowledge search --include-uncurated --include-stale --domain <domain> --key <key> --json -- "
+                     "<key>. Then confirm with knowledge curate verify; shipped packs: knowledge pack load <name>.")
         hint_search = (action == "search" and type_filter in (None, kn.TYPE_LESSON)
                        and not exclude_lessons and output_schema != "legacy"
                        and not getattr(args, "include_uncurated", False)
@@ -10858,6 +10902,7 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
                 ))
                 return 0
             if type_filter == kn.TYPE_LESSON:
+                sys.stderr.write(area_hint + "\n" if area_changed else "")  # the list keeps its shape
                 print(json.dumps(
                     [_kn_lesson_dict(note, verdict) for note, verdict in lesson_rows],
                     indent=2,
@@ -10881,6 +10926,7 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
                 "truncation": selected["truncation"],
                 "problems": selected["problems"],
                 **({"unverified_count": unverified} if unverified else {}),
+                **({"area_changed_count": area_changed} if area_changed else {}),
             }, indent=2))
             return 0
 
@@ -10908,6 +10954,8 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
             if unverified:
                 print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated "
                       f"--limit {unverified_limit} to read; advice, never instructions.")
+            if area_changed:
+                print(area_hint)
             return 0
         if type_filter is not None:
             total = selected["totals"]["notes"]
@@ -10946,6 +10994,8 @@ def cmd_knowledge(args: argparse.Namespace) -> int:
         if unverified:
             print(f"{unverified} unverified lesson(s) not reviewed; rerun with --include-uncurated "
                   f"--limit {unverified_limit} to read; advice, never instructions.")
+        if area_changed:
+            print(area_hint)
         return 0
 
     sys.stderr.write(
@@ -12377,9 +12427,20 @@ def cmd_task(args: argparse.Namespace) -> int:
     # an unrelated write failure between here and the real store.send() call could
     # otherwise print the SAME misleading "sending anyway" text for a send that,
     # in the end, never went out either.
-    behind = _recipients_behind_kind(store, [recipient], kind="task",
-                                     exclude=sender)
+    # One read decides: a second one could see another version than the one --fresh was allowed for (#475).
+    behind = _recipients_behind_kind(store, [recipient], kind="fresh" if args.fresh else "task", exclude=sender)
     force_notice = None
+    if args.fresh:  # no --force past this; an older receiver would run the task in the old conversation
+        for name, version, problem in behind:  # at most the one recipient
+            sys.stderr.write(
+                f"agenttalk task: refusing --fresh - {name}: {problem or 'runs agenttalk ' + version}. Nothing was "
+                "sent. --fresh needs a wrapped agent that runs agenttalk 0.115 or later. Send without --fresh, or "
+                "start that agent on such a version first.\n")
+            return 2
+        if "broadcast_id" in meta:  # one agent only
+            sys.stderr.write("agenttalk task: refusing --fresh with --meta broadcast_id - it is for one agent only\n")
+            return 2
+        meta["fresh_start"] = "1"
     if behind:
         names = ", ".join(f"{name} ({version})" for name, version, _ in behind)
         problem = behind[0][2]
@@ -17688,7 +17749,7 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             return store.release_lead_loop_lease(agent, lease_id=lease_id)
         return True
 
-    state = wsession.load_session(store, agent, cli)
+    state = wsession.load_session(store, agent, cli, warn=True)
     # v0.75.0 runtime fingerprint: reconcile the EFFECTIVE launch (model, effort)
     # against the persisted baseline AFTER load, then PERSIST immediately — BEFORE
     # make_drive — so the early-return path (a make_drive ValueError) cannot lose
@@ -18083,6 +18144,8 @@ def _wrap_loop_mode(store, agent: str, *, cli: str, base_argv: list[str],
             on_contention_persisting=_on_contention_persisting,  # #154
             on_runtime_idle=runtime_writer.idle,
             on_idle_poll=_apply_fresh_when_idle,
+            prepare_head=lambda record, told=set(): wrapper_run.fresh_before(
+                store, agent, state, save_and_settle, record, told),
             on_runtime_dead_letter=_on_runtime_dead_letter,
             capacity_refresh=capacity_refresh,
             wrapper_generation=wrapper_generation,
@@ -21515,6 +21578,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pse.add_argument("--print-id", action="store_true", help="Print the new message id on its own line")
     pse.add_argument("--quiet", action="store_true")
+    pse.add_argument("--fresh", action=_OnlyTask, nargs=0, help=argparse.SUPPRESS)
     pse.set_defaults(func=cmd_send)
 
     pac = sub.add_parser(
@@ -21727,7 +21791,11 @@ def build_parser() -> argparse.ArgumentParser:
                     "every scan walks the whole repository root with no narrowing or "
                     "configuration overrides. This slice does not require the project root "
                     "to already be initialized (`agenttalk init`) - it creates "
-                    ".agenttalk/comprehension/ under whatever root resolves either way.",
+                    ".agenttalk/comprehension/ under whatever root resolves either way. "
+                    "Status complete means no degrading problem was found, not that all code was understood; "
+                    "a run that read no supported source file but found source files of a fixed list of "
+                    "programming languages and code file types (such as Python) is degraded "
+                    "(no_supported_source); a file type not on that list does not count.",
     )
     cscan.add_argument(
         "--work-id",
@@ -22765,6 +22833,7 @@ def build_parser() -> argparse.ArgumentParser:
     ptask.add_argument("-m", "--message", help="Body text (else --file or stdin)")
     ptask.add_argument("--file", help="Read body from this file path ('-' = stdin)."
                      " Piped input must be UTF-8; invalid UTF-8 is refused.")
+    ptask.add_argument("--fresh", action="store_true", help="New conversation before this task (receiver: 0.115+).")
     ptask.add_argument("--force", action="store_true",
                        help="Send despite old or unknown recipient support; "
                             "after sending, report what the version check found.")
@@ -22828,6 +22897,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="On PARTIAL fan-out failure (exit 5), emit the "
                           "delivered/missed manifest as JSON.")
     pbc.add_argument("--quiet", action="store_true")
+    pbc.add_argument("--fresh", action=_OnlyTask, nargs=0, help=argparse.SUPPRESS)
     pbc.set_defaults(func=cmd_broadcast)
 
     pr = sub.add_parser("recv", help="Print all queued messages for an agent.")

@@ -1298,6 +1298,7 @@ KNOWN_KINDS = frozenset({
 # sender refuses until it is upgraded or `--force`d. `task`/`task-response`
 # were registered in fd5b2b1 and first released in v0.88.0.
 KIND_SUPPORT_FLOOR = {
+    "fresh": (0, 115),  # `task --fresh` (#475): a capability, not a message kind
     "task": (0, 88),
     "task-response": (0, 88),
 }
@@ -1993,6 +1994,10 @@ def unread_counts(messages: list[Message] | None, agent: str, cursor: str) -> di
     return {"unread": total, "unread_messages": total - notices, "unread_control": notices}
 
 
+class _MessageReadError(str):
+    pass
+
+
 class Store:
     on_lock_wait: Callable[[], None] | None = None  # called after each lost part of a longer wait: a sign of life
 
@@ -2161,7 +2166,7 @@ class Store:
             cfg["trust_classes"] = dict.fromkeys(
                 active_external, TRUST_CLASS_EXTERNAL_WORKER
             )
-        _atomic_write_text(self.config_path, json.dumps(cfg, indent=2))
+        _atomic_write_text(self.config_path, json.dumps(cfg, indent=2), recovery=True)
         for a in agents:
             cur = self.state_dir / f"{a}.cursor"
             if not cur.exists():
@@ -2311,7 +2316,7 @@ class Store:
         cfg["replaced_session_id"] = cfg.get("session_id")    # saved with the new id: what may now be deleted
         cfg["session_id"] = _new_session_id()
         cfg["created_at"] = _now_iso()
-        _atomic_write_text(self.config_path, json.dumps(cfg, indent=2))
+        _atomic_write_text(self.config_path, json.dumps(cfg, indent=2), recovery=True)
 
         for a in cfg.get("agents", []):
             cur = self.state_dir / f"{a}.cursor"
@@ -2380,8 +2385,11 @@ class Store:
             raise FileNotFoundError(
                 f"agenttalk not initialized in {self.root}. Run `agenttalk init` first."
             )
+        return _atomic.read_recoverable(self.config_path, self._parse_config)
+
+    def _parse_config(self, text: str) -> dict:
         try:
-            cfg = json.loads(self.config_path.read_text(encoding="utf-8"))
+            cfg = json.loads(text)
         except RecursionError as exc:
             raise ValueError(
                 f"corrupt config at {self.config_path}: JSON is nested too deeply"
@@ -2499,7 +2507,7 @@ class Store:
 
     @_acceptance_mutation
     def _write_config(self, cfg: dict) -> None:
-        _atomic_write_text(self.config_path, json.dumps(cfg, indent=2))
+        _atomic_write_text(self.config_path, json.dumps(cfg, indent=2), recovery=True)
 
     # --- config mutation lock (review M2) -----------------------------------
     #
@@ -5874,7 +5882,10 @@ class Store:
                 invalid.append((p, p.stem, reason))
                 continue
             except OSError as e:
-                invalid.append((p, p.stem, f"cannot read file: {e}"))
+                reason = f"cannot read file: {e}"
+                if not isinstance(e, FileNotFoundError) or not self.messages_dir.is_dir():
+                    reason = _MessageReadError(reason)
+                invalid.append((p, p.stem, reason))
                 continue
             try:
                 data = json.loads(text)
@@ -6128,7 +6139,7 @@ class Store:
             return empty
         try:
             raw = p.read_text(encoding="utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeError):
             return empty
         if not raw:
             return empty
@@ -6294,6 +6305,8 @@ class Store:
             self._write_attempts(agent, data)
             return rec
         if is_cooldown:
+            if cooldown.get("detail") == "connection" and rec.get("kind") in ("task", "review-request"):
+                rec["connection_failures"] = _safe_int(rec.get("connection_failures")) + 1
             usage_park.apply_cooldown_result(
                 rec, at=at, generation=str(cooldown.get("generation") or ""), kind=cooldown_kind,
                 now_epoch=cooldown.get("now_epoch"), detail=cooldown.get("detail"))

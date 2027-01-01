@@ -1,0 +1,1 @@
+- **Damaged conversation and message-attempt files no longer stop an agent (#1393).** When a conversation file cannot be read at startup, agenttalk names it and explains why a new conversation begins.

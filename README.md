@@ -870,6 +870,8 @@ A fourth command, **`agenttalk comprehension`**, gives a migration
 surface accounting instead of a guess: `comprehension scan` builds a
 local, offline, immutable inventory of the repository by feature and
 unit, and `comprehension report`/`status` query one run at a time.
+If the scan recognizes an unsupported file type such as `.py` (Python) and reads
+no Java source files, it reports `degraded` even though the command succeeds.
 Feature and unit ids are deterministic hashes over each item's kind,
 path, and qualified name — not run-specific — so **rescanning the same
 paths** is directly comparable: an unchanged file re-derives the same
@@ -1293,6 +1295,7 @@ command for the full set.
 | --- | --- |
 | `send` | Point-to-point message. `--kind`, `--to`, `--await-reply`. `--kind task`/`rescind`/`end` are refused here — use their dedicated commands. |
 | `task` | A lead work order (#163). Gated at write time: sender must be the roster's sole `role=lead` or its `operator_facing` liaison (live config, not the caller's claim); the RECIPIENT is checked against the fixed version that first understood `task` (0.88.0) — other seats do not matter — and the send is refused if it predates that floor unless `--force`. `broadcast --kind task` checks only the seats that get a copy. Recipient replies `reply --kind task-response --meta status=accepted\|declined\|done`. |
+| `task --fresh` | Ask one agent to start a new conversation just before this task. If the receiving wrapper has not reported agenttalk 0.115.0 or later, the command sends nothing, even with `--force`. If the wrapper receives the task but cannot confirm a fresh start, it holds the task, tries to notify you and retries automatically. Do not resend a waiting task. |
 | `reply` | Answer the latest received message, or use `--to-request` to answer the current obligation in a thread. Use `--to-id` to answer a specific message. A task response, review result or proposal response to a rescinded request is refused with exit 3. `--na` is for a non-substantive close (rejected on `review-request`/`proposal`/`task` threads, which need a typed response). |
 | `broadcast` | Fan-out to `--to-group`/`--to-role`/`--all`; `--resume` recovers the one incomplete batch under an id. Two live batches under one id with missing active recipients are refused with exit 2; the message names each sender, kind, and missing recipients. After a rescind, `--resume` of a task or review-request batch is refused with exit 3 ("this batch was cancelled; new work needs a new request"); a complete batch still has nothing to resume. |
 | `wait` | Block for the next message. `--to-request` scopes to one thread; `--timeout 0` waits forever. |
@@ -1880,9 +1883,22 @@ unset it to use the default again.
   `success`, `failed` or `not_launched`, how it exited (`normal`,
   `spawn_error`, `exception`), a closed failure class, the duration, and token
   `usage` (input, output, cache read, cache write). A count that is not known is
-  `null`, never 0; Codex turns carry no usage in this version;
+  `null`, never 0;
 - `message_disposed`: the message was durably consumed as work, with its
   `disposition` and five raw facts.
+
+**Codex token counts.** Codex reports a running total for the conversation. The wrapper
+subtracts the previous total to get this turn's counts. A new conversation starts at zero.
+If you restart the wrapper and continue a conversation, the first Codex turn has no count.
+The first message after a timer turn in the same conversation also has no count,
+even if the timer turn failed. This keeps the timer's tokens out of the message count.
+The wrapper keeps totals only in memory. After a missing or unusable total, the next
+good total gives it a starting point again. If neither input nor output increased,
+the log shows `null` for that turn.
+
+Input excludes tokens read from the cache (saved text). Codex reports cache writes
+separately when available. They can overlap with input, so do not add them to it.
+Output already includes reasoning tokens.
 
 A dispatch is one call of the turn runner. A **launch** is a model process that
 really started (counted from the moment it exists, even if setting it up fails

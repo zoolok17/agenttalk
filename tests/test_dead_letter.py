@@ -52,12 +52,12 @@ def _728_worker(root, action, pause, reached, resume, done, result, original_id,
             else:
                 real = module._atomic_write_text
 
-                def write(path, text):
+                def write(path, text, **kwargs):
                     if Path(path) == s.config_path and pause == "before-session":
                         wait()
                     if Path(path).suffix == ".cursor" and pause == "before-cursors":
                         wait()  # the new session is written; the cursor files are not
-                    return real(path, text)
+                    return real(path, text, **kwargs)
 
                 patch.setattr(module, "_atomic_write_text", write)
             started.set()

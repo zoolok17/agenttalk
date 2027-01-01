@@ -22,12 +22,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 import uuid
 from dataclasses import asdict, dataclass, fields, replace
 from datetime import datetime, timezone
 
 from .. import capacity
-from ..store import _refuse_without_hard_links
+from ..store import _refuse_without_hard_links, escape_controls
 
 _CLAUDE_STREAM = ["--output-format", "stream-json", "--verbose", "--include-partial-messages"]
 
@@ -214,7 +215,7 @@ def reset_claude_session(state: SessionState, reason: str) -> None:
     state.continuity_lost_reason = reason
 
 
-def apply_fresh_request(store, agent: str, state: SessionState, persist=None) -> dict | None:
+def apply_fresh_request(store, agent: str, state: SessionState, persist=None, marker=None) -> dict | None:
     """Apply a pending start-fresh request (#475), between turns only.
 
     Called by the wrapper itself, from its own thread, while no turn runs: when it is
@@ -233,7 +234,7 @@ def apply_fresh_request(store, agent: str, state: SessionState, persist=None) ->
     The old record is backed up first, once per request, and a failed backup prevents reset.
     Returns the outcome record, or None when nothing was pending (or it was already done).
     """
-    marker = store.read_fresh_request(agent)
+    marker = marker or store.read_fresh_request(agent)  # given: the request a task itself carries
     if marker is None:
         return None
     now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -539,16 +540,21 @@ def _state_from_record(data: dict) -> SessionState:
     return state
 
 
-def load_session(store, agent: str, cli: str) -> SessionState:
+def load_session(store, agent: str, cli: str, *, warn: bool = False) -> SessionState:
     """Load the persisted SessionState for ``agent``, or a fresh one. A claude
     session id is minted once on first creation (used for --session-id/--resume)."""
     path = _session_path(store, agent)
-    if path.exists():
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            return _state_from_record(data)
-        except (ValueError, OSError, TypeError, RecursionError):  # #871: too deeply nested is corrupt too
-            pass  # corrupt / unreadable -> start fresh
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("expected a JSON object")
+        return _state_from_record(data)
+    except FileNotFoundError:
+        pass
+    except (ValueError, OSError, TypeError, RecursionError) as exc:
+        if warn:
+            print(f"agenttalk: cannot use session {escape_controls(path)}: "
+                  f"{type(exc).__name__}: {escape_controls(exc)}; a new conversation begins.", file=sys.stderr)
     state = SessionState(cli=cli)
     if cli == "claude" and not state.claude_session_id:
         state.claude_session_id = str(uuid.uuid4())

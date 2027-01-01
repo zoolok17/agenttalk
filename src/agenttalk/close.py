@@ -203,6 +203,32 @@ def _valid_stored_lens(lens: object) -> bool:
     )
 
 
+def _stored_lenses_valid(record: dict) -> bool:
+    lenses = record.get("required_lenses")
+    return isinstance(lenses, list) and all(_valid_stored_lens(lens) for lens in lenses)
+
+
+def _first_damaged_lens(record: dict) -> tuple[int, object, int]:
+    lenses = record.get("required_lenses")
+    if not isinstance(lenses, list):
+        return 0, lenses, 1
+    damaged = [(index, lens) for index, lens in enumerate(lenses) if not _valid_stored_lens(lens)]
+    index, lens = damaged[0]
+    return index, lens, len(damaged)
+
+
+def _damaged_lenses_text(record: dict) -> str:
+    index, lens, count = _first_damaged_lens(record)
+    noun = "entry" if count == 1 else "entries"
+    field = f"required_lenses[{index}]" if isinstance(record.get("required_lenses"), list) else "required_lenses"
+    return (f"close {pc.shown(record.get('close_id'))} has a damaged review requirement: "
+            f"{field} is {pc.shown(lens)} ({count} damaged {noun}). "
+            "Restore this close from a trusted backup first. Only if no backup exists, move its file out of "
+            ".agenttalk/closes after keeping a copy. That drops its open findings, remediation items and review "
+            "requirements from every later attempt, so first write down what was open. Do not edit the file in "
+            "place: other attempts record its hash and will refuse a changed file.")
+
+
 def _new_acceptance_attempt(record, *, cache):
     """Reconstruct the CLI-expressible requirements without copying evidence."""
     template = (
@@ -310,6 +336,8 @@ def _revision_clean_damage(record):
         caps = capabilities(route.get("schema_version") if isinstance(route, dict) else None)
     except ValueError:
         caps = None
+    if caps is not None and caps.cold and not _stored_lenses_valid(record):
+        return text + _damaged_lenses_text(record)
     modern = caps is not None and caps.modern
     cache = caps is not None and caps.preflight
     if modern:

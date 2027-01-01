@@ -555,6 +555,16 @@ def test_api_messages_lists_all(tmp_path: Path) -> None:
         srv.server_close()
 
 
+@pytest.mark.parametrize("damage,reason", [(b"{", "JSONDecodeError"), (b"\xff", "UnicodeDecodeError")])
+def test_dashboard_keeps_config_error_kind_with_recovery_copy(store, damage, reason):
+    (store.dir / "config.json.recover").write_bytes(store.config_path.read_bytes())
+    store.config_path.write_bytes(damage)
+
+    errors = [f"project config is unavailable: {reason}"]
+    assert web.messages_payload(store) == {"messages": [], "errors": errors}
+    assert web.status_payload(store)["errors"] == errors
+
+
 @pytest.mark.parametrize("config_state", ["corrupt", "empty"])
 def test_dashboard_projections_fail_closed_for_unusable_roster(
     tmp_path: Path, config_state: str,

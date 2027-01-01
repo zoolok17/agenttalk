@@ -1311,6 +1311,8 @@ or `--tags` implies lesson-only retrieval; combining either with a non-lesson
 Reading only lessons (`--type lesson`, `--scope` or `--tags`) does not. When Git cannot read the
 repository, pointer notes with a base commit, or with a file, symbol or commit anchor, count as stale
 and are left out; add `--include-stale` to see them with the reason.
+Lessons left out only because the description of their area changed are counted under the result of
+`search`; confirm them with `knowledge curate verify`, or for a shipped pack load it again.
 
 Mixed `--json` returns `knowledge-view-v1` with separate `notes`, `lessons`,
 pre-limit `totals`, `truncation`, and `problems`. Explicit `--type ... --json`
@@ -1369,7 +1371,8 @@ puts into an agent's turn: an agent finds them with `knowledge search`, for exam
 Your team always wins. Retract a pack lesson (`knowledge curate retract`) or replace it with a
 lesson of your own that supersedes it, and no later load or upgrade brings it back or changes it,
 even after an `unload`.
-Loading the same version again writes nothing. A newer version of a pack changes only the lessons
+Loading the same version again writes nothing, unless the description of the area "process"
+changed in between: then it writes the lessons you have not touched again. A newer version of a pack changes only the lessons
 whose text changed, and it retracts the ones it took back, but never one you touched.
 `pack unload` retracts the pack lessons you have not touched. What the loader wrote is recorded in
 `.agenttalk/knowledge/packs.json`, so it can tell its own lessons from yours.
@@ -1432,7 +1435,7 @@ agenttalk reads only these two files. It never reads roles, prompts or brief tem
 lessons never installs operating instructions.
 
 An outside pack follows the rules of a shipped pack: your team always wins, loading it again unchanged
-writes nothing, a changed line updates its lesson, `pack unload team-lessons` takes it back, and its
+writes nothing (unless the description of the area "process" changed in between), a changed line updates its lesson, `pack unload team-lessons` takes it back, and its
 lessons never take one of the lesson slots put into an agent's turn. It also has its own identity, so
 it can never mix with a shipped pack:
 

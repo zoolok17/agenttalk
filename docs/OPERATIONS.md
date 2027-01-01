@@ -75,6 +75,7 @@ assume the first command found on `PATH` is the team's runtime.
 | The gateway refuses calls, shows a hold or an uncertain call | [Stop and recover the paid gateway](#stop-and-recover-the-paid-gateway) |
 | Paid workers stay blocked after a fresh setup | [Accept the first paid call](#accept-the-first-paid-call) |
 | `doctor` or a check reports a damaged or unreadable message file | [A message file is damaged](#a-message-file-is-damaged) |
+| An error names a `.recover` copy | [Recover team settings or lanes](#recover-team-settings-or-lanes) |
 | You need to change the spending limits | [Change limits today](#change-limits-today-an-attended-re-initialization) |
 | A backup failed, or you need to restore | [Make and keep a backup](#make-and-keep-a-backup), [Restore manually](#restore-manually) |
 | You cannot tell where a log or a task lives | [Find logs and scheduled tasks](#find-logs-and-scheduled-tasks) |
@@ -1277,6 +1278,19 @@ cancelled work then looks valid again. Run these with your usual prefix
    `check --for <receiver> --to-request <new-number> --epoch --gates` and goes on
    only when it ends with exit code 0.
 
+## Recover team settings or lanes
+
+Since 0.115.0, an interrupted write on Windows can leave a `.recover` copy. Use it only if the error names it.
+
+1. Stop all programs that write to the project's `.agenttalk` folder. Save the damaged file separately.
+2. Open the named copy in a text editor. Check the team and settings in `.agenttalk/config.json.recover` or
+   the assignments and their status in `.agenttalk/state/lanes.json.recover` against your latest changes.
+   The copy can be readable but old. If anything is missing or uncertain, do not copy. Keep everything stopped
+   and ask for help.
+3. In the same folder, copy `config.json.recover` over `config.json` or `lanes.json.recover` over `lanes.json`.
+   Before restarting, run `agenttalk status` for settings or `agenttalk lane status` for lanes in the project folder.
+   The command must end without an error. This shows that the file can be read, not that it is up to date.
+
 ## Back up and restore
 
 ### Make and keep a backup
@@ -2039,8 +2053,11 @@ with `--setting-sources project` skips your personal settings. See
 [Claude Code's page on prompt caching](https://code.claude.com/docs/en/prompt-caching).
 
 **How to count it.** Add `--turn-events` to an agent's `wrap --loop` command, or set `AGENTTALK_TURN_EVENTS=1` where it
-starts, and restart it. Each attempt at a message is recorded (a retry counts again) with the token counts Claude
-reports; a missing one is unknown, Codex gives none. Timer turns and `--one-shot` runs are left out. See
+starts, and restart it. In the turn journal, look under `usage` in each `dispatch_ended` record for Claude
+or, since 0.115.0, Codex token counts. Each retry counts again. Timer turns and `--one-shot` runs are left out.
+For Codex, the first message in a continuing conversation after a wrapper restart or a timer turn has no count.
+The wrapper needs a new starting total. A missing count (`null`) means unknown. See the
+[turn journal](../README.md#the-turn-journal-optional) for other gaps and
 [Find logs](#find-logs-and-scheduled-tasks).
 
 **Send fewer, fuller messages.** Each separate work message normally starts a turn, and each turn sends the history.

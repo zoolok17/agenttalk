@@ -222,10 +222,9 @@ test('buildTeamView: a stale attention read keeps its incidents - never hidden, 
   assert.equal(v.needs.incidents.length, 1, 'the incident is not thrown away merely because the read is stale');
 });
 
-// F1 read-error case: a root read error must mark needs unavailable, never silently default to
-// "available" - a caller diffing against this empty incident set must not read it as resolution.
-test('buildTeamView: a root read error marks needs.available false, never a silent all-clear', () => {
-  const v = view({ root: root({ errors: ['store unreadable'] }) });
+// A root error cannot turn absent attention into an apparently available empty incident set.
+test('buildTeamView: a root read error with no attention marks needs unavailable', () => {
+  const v = view({ root: root({ errors: ['store unreadable'] }), attention: null });
   assert.equal(v.mode, 'error');
   assert.equal(v.needs.available, false);
   assert.deepEqual(v.needs.incidents, []);
