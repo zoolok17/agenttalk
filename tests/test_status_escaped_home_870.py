@@ -23,7 +23,8 @@ def test_real_escaped_warnings_hide_home_but_show_personal_preserves_it(tmp_path
         [{"name": host, "unread": 1, "unread_messages": 1, "unread_control": 0,
           "cursor": None, "capacity": {"state": "observed"}}], {host}
     )[0]
-    fake_store = SimpleNamespace(operator_facing=lambda: None, cursor=lambda _: None, retired_agents=lambda: [])
+    fake_store = SimpleNamespace(operator_facing=lambda: None, cursor=lambda _: None,
+                                 cursor_unknown=lambda _: (None, ""), retired_agents=lambda: [])
     row = SimpleNamespace(state="reply-waiting", request_id=host, needs_operator=False, is_broadcast=False)
     monkeypatch.setattr(cli, "_closed_rids", lambda *_: set())
     monkeypatch.setattr(cli.th, "group_messages_by_request_id", lambda _: {})
