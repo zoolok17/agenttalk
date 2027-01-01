@@ -14,12 +14,13 @@ and archived cold storage in one shot, with nothing in agenttalk noticing
 or warning first. `agenttalk init` does not add `.agenttalk/` to `.gitignore`: add that line yourself.
 Until you do, even `git clean -fd` deletes the store, and `git add -A` stages your messages.
 
-`agenttalk backup` writes a verified snapshot of the store to a per-user
+`agenttalk backup` writes a verified snapshot of the store, by default to a per-user
 location genuinely outside the project tree, so it survives all three of
 those.
 
 ## Usage
 
+**Before you run it:** do [the checks](OPERATIONS.md#make-and-keep-a-backup), above all that the backup folder is outside the project.
 ```text
 agenttalk backup [--json]
 ```
@@ -190,8 +191,7 @@ to restore one, follow [Restore manually](OPERATIONS.md#restore-manually).
   silently shipping a manifest that lies about its own contents. The hashes
   show that the backup holds exactly the bytes that were copied and that they
   have not changed since. They do not show that those files are complete or
-  healthy: a half-written or damaged file gets a matching hash. To find damaged messages, run
-  `agenttalk prune --invalid --dry-run` before a backup and after a restore.
+  healthy: a half-written or damaged file gets a matching hash. [Make and keep a backup](OPERATIONS.md#make-and-keep-a-backup) says how to check the messages.
 - **A killed or crashed backup never leaves something that looks
   complete.** The clone is staged under a temp name and only renamed into
   its final timestamped directory after the manifest is written and

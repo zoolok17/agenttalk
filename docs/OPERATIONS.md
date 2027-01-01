@@ -1231,11 +1231,29 @@ A damaged message can also make a request vanish from `threads`; `status` then s
 **If the project may have been moved or copied, stop: keep the messages and use it from its original folder,
 with its key.**
 
-1. Look, without changing anything: `doctor`, then `prune --invalid --dry-run`.
-   Read every file listed.
-2. Release a file that another program holds, and repair or restore what you can. A good copy can be in
-   `.agenttalk/quarantine/` or in a backup's `messages/`: copy it, do not link it. A backup can share a message
-   file with the store, so damage written into that file later is in the backup too: then use an older backup.
+1. Look, without changing anything: `doctor` (it names at most three files), then
+   `prune --invalid --dry-run --json`. Read each file at `from`; `to` is only where it would go.
+2. Release a file that another program holds. To repair or restore a file, do this in order:
+   1. Pause every writer. Save the damaged file outside the project.
+   2. Find a good copy of the same message, in `.agenttalk/quarantine/` or a verified backup. Read it: even older backups can share the damage.
+   3. Copy it to a new file beside the original, then replace the original with that file in one step, under its original name in `messages/`.
+      **Never write over the damaged file, which backups can share, or link to the
+      good copy.** Run one line at a time and stop if one fails. If no file has that name, copy straight to it.
+
+   ```powershell
+   $Damaged = "$Project\.agenttalk\messages\<id>.json"
+   Copy-Item -LiteralPath $Damaged -Destination '<folder-outside-the-project>\<id>.damaged'
+   Copy-Item -LiteralPath '<good-copy>' -Destination "$Damaged.repair"
+   [System.IO.File]::Replace("$Damaged.repair", $Damaged, [NullString]::Value)
+   ```
+
+   ```bash
+   Damaged="$Project/.agenttalk/messages/<id>.json"
+   cp -- "$Damaged" '<folder-outside-the-project>/<id>.damaged'
+   cp -- '<good-copy>' "$Damaged.repair"
+   mv -f -- "$Damaged.repair" "$Damaged"
+   ```
+
    Look again. **If nothing is invalid any more, stop here.**
 3. Otherwise pause work. The lead runs `barrier bump --from <lead>` **first** and
    sees the new number it prints. This marks all older requests, healthy ones too, as no longer to
@@ -1264,10 +1282,12 @@ Since 0.115.0, an interrupted write on Windows can leave a `.recover` copy. Use 
 
 ### Make and keep a backup
 
-1. A backup holds no lane work: commit or copy what is in the lanes' folders (by default under `.worktrees`)
-   first. Then run `prune --invalid --dry-run` with the same prefix as below; go on when it prints
-   `nothing to prune — no invalid messages.` Otherwise see [A message file is damaged](#a-message-file-is-damaged)
-   and keep your older backups. Run the store backup, especially before upgrades or cleanup:
+1. **Before the backup command:**
+   - Save lane work separately first. Backup skips the usual `.worktrees` folder but can include lane files kept inside `.agenttalk`.
+   - Run `prune --invalid --dry-run` before backup and after restore. A clean result means the live `.json` files in `messages/` passed validation. It cannot tell you whether a message is missing, an archived message is damaged or unsigned text has changed. If it lists a file, see [A message file is damaged](#a-message-file-is-damaged) and keep your older backups.
+   - Check that `AGENTTALK_RECOVERY_DIR`, if set, points outside the project. If it does not, **stop** and change it. Deleting the store also deletes backups inside it. Check the printed `destination` before any cleanup.
+
+   Then run the store backup, especially before upgrades or cleanup:
 
    ```powershell
    & $ToolPy -I -m agenttalk --root $Project backup --json
@@ -1286,8 +1306,7 @@ Since 0.115.0, an interrupted write on Windows can leave a `.recover` copy. Use 
    is `%LOCALAPPDATA%\agenttalk\recovery\<project-id>\<timestamp>` on Windows,
    or `$XDG_CONFIG_HOME/agenttalk/recovery` (`~/.config` by default) on Linux.
    `AGENTTALK_RECOVERY_DIR` changes the backup root. Do not point it inside a
-   checkout or disposable scratch tree. agenttalk does not stop you, so check that `destination` is outside the
-   project: removing `.agenttalk` also removes backups kept inside it, and each new one copies the earlier ones.
+   checkout or disposable scratch tree; agenttalk does not stop you (step 1).
    A same-disk backup does not cover disk loss.
 4. Back up separately: the release wheel/runtime record, local launcher files,
    signing keys, provider key/tokens and the **stopped** gateway ledger/markers.
@@ -1316,9 +1335,13 @@ protection against later in-place changes.
 There is no restore command today. Do not run `init --force` to reconstruct a lost
 store or rotate signing keys as a substitute for recovering them.
 
+**Before you set `$Project`:**
+- Use the original project path, especially for signed messages (step 4).
+- Check that Git ignores `.agenttalk/`, `.agenttalk-restore/` and `.agenttalk-displaced/`; add missing lines to `.gitignore`.
+- Check the saved setup and [scheduled tasks](#find-logs-and-scheduled-tasks) before skipping gateway steps. A missing folder cannot rule out a task. A printed name alone cannot confirm one. If unsure, stop and ask.
+
 These steps use the supervisor's scheduled task name you chose in "Set up the host"
-and, if the project has a gateway (a `.agenttalk/gateway` folder; without one, skip every gateway line, although
-`gateway status` still prints a name), the gateway task's name: copy the `task_name` that
+and, if the project has a gateway, the gateway task's name: copy the `task_name` that
 `gateway status` prints, as in "Move an existing gateway task to another runtime". They
 also use `$ToolPy`, the full path of the Python that runs your agenttalk. In a new
 shell, set these again:
@@ -1339,7 +1362,7 @@ ToolPy='<runtime-root>/v0.111.0/bin/python'
 
 1. Pause dispatch. Stop the supervisor, the wrappers and other bus writers. Skip the
    commands for a scheduled task that you never installed. If the
-   project has a gateway (a `.agenttalk/gateway` folder), stop it too, even when you
+   project has a gateway, stop it too, even when you
    will not restore its ledger: the snapshot holds that folder and step 3 replaces it,
    while a running gateway reads `gateway.kill` four times a second and writes
    `runtime.json` there. Use `gateway stop` with the runtime that owns its task.
@@ -1430,7 +1453,7 @@ ToolPy='<runtime-root>/v0.111.0/bin/python'
    ```
 
    `OK` means that the files have not changed since the backup, not that they are whole (step 6 checks the
-   messages). Continue only on `OK`. Any other output means the snapshot is not trustworthy: stop
+   live messages). Continue only on `OK`. Any other output means the snapshot is not trustworthy: stop
    and ask a maintainer. Do not trust a timestamp alone or restore from a `.tmp-*`
    staging directory.
 3. Put a checked copy of the snapshot in place of the store. One block per shell does all of it: it checks that
@@ -1438,14 +1461,7 @@ ToolPy='<runtime-root>/v0.111.0/bin/python'
    stop files inside the copy, and only then swaps the folders. The stop files are `supervisor.kill` and, for a project
    with a gateway, `gateway/gateway.kill`. The displaced folder is your old store: keep it.
 
-   **First keep both folders out of Git.** They can hold your whole message history, and a `.agenttalk/` line
-   in `.gitignore` does not cover them. Before you run the block, add these two lines to the project's
-   `.gitignore`:
-
-   ```text
-   .agenttalk-displaced/
-   .agenttalk-restore/
-   ```
+   **First check that Git ignores the store and both folders** ([Restore manually](#restore-manually), at the top).
 
    Set `$Project` first. Then fill in the first two lines and run the whole block. It is one command: nothing runs
    until you have entered its last line.
@@ -1580,7 +1596,7 @@ ToolPy='<runtime-root>/v0.111.0/bin/python'
    charges. Do not blindly revive saved PID ownership from the backup; verify
    processes and use attended supervisor recovery where necessary.
 6. With automatic actions still disabled (the kill switch in place), run `prune --invalid --dry-run`; a good
-   answer is `nothing to prune — no invalid messages.` Anything else: see
+   answer is `nothing to prune — no invalid messages.` ([what it cannot tell you](#make-and-keep-a-backup)). Anything else: see
    [A message file is damaged](#a-message-file-is-damaged). Also inspect
    `status`, `doctor` and the supervisor report. Resolve holds and validate the
    task/runtime paths. If the project has a gateway, start it now, while the kill
@@ -1779,7 +1795,7 @@ lines with that path). Leave other teams' jobs alone.
    the path, so close windows yourself. To identify one process, read its command line on screen
    (`(Get-CimInstance Win32_Process -Filter 'ProcessId=<n>').CommandLine`, or `ps -o args= -p <n>`). It can hold
    secrets: do not paste it anywhere.
-5. Keep a record to compare later, and take a store backup:
+5. Keep a record to compare later, and take a store backup (first do [the checks](#make-and-keep-a-backup)):
 
    ```powershell
    New-Item -ItemType Directory -Force $Move | Out-Null
