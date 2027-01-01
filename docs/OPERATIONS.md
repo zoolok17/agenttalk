@@ -1227,16 +1227,22 @@ persistent problems need operator action.
 cancelled work then looks valid again. Run these with your usual prefix
 (`& $ToolPy -I -m agenttalk --root $Project`).
 
+A damaged message can also make a request vanish from `threads`; `status` then shows an `INVALID:` line.
+**If the project may have been moved or copied, stop: keep the messages and use it from its original folder,
+with its key.**
+
 1. Look, without changing anything: `doctor`, then `prune --invalid --dry-run`.
    Read every file listed.
-2. Release a file that another program holds, and repair or restore what you can.
+2. Release a file that another program holds, and repair or restore what you can. A good copy can be in
+   `.agenttalk/quarantine/` or in a backup's `messages/`: copy it, do not link it. A backup can share a message
+   file with the store, so damage written into that file later is in the backup too: then use an older backup.
    Look again. **If nothing is invalid any more, stop here.**
 3. Otherwise pause work. The lead runs `barrier bump --from <lead>` **first** and
-   sees the new number it prints. This marks all older requests as no longer to
+   sees the new number it prints. This marks all older requests, healthy ones too, as no longer to
    be acted on. If the command fails, stop.
 4. Preview again, then run `prune --invalid`. It sets aside **all** invalid files.
-5. Ask the senders which work is still wanted. Ask only that again, under **new**
-   request numbers.
+5. Ask the senders which work is still wanted, also where nothing was damaged. Ask only that again, under **new**
+   request numbers. An answer to a request that was set aside stays in the inbox without its thread.
 6. Before acting, the receiver runs
    `check --for <receiver> --to-request <new-number> --epoch --gates` and goes on
    only when it ends with exit code 0.
@@ -1258,7 +1264,10 @@ Since 0.115.0, an interrupted write on Windows can leave a `.recover` copy. Use 
 
 ### Make and keep a backup
 
-1. Run the store backup, especially before upgrades or cleanup:
+1. A backup holds no lane work: commit or copy what is in the lanes' folders (by default under `.worktrees`)
+   first. Then run `prune --invalid --dry-run` with the same prefix as below; go on when it prints
+   `nothing to prune — no invalid messages.` Otherwise see [A message file is damaged](#a-message-file-is-damaged)
+   and keep your older backups. Run the store backup, especially before upgrades or cleanup:
 
    ```powershell
    & $ToolPy -I -m agenttalk --root $Project backup --json
@@ -1277,7 +1286,9 @@ Since 0.115.0, an interrupted write on Windows can leave a `.recover` copy. Use 
    is `%LOCALAPPDATA%\agenttalk\recovery\<project-id>\<timestamp>` on Windows,
    or `$XDG_CONFIG_HOME/agenttalk/recovery` (`~/.config` by default) on Linux.
    `AGENTTALK_RECOVERY_DIR` changes the backup root. Do not point it inside a
-   checkout or disposable scratch tree. A same-disk backup does not cover disk loss.
+   checkout or disposable scratch tree. agenttalk does not stop you, so check that `destination` is outside the
+   project: removing `.agenttalk` also removes backups kept inside it, and each new one copies the earlier ones.
+   A same-disk backup does not cover disk loss.
 4. Back up separately: the release wheel/runtime record, local launcher files,
    signing keys, provider key/tokens and the **stopped** gateway ledger/markers.
    `backup` copies `.agenttalk`, not those external locations or your source tree.
@@ -1306,12 +1317,14 @@ There is no restore command today. Do not run `init --force` to reconstruct a lo
 store or rotate signing keys as a substitute for recovering them.
 
 These steps use the supervisor's scheduled task name you chose in "Set up the host"
-and, if the project has a gateway, the gateway task's name: copy the `task_name` that
+and, if the project has a gateway (a `.agenttalk/gateway` folder; without one, skip every gateway line, although
+`gateway status` still prints a name), the gateway task's name: copy the `task_name` that
 `gateway status` prints, as in "Move an existing gateway task to another runtime". They
 also use `$ToolPy`, the full path of the Python that runs your agenttalk. In a new
 shell, set these again:
 
 ```powershell
+$Project = '<checkout>'
 $ToolPy = '<runtime-root>\v0.111.0\Scripts\python.exe'
 $SupervisorTask = '<your-task-name>'
 $GatewayTask = '<task_name-from-gateway-status>'
@@ -1416,7 +1429,8 @@ ToolPy='<runtime-root>/v0.111.0/bin/python'
    "$ToolPy" -I verify-backup.py '<snapshot-directory>' '<saved-manifest_hash>'
    ```
 
-   Continue only on `OK`. Any other output means the snapshot is not trustworthy: stop
+   `OK` means that the files have not changed since the backup, not that they are whole (step 6 checks the
+   messages). Continue only on `OK`. Any other output means the snapshot is not trustworthy: stop
    and ask a maintainer. Do not trust a timestamp alone or restore from a `.tmp-*`
    staging directory.
 3. Put a checked copy of the snapshot in place of the store. One block per shell does all of it: it checks that
@@ -1555,6 +1569,8 @@ ToolPy='<runtime-root>/v0.111.0/bin/python'
    (`doctor` warns that the messages are signed for another folder), and the messages stay
    visible until you switch it on again, which hides them; with the key in a file named by `AGENTTALK_HMAC_KEY_FILE`, signing stays on
    and the earlier messages are hidden at once. The message files are still there.
+   In another folder, lane records still name the old folders (`lane status` can still say `active`), and notes
+   tied to files or commits show as stale and stay hidden until those files and the Git history are there.
    Without signing, still prefer the original path. Project IDs and default signing-key
    locations depend on that path; a move needs an explicit identity/key migration.
    Restore the original signing key securely where needed. Generating a new key
@@ -1563,7 +1579,9 @@ ToolPy='<runtime-root>/v0.111.0/bin/python'
    session files and paid calls. Do not restore an old spend ledger over later
    charges. Do not blindly revive saved PID ownership from the backup; verify
    processes and use attended supervisor recovery where necessary.
-6. With automatic actions still disabled (the kill switch in place), inspect
+6. With automatic actions still disabled (the kill switch in place), run `prune --invalid --dry-run`; a good
+   answer is `nothing to prune — no invalid messages.` Anything else: see
+   [A message file is damaged](#a-message-file-is-damaged). Also inspect
    `status`, `doctor` and the supervisor report. Resolve holds and validate the
    task/runtime paths. If the project has a gateway, start it now, while the kill
    switch is still in place, so that no paid worker starts before it. Once you have
@@ -2038,7 +2056,7 @@ Log silence or age does not prove the service is down.
 | Supervisor decisions | `.agenttalk/state/supervisor-events.jsonl`; foreground console output also reports actions. The generated scheduled host uses `-Quiet`, not a universal `supervisor.log`. |
 | Supervisor state/recovery evidence | `.agenttalk/supervisor-state.json`, its `.bak`, and `.agenttalk/supervisor-instance-repairs.jsonl`. These are state/audit records, not files to delete when a warning appears. |
 | Supervised wrapper stdout/stderr | `%LOCALAPPDATA%\agenttalk\wrapper-logs\<project-hash>\agent-<agent-hash>\<generation>\stdout.log` and `stderr.log`, with rotated segments. Default retention is four generations; each stream (stdout, stderr) is limited to about 1 MiB per generation, kept in four rotating pieces of about 256 KiB. Manual launches need not have these logs. |
-| Optional turn-event journal | Beside wrapper logs under `agenttalk/turn-events/<project-hash>/<agent>/`: `streams.jsonl`, `<generation>-<n>.jsonl`, `status-<generation>.json`. `AGENTTALK_TURN_EVENTS_DIR` (an absolute folder) moves it. The wrapper reports any other value when the journal is requested; `status` and `doctor` report it whenever it is set. The journal is off. A folder that cannot be written is reported when the journal fails to start, not by the setting check. It is optional and may drop events; it is not accounting authority. |
+| Optional turn-event journal | Beside wrapper logs under `agenttalk/turn-events/<project-hash>/<agent>/`: `streams.jsonl`, `<generation>-<n>.jsonl`, `status-<generation>.json`. `AGENTTALK_TURN_EVENTS_DIR` (an absolute folder) moves it. The wrapper reports any other value when the journal is requested; `status` and `doctor` warn about such a value too. The journal is off. A folder that cannot be written is reported when the journal fails to start, not by the setting check. It is optional and may drop events; it is not accounting authority. |
 | Gateway runner and LiteLLM | `%LOCALAPPDATA%\agenttalk-ovh\gateway\gateway.log` and `litellm.log`; each has two rotated backups and an approximately 1 MiB file limit. Known secrets are redacted; still inspect before sharing. `gateway.log` receives missing stdout/stderr in the windowless runner. |
 | Gateway reasoning counters | `.agenttalk/gateway/reasoning-stripped.jsonl`: counts/attempt IDs, not the removed reasoning text. |
 | Gateway identity/configuration | `.agenttalk/gateway/`: `install-manifest.json`, `task-identity.json`, `runtime.json`, `litellm.yaml`, `gateway.kill`. Preserve these during diagnosis. |

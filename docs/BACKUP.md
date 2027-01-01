@@ -9,10 +9,10 @@ detection, archive-out-of-tree) on top of its manifest format. See issue
 
 The bus store (`.agenttalk/`) lives entirely inside the project tree. A
 routine `rm -rf .agenttalk`, `Remove-Item -Recurse .agenttalk`, or `git
-clean -fdx` (which deletes gitignored directories, and `.agenttalk/` is
-gitignored by convention) destroys every message, the roster, cursors,
+clean -fdx` destroys every message, the roster, cursors,
 and archived cold storage in one shot, with nothing in agenttalk noticing
-or warning first.
+or warning first. `agenttalk init` does not add `.agenttalk/` to `.gitignore`: add that line yourself.
+Until you do, even `git clean -fd` deletes the store, and `git add -A` stages your messages.
 
 `agenttalk backup` writes a verified snapshot of the store to a per-user
 location genuinely outside the project tree, so it survives all three of
@@ -28,7 +28,7 @@ Prints the destination directory, the manifest path, and the manifest
 hash. `--json` emits a machine-readable equivalent (`project_id`,
 `destination`, `manifest_path`, `manifest_hash`, `file_count`,
 `total_bytes`, `hardlink_used`, `sequence_at_snapshot`, `fence_seconds`, `secret_files_left_out`).
-The `left out:` line, and `secret_files_left_out`, count the Codex sign-in and secret items that were not copied:
+`secret_files_left_out`, and the `left out:` line (shown only when that number is not 0), count the Codex sign-in and secret items that were not copied:
 each file, each further name of such a file, and each linked `.sandbox-secrets` folder (one item, however many
 files it holds).
 
@@ -39,7 +39,7 @@ every file was linked. `copy (no hardlink support)` is for a disk that cannot li
 failed is counted as `copied because a link failed` (if every link failed, the
 line says `copy (every link failed: ...)`, not "no hardlink support"). In `--json`, `hardlink_used` is true
 only when every file in the snapshot was linked; copying the other files on purpose makes it
-false, so in practice it is false.
+false, so in practice it is false. False therefore does not mean that the backup shares nothing with the store.
 
 ## Codex sign-ins and secrets are left out
 
@@ -107,8 +107,8 @@ to a new path changes the id (documented limitation, same as
 found by an unqualified `agenttalk backup` run from the new location).
 
 Each backup gets its own timestamped directory with a self-contained
-`manifest.json` - nothing is ever overwritten, and increment 2 (`restore`)
-will be able to pick a specific one or default to the latest.
+`manifest.json` - nothing is ever overwritten. There is no `restore` command:
+to restore one, follow [Restore manually](OPERATIONS.md#restore-manually).
 
 ## What it guarantees
 
@@ -190,7 +190,8 @@ will be able to pick a specific one or default to the latest.
   silently shipping a manifest that lies about its own contents. The hashes
   show that the backup holds exactly the bytes that were copied and that they
   have not changed since. They do not show that those files are complete or
-  healthy: a half-written or damaged file gets a matching hash.
+  healthy: a half-written or damaged file gets a matching hash. To find damaged messages, run
+  `agenttalk prune --invalid --dry-run` before a backup and after a restore.
 - **A killed or crashed backup never leaves something that looks
   complete.** The clone is staged under a temp name and only renamed into
   its final timestamped directory after the manifest is written and
@@ -278,8 +279,8 @@ will be able to pick a specific one or default to the latest.
 - **This command does not restore, delete-protect, or detect a vanished
   store.** Those are #156 increments 2-4, designed (see the issue) but
   deferred to a later release. Today, `agenttalk backup` only writes the
-  snapshot - getting a project back from one is a manual file operation
-  until `agenttalk restore` ships.
+  snapshot - getting a project back from one is done by hand: follow
+  [Restore manually](OPERATIONS.md#restore-manually).
 - **Hardlink mode requires the recovery directory to be on the same
   filesystem/mount as the project** (a hardlink cannot cross that
   boundary). When it isn't - or the filesystem doesn't support hardlinks
