@@ -3,8 +3,11 @@
 Design: docs/DESIGN-lead-loop-default.md, sections 9 and 11 (restart before and after commit). Two wrapper instances
 run one after the other on the same store, the way a supervisor relaunches an interrupted controller:
 
-* the first is interrupted BEFORE the commit (the cursor is not moved): the result is delivered again to the second,
-  the model's hand-off is published exactly once however often it is attempted, and the thread is seen afterwards;
+* the first is interrupted before the finished turn is recorded: the result is delivered again to the second, the
+  model's hand-off is published exactly once however often it is attempted, and the thread is seen afterwards;
+* the first is interrupted after that record and BEFORE the commit (the cursor is not moved): the second runs no turn
+  for the result, it only saves the position (#1237). A hand-off already published stays closed; one not yet published
+  is still owed, is reminded, and the next turn can publish it exactly once;
 * the first is interrupted AFTER the commit: the second does not replay the result, and the hand-off, which is derived
   from the bus and not from the consumed message, is still owed and can be closed exactly once.
 """
@@ -88,43 +91,73 @@ def _thread_state(s: Store) -> str:
     return thread.state
 
 
-def test_interrupted_before_the_commit_the_result_comes_again_and_the_handoff_is_published_once(tmp_path: Path) -> None:
+def test_interrupted_before_the_finished_turn_is_recorded_the_result_comes_again(tmp_path: Path, monkeypatch) -> None:
     s, result = _scenario(tmp_path)
     assert _states(s) == [relay.OWED] and _thread_state(s) == "reply-waiting"
     first = Model(s, result, hand_over=True)
 
-    def die_before_commit() -> None:
-        raise Crash("killed at the commit boundary")
+    def die(*_args, **_kwargs) -> None:
+        raise Crash("killed before the finished turn is recorded")
 
-    with pytest.raises(Crash):
-        _instance(s, first, pre_commit=die_before_commit)
+    with monkeypatch.context() as patch:
+        patch.setattr(s, "mark_attempt_finished", die)
+        with pytest.raises(Crash):
+            _instance(s, first)
     assert first.deliveries == 1 and first.publications == [True]            # the turn did its work ...
     assert s.cursor("lead") < result                                          # ... but the result is NOT consumed
-    assert _thread_state(s) == "reply-waiting"                                # and the thread is still unseen
     assert _states(s) == [relay.CLOSED_FORWARDED]                             # the hand-off is already closed
     second = Model(s, result, hand_over=True)                                 # the relaunched wrapper
     assert _instance(s, second) == 1
-    assert second.deliveries == 1                                             # normal redelivery before the commit
+    assert second.deliveries == 1                                             # normal redelivery
     assert second.publications == [False]                                     # the same hand-off: nothing new is sent
     assert len(_publications(s, result)) == 1                                 # exactly one message on the bus
     assert s.cursor("lead") >= result and _thread_state(s) == "closed"
-    assert _states(s) == [relay.CLOSED_FORWARDED]
 
 
-def test_interrupted_before_the_commit_without_a_handoff_the_second_instance_sends_it_once(tmp_path: Path) -> None:
+def _die_before_commit() -> None:
+    raise Crash("killed at the commit boundary")
+
+
+def test_interrupted_before_the_commit_the_finished_turn_is_not_run_again(tmp_path: Path) -> None:
+    s, result = _scenario(tmp_path)
+    first = Model(s, result, hand_over=True)
+    with pytest.raises(Crash):
+        _instance(s, first, pre_commit=_die_before_commit)
+    assert first.publications == [True] and s.cursor("lead") < result
+    second = Model(s, result, hand_over=True)
+    assert _instance(s, second) == 0
+    assert second.deliveries == 0
+    assert s.cursor("lead") >= result and _thread_state(s) == "closed"
+    assert _states(s) == [relay.CLOSED_FORWARDED] and len(_publications(s, result)) == 1
+
+
+def test_interrupted_before_the_commit_without_a_handoff_it_stays_owed_and_the_next_turn_can_send_it(
+        tmp_path: Path) -> None:
     s, result = _scenario(tmp_path)
     first = Model(s, result, hand_over=False)
-
-    def die_before_commit() -> None:
-        raise Crash("killed at the commit boundary")
-
     with pytest.raises(Crash):
-        _instance(s, first, pre_commit=die_before_commit)
+        _instance(s, first, pre_commit=_die_before_commit)
     assert first.deliveries == 1 and not _publications(s, result) and _states(s) == [relay.OWED]
     second = Model(s, result, hand_over=True)
-    assert _instance(s, second) == 1
-    assert second.deliveries == 1 and second.publications == [True] and len(_publications(s, result)) == 1
-    assert _states(s) == [relay.CLOSED_FORWARDED] and s.cursor("lead") >= result
+    assert _instance(s, second) == 0
+    assert second.deliveries == 0 and s.cursor("lead") >= result
+    assert _states(s) == [relay.OWED] and "OWED RELAY" in relay.notice_for(s, "lead")
+
+    s.send(sender="builder", recipient="lead", kind="message", body="hello", meta={"request_id": "R9"})
+    reminded: list[bool] = []
+
+    class NextTurn(Model):
+        def __call__(self, argv, stdin):
+            reminded.append("OWED RELAY" in (stdin or ""))
+            for _ in range(2):
+                _, created = relay.publish_handoff(s, "lead", "builder", result_id=result, body="merge it")
+                self.publications.append(created)
+            return super().__call__(argv, stdin)
+
+    later = NextTurn(s, result, hand_over=False)
+    assert _instance(s, later) == 1
+    assert reminded == [True] and later.publications == [True, False]
+    assert _states(s) == [relay.CLOSED_FORWARDED] and len(_publications(s, result)) == 1
 
 
 def test_interrupted_after_the_commit_the_result_is_not_replayed_and_the_handoff_is_still_owed(tmp_path: Path) -> None:
