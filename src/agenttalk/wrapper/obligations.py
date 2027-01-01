@@ -696,6 +696,8 @@ REFUSED_WRITE_REASONS = {
     "unknown_receiver": "the receiver is not in the project roster",
     "unknown_escalation_target": "the escalation target is not in the project roster",
     "empty_body": "the answer was empty",
+    "unreadable_position": ("your read position could not be read, so nothing was sent: a person must check "
+                            "the read position; sending again does not help"),
     "malformed_meta": "a --meta value was not key=value",
     "operator_question_unnamed": ("two or more questions are open under that request number: answer this "
                                   "one with reply --to-id and its message id, in place of --to-request"),

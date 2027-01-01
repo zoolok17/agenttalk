@@ -1333,6 +1333,8 @@ def classify_setup_execution(
 _CLI_REFUSALS = (
     ("wrong_acting_name", re.compile(
         r"agenttalk: --from names .+, but this turn is running as .+; use --from .+ instead")),
+    ("unreadable_position", re.compile(
+        r"agenttalk reply: your answer was not sent\. Cannot read this agent's position ")),
     ("unknown_request", re.compile(r"agenttalk reply: --to-request .+?: no validated message addressed to \S+ ")),
     ("unknown_sender", re.compile(r"agenttalk: (?:self|sender) agent '[^']*' is not in the project roster \[")),
     ("unknown_receiver", re.compile(r"agenttalk: (?:peer|recipient) agent '[^']*' is not in the project roster \[")),

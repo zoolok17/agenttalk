@@ -123,3 +123,16 @@ def test_checked_turn_explains_real_ambiguous_relay(tmp_path):
     )
     assert len(seen) >= 2
     assert seen[1]["previous_attempt_refused"]["kind"] == "relay_several_askers"
+
+
+def test_reply_refused_for_an_unreadable_read_position_is_named(tmp_path):
+    store = Store(tmp_path)
+    store.init(["alpha", "beta"])
+    store.send(sender="alpha", recipient="beta", kind="question", body="q", meta={"request_id": "rq"})
+    (store.state_dir / "beta.cursor").write_bytes(b"\xff")
+    args = ["reply", "--from", "beta", "--to-request", "rq", "-m", "yes"]
+    code, output = _cli(tmp_path, args)
+    facts = run.classify_bus_execution("agenttalk " + " ".join(args), output, code)["refusal"]
+    assert facts == {"command": "reply", "kind": "unreadable_position"}
+    assert obligations._refused_write_facts(facts) == facts
+    assert "sending again does not help" in obligations.REFUSED_WRITE_REASONS[facts["kind"]]
