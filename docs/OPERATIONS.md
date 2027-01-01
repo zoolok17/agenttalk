@@ -1235,7 +1235,7 @@ with its key.**
    `prune --invalid --dry-run --json`. Read each file at `from`; `to` is only where it would go.
 2. Release a file that another program holds. To repair or restore a file, do this in order:
    1. Pause every writer. Save the damaged file outside the project.
-   2. Find a good copy of the same message, in `.agenttalk/quarantine/` or a verified backup. Read it: even older backups can share the damage.
+   2. Find a good copy of the same message: look in `.agenttalk/quarantine/`, then in a backup copy on another disk or device (older backups on the same disk can hold the same damage). Read it.
    3. Copy it to a new file beside the original, then replace the original with that file in one step, under its original name in `messages/`.
       **Never write over the damaged file, which backups can share, or link to the
       good copy.** Run one line at a time and stop if one fails. If no file has that name, copy straight to it.
@@ -1285,7 +1285,7 @@ Since 0.115.0, an interrupted write on Windows can leave a `.recover` copy. Use 
 1. **Before the backup command:**
    - Save lane work separately first. Backup skips the usual `.worktrees` folder but can include lane files kept inside `.agenttalk`.
    - Run `prune --invalid --dry-run` before backup and after restore. A clean result means the live `.json` files in `messages/` passed validation. It cannot tell you whether a message is missing, an archived message is damaged or unsigned text has changed. If it lists a file, see [A message file is damaged](#a-message-file-is-damaged) and keep your older backups.
-   - Check that `AGENTTALK_RECOVERY_DIR`, if set, points outside the project. If it does not, **stop** and change it. Deleting the store also deletes backups inside it. Check the printed `destination` before any cleanup.
+   - Check that `AGENTTALK_RECOVERY_DIR`, if set, points outside the project. If it does not, **stop** and change it. Deleting the store also deletes backups inside it. Check the printed `destination` before any cleanup. After a backup inside `.agenttalk`, later ones can fail (Windows: `WinError 206`) even with the setting fixed: first move that backup folder out of `.agenttalk`.
 
    Then run the store backup, especially before upgrades or cleanup:
 
