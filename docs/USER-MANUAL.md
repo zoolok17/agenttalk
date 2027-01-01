@@ -1421,7 +1421,6 @@ opt-out or an unload; to add a pack to an existing store, run `knowledge pack lo
 agenttalk knowledge pack list
 agenttalk knowledge pack load migration --dry-run
 agenttalk knowledge pack load migration
-agenttalk knowledge pack unload migration
 ```
 
 Pack lessons are ordinary `process` lessons with a fixed shape: the key is
@@ -1432,6 +1431,8 @@ and each carries the tag `pack-<name>`. They always
 rank after your team's own lessons, and they never take one of the lesson slots that agenttalk
 puts into an agent's turn: an agent finds them with `knowledge search`, for example
 `agenttalk knowledge search --type lesson --limit 5 -- migration`.
+
+Only if you want the pack gone, run `agenttalk knowledge pack unload migration`; `pack load migration` brings it back.
 
 Your team always wins. Retract a pack lesson (`knowledge curate retract`) or replace it with a
 lesson of your own that supersedes it, and no later load or upgrade brings it back or changes it,
@@ -1456,6 +1457,9 @@ To export lessons (the sending team):
 agenttalk knowledge pack export --name team-lessons --out ..\lesson-export --tag shareable --dry-run
 agenttalk knowledge pack export --name team-lessons --out ..\lesson-export --tag shareable
 ```
+
+The tag is a word you gave `--applies-to` when you published the lesson, and only verified lessons of your team go
+out.
 
 To pick lessons one by one, use `--key <key>` instead of `--tag`, once per lesson. A lesson is known by
 its domain and its key together. If the same key is in more than one domain, the export does not guess:

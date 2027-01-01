@@ -1748,6 +1748,8 @@ expected until the points below are dealt with:
 - `warn skill_currency`, `warn devkit_skills`: advisory. Ignore them unless a skill
   is missing.
 - `warn heartbeat.<seat>`: expected until each seat has started once.
+- `warn scratch_hygiene` (the team folder is not a Git repository) and `warn operator_facing` (you, the liaison,
+  have no fresh heartbeat and no `wait` running): expected on a new team.
 - `warn codex_config`: `doctor` suggests `agenttalk codex-config --enable`. That setting is
   only for a Codex lead and only with your human's yes (step 4), so do not follow
   `doctor`'s advice here on its own.
@@ -2267,17 +2269,20 @@ it too, in case you run them first.)
 # PowerShell
 New-Item -ItemType Directory -Force '<team>\inbox' | Out-Null
 $stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6)
-Start-Process -FilePath $env:AGENTTALK_PY -WindowStyle Hidden -ArgumentList @('-I','-m','agenttalk','--root','"<team>"','wait','--for','lead','--timeout','1800') -RedirectStandardOutput ('<team>\inbox\wait-' + $stamp + '.txt')
+$wait = Start-Process -PassThru -FilePath $env:AGENTTALK_PY -WindowStyle Hidden -ArgumentList @('-I','-m','agenttalk','--root','"<team>"','wait','--for','lead','--timeout','1800') -RedirectStandardOutput ('<team>\inbox\wait-' + $stamp + '.txt')
+$wait.Id
 ```
 
 ```sh
 # sh
 mkdir -p "<team>/inbox"
 "$AGENTTALK_PY" -I -m agenttalk --root "<team>" wait --for lead --timeout 1800 > "$(mktemp "<team>/inbox/wait-$(date +%Y%m%d-%H%M%S)-XXXXXX")" &
+echo $!
 ```
 
 When the job ends, read that file and act on it. An empty file after 30 minutes means
-nothing arrived.
+nothing arrived. The last line of each block prints the wait's process number. To end the wait before it times out,
+for example before a `drain`, use that number (`Stop-Process -Id <number>`; sh: `kill <number>`), never a name.
 
 **The check-in, every time:**
 
