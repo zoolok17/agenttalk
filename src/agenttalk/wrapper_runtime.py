@@ -448,7 +448,9 @@ def _turn_facts(record: dict) -> dict | None:
     if (not kind or store._process_liveness(wrapper) != store.PROC_ALIVE
             or process_start_token(wrapper) != start):
         return None
-    updated = _parse_utc(record["updated_at"], field="updated_at")
+    # Windows saves program times exactly, but before Python 3.13 our own clock moves in
+    # steps of 15.6 ms. So a new program can seem to start, or end, just after the record.
+    updated = _parse_utc(record["updated_at"], field="updated_at") + 0.016
     if kind == "linux" and _linux_exited(wrapper):
         return None
     if kind == "iso" and _parse_utc(start, field="wrapper_start") > updated:

@@ -226,6 +226,21 @@ def test_same_second_restart_during_probe(store, turn, monkeypatch):
     assert facts["last_progress_at"] is None
 
 
+@pytest.mark.parametrize("behind,at_start,at_end", [(0.0156, "running", "ended"), (0.05, "unknown", "unknown")])
+def test_a_clock_one_step_behind_does_not_hide_the_program(store, turn, behind, at_start, at_end):
+    _, tokens, live = turn
+    now = [NOW - behind]
+    writer = wr.WrapperRuntimeWriter(store.state_dir, "alpha", "stepped", wrapper_pid=101, clock=lambda: now[0])
+    writer.starting(message_id="first")
+    writer.active(102, START)
+    assert wr.observe_turn(store.state_dir, "alpha")[1]["state"] == at_start
+    now[0] += 0.002  # the program ends 2 ms after its start
+    writer.launcher_exited(102, START, str(CREATED), str(CREATED + 20000), turn_generation=1)
+    live[102] = processes.PROC_DEAD
+    tokens.pop(102)
+    assert wr.observe_turn(store.state_dir, "alpha")[1]["state"] == at_end
+
+
 def test_worker_reports_after_parent_exits(store, tmp_path):
     writer = wr.WrapperRuntimeWriter(store.state_dir, "alpha", "live")
     if not writer.wrapper_start:
