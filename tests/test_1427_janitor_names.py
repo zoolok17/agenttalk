@@ -80,22 +80,24 @@ def test_git_survives_matching_lists(project, capsys, pattern, kind, name):
         assert str(git) not in out
 
 
-def test_text_cannot_remove_a_protected_temporary_folder(project, capsys):
+@pytest.mark.parametrize("bad", [5, True, [""], ["  "], [["x"]], "shared-work"])
+def test_text_cannot_remove_a_protected_temporary_folder(project, capsys, bad):
     folder = project.parent / "temp" / "shared-work"
     folder.mkdir(parents=True)
     _backdate(folder, 3)
-    results = _run(project, capsys, foreign=folder.name, tmp_families=["shared-*"])
+    results = _run(project, capsys, foreign=bad, tmp_families=["shared-*"])
     assert folder.is_dir()
     for code, _, err in results:
         assert code == 2 and "scratch.foreign" in err and '["' in err
 
 
-def test_text_cannot_commit_a_protected_branch(project, capsys):
+@pytest.mark.parametrize("bad", [5, True, [""], ["  "], [["x"]], "stable"])
+def test_text_cannot_commit_a_protected_branch(project, capsys, bad):
     checkout = project / ".worktrees" / "draft"
     _git(project, "worktree", "add", "-qb", "stable", str(checkout))
     before = _head(checkout)
     (checkout / "tracked.txt").write_bytes(b"still editing")
-    results = _run(project, capsys, default_branches="stable")
+    results = _run(project, capsys, default_branches=bad)
     assert subprocess.check_output(["git", "-C", str(project), "rev-parse", "stable"], timeout=15) == before
     assert _head(checkout) == before and (checkout / "tracked.txt").read_bytes() == b"still editing"
     for code, _, err in results:

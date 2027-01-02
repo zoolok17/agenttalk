@@ -381,6 +381,11 @@ def get_registered_worktrees(repo: Path) -> list[Path]:
     return worktrees
 
 
+def _git_history(entries: list[Path]) -> bool:
+    kinds = {"head": stat.S_ISREG, "objects": stat.S_ISDIR, "refs": stat.S_ISDIR}
+    return all(any(p.name.casefold() == k and test(p.lstat().st_mode) for p in entries) for k, test in kinds.items())
+
+
 def _find_git_entries(root: Path) -> tuple[list[Path], bool]:
     """Every `.git` entry (a directory, for an ordinary clone, or a file,
     for a worktree's gitdir pointer) anywhere in `root`'s own tree, plus
@@ -397,6 +402,8 @@ def _find_git_entries(root: Path) -> tuple[list[Path], bool]:
     entries, err = _safe_iterdir(root)
     if err is not None:
         return found, True
+    if _git_history(entries):
+        return [root], False
     unlistable = False
     for entry in entries:
         if entry.name == ".git":
@@ -593,6 +600,9 @@ def find_candidates(
         # ever runs for entries git DOES still recognize as registered.
         if not is_link_like(path) and path.is_dir():
             git_entries, unlistable = _find_git_entries(path)
+            if any(g.name != ".git" for g in git_entries):
+                access_errors.append((path, "This folder holds Git history. Cleanup kept the whole folder."))
+                return
             if not discovery_ok:
                 if git_entries or unlistable:
                     access_errors.append((
@@ -738,7 +748,8 @@ def find_candidates(
             task_entries, terr = _safe_iterdir(agent_dir)
             if terr is not None:
                 access_errors.append(terr)
-            if any(p.name.casefold() in {".git", ".agenttalk"} for p in (agent_dir, *task_entries)):
+            if _git_history(task_entries) or any(
+                    p.name.casefold() in {".git", ".agenttalk"} for p in (agent_dir, *task_entries)):
                 keep(agent_dir)
                 continue
             for task_dir in task_entries:
