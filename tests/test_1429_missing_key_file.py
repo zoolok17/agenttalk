@@ -82,7 +82,7 @@ def test_hmac_init_creates_the_named_file_and_restores_sending(team, tmp_path, m
     send = ("send", "--from", "alpha", "--to", "beta", "-m", "hello")
     refused = run(team, *send)
     assert run(team, "hmac-init") == 0 and key.is_file()
-    assert "To disable enforcement, delete the key file" not in capsys.readouterr().out
+    assert "To disable enforcement" not in capsys.readouterr().out
     assert run(team, *send) == 0
     assert refused == 2
     message, = team.messages_for("beta")
@@ -118,6 +118,7 @@ def test_missing_key_explains_safe_choices_before_creating_a_key(team, tmp_path,
     assert run(team, "status") == 2
     err = capsys.readouterr().err
     assert err.index("Correct the path") < err.index("remove " + SETTING) < err.index("hmac-init")
+    assert "only if your key is there; without one, messages are no longer signed" in err
     assert "default" in err and "NEW key" in err and "signed with the old key" in err and "cannot" in err
 
 
@@ -131,12 +132,26 @@ def test_new_key_counts_only_mismatched_signatures_and_explains_recovery(team, t
     monkeypatch.setenv(SETTING, str(typo))
     assert run(team, "hmac-init", *flags) == 0
     out = capsys.readouterr().out
-    assert "2 signed message(s)" in out and "delete the new file" in out and "correct the setting" in out
+    assert ("New key hides 2 signed message(s). Wrong path? Then move the new file to a safe place "
+            "and correct the setting. Do not delete it: messages signed with it need it.") in out
     assert "moved or copied" not in out
     assert not team.messages_for("beta")
-    typo.unlink()
+    later = team.send(sender="alpha", recipient="beta", body="third")
+    kept = typo.rename(tmp_path / "saved.key")
     monkeypatch.setenv(SETTING, str(original))
     assert [m.id for m in team.messages_for("beta")] == [m.id for m in signed]
+    monkeypatch.setenv(SETTING, str(kept))
+    assert [m.id for m in team.messages_for("beta")] == [later.id]
+
+
+def test_default_key_warning_does_not_suggest_correcting_a_setting(team, capsys):
+    original = signing.init_key(team.project_id())
+    team.send(sender="alpha", recipient="beta", body="first")
+    original.rename(original.with_suffix(".saved"))
+    assert run(team, "hmac-init") == 0
+    out = capsys.readouterr().out
+    assert "New key hides 1 signed message(s)." in out.splitlines()
+    assert "Wrong path?" not in out and "correct the setting" not in out and "delete" not in out
 
 
 def test_doctor_stops_before_history_and_explains_how_to_finish(team, tmp_path, monkeypatch, capsys):
@@ -170,6 +185,9 @@ def test_launch_holds_before_reading_and_clears_after_repair(team, tmp_path, mon
     assert launch(lambda *_a, **_kw: pytest.fail("entered loop without a key")) == 1
     hold = team.read_config_blocked_hold("beta")
     assert str(missing) in hold["summary"] and SETTING in hold["summary"]
+    assert ("For an agent that the supervisor starts, correct the setting where the supervisor gets it "
+            "and restart the supervisor, or put the key file at that path. Then ask for a restart of the agent."
+            in hold["summary"])
     assert hold["summary"] in capsys.readouterr().err
     monkeypatch.setenv(SETTING, str(tmp_path / "team.key"))
     signing.init_key(team.project_id())

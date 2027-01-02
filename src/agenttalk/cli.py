@@ -15023,9 +15023,11 @@ def cmd_hmac_init(args: argparse.Namespace) -> int:
         reasons = [reason for _, reason in store.list_invalid_messages()]
     moved = dr.signed_elsewhere(reasons)
     if n := reasons.count("signature mismatch"):
-        print(f"New key hides {n} signed message(s). Wrong path? Then delete the new file and correct the setting.")
-    if not moved and not os.environ.get("AGENTTALK_HMAC_KEY_FILE"):
-        print("To disable enforcement, delete the key file at the path above.")
+        warning = f"New key hides {n} signed message(s)."
+        if os.environ.get("AGENTTALK_HMAC_KEY_FILE"):
+            warning += (" Wrong path? Then move the new file to a safe place and correct the setting. "
+                        "Do not delete it: messages signed with it need it.")
+        print(warning)
     if moved:
         print()
         print(f"Note: {moved} earlier message(s) are signed for another folder ({dr.MOVED_HINT}).")

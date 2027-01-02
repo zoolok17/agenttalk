@@ -231,7 +231,7 @@ before relying on any of it for a safety-critical transition:
 | `tail` rendering forged/tampered messages as normal output | Tail validates per-roster before render; invalid messages surface as stderr `INVALID` warnings, never body-rendered. | 0.5.0 |
 | Skill-body drift between Claude and Codex sides | `test_skill_lint.py` asserts every required policy substring on both sides. | 0.3.0 |
 | CI catches regression of any of the above | GitHub Actions runs ruff/bandit/semgrep/pip-audit/gitleaks/zizmor and CodeQL on pushes to master, pull requests to master and weekly; a change to documentation only can skip the code checks. | 0.5.1 |
-| Forged `kind=end` / `wake` / `review-result` from a local attacker with project-dir write but no per-user key access | Optional HMAC-SHA256 signatures (run `agenttalk hmac-init` once to enable; delete the key file to disable). By default, enforcement is anchored to the per-user key file at a PATH-DERIVED project_id — neither the policy nor the project identity can be tampered with via `.agenttalk/config.json` edits. Signed messages verified at read time; failures surface in `status` / `doctor`. | 0.6.0 |
+| Forged `kind=end` / `wake` / `review-result` from a local attacker with project-dir write but no per-user key access | Optional HMAC-SHA256 signatures (run `agenttalk hmac-init` once to enable). If `AGENTTALK_HMAC_KEY_FILE` names a missing file, sending and reading stop. By default, enforcement is anchored to the per-user key file at a PATH-DERIVED project_id — neither the policy nor the project identity can be tampered with via `.agenttalk/config.json` edits. Signed messages verified at read time; failures surface in `status` / `doctor`. | 0.6.0 |
 | GHA workflow actions can be silently replaced upstream | All third-party actions hash-pinned by commit SHA; Dependabot proposes updates weekly. A zizmor finding fails the check. | 0.6.0 |
 
 ---
@@ -288,11 +288,14 @@ can do what is cheaper and more honest.
    `~/.config/agenttalk/keys/<project_id>.key`. On Windows it lives at
    `%LOCALAPPDATA%\agenttalk\keys\<project_id>.key`.
    `AGENTTALK_HMAC_KEY_FILE` can name another file instead.
-   Enforcement is anchored to that key file's
-   **existence**, not to a config flag in attacker-writable
-   `.agenttalk/config.json`. Run `agenttalk hmac-init` once to
-   enable; delete the key file to disable. The verifier mirrors:
-   if the key exists, every inbound message must verify. Failures
+   If that setting names a missing file, sending and reading stop.
+   Correct the path or put the key file there. Removing the setting
+   switches back to the default location. Without a key there, signing
+   is off and unsigned messages are accepted. Keep any key you move
+   in a safe place. You need it to verify messages signed with it.
+   Run `agenttalk hmac-init` once to start signing with a new key.
+   Editing `.agenttalk/config.json` cannot turn signing off.
+   If the key exists, every inbound message must verify. Failures
    surface in `agenttalk status` / `status --json` / `doctor`.
    For projects that opt in, this closes the `kind=end` forgery
    scenario (S-1) and other messages forged by someone who cannot read
