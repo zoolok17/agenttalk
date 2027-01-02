@@ -47,7 +47,9 @@ agenttalk scratch root --for <agent> --task <id>  # a task-scoped subdirectory: 
 A wrapped agent also finds the agent's own root pre-resolved in
 `$AGENTTALK_SCRATCH` (the wrapper exports it at launch; a dispatch that
 predates this feature, or a project without a `"scratch"` config key,
-still works - the default root always resolves, config or not). It is
+still works). If the settings file is damaged, `agenttalk scratch root`
+still gives the agent its standard folder. Cleanup stops until you fix
+the file. The folder in `$AGENTTALK_SCRATCH` is
 deliberately the AGENT root, not a task subdirectory: `$AGENTTALK_SCRATCH`
 lives for the whole supervised session, so pinning it to one task
 directory would make everything written there subject to that task's
@@ -224,6 +226,26 @@ Look first. This command removes nothing:
 ```
 agenttalk janitor                          # report only (default)
 ```
+
+**Check your settings before cleanup.** If `.agenttalk/config.json` is missing,
+the janitor uses the standard settings. A missing setting or `null` also uses
+its standard value. If the file exists but cannot be read as a JSON object,
+the janitor stops before scanning (exit 2). Check that you can read the file
+and that its contents are valid JSON.
+
+Under `scratch`, use a folder path or a group of settings. Use nonblank text
+for `root` and `tmp_root`. For `keep_days` and `tmp_keep_days`, use a whole
+number of zero or more. For example, write `"tmp_keep_days": 30` without
+quotes around the number. Unknown names stop cleanup. Start comment names
+with `_`.
+
+If a list of names to protect (`foreign` or `default_branches`) is invalid,
+cleanup stops too. These checks also apply to `--release` and `--release-report`
+because the folders limit which checkouts can be removed. If a list of names
+to look for (`repo_dir_families`, `repo_file_families` or `tmp_families`) is
+invalid, the preview and `--apply` explain how to fix it and skip that list.
+Other rules can still select items for removal. Use a list of nonblank names
+or patterns, such as `["my-project-*"]`.
 
 The preview names up to 15 candidates for removal,
 oldest first. "And N more marked for removal" means that

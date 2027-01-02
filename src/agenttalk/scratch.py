@@ -34,20 +34,22 @@ DEFAULT_KEEP_DAYS = 3
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 
-def _read_scratch_config(project_root: Path) -> dict:
-    """Best-effort read of the `"scratch"` config key. Never raises."""
+def _read_scratch_config(project_root: Path, *, strict: bool = False) -> dict:
+    """Only cleanup needs to stop when the settings cannot be read."""
     config_path = project_root / ".agenttalk" / "config.json"
     try:
         raw = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+        scratch = raw.get("scratch")
+    except (OSError, ValueError, RecursionError, AttributeError) as exc:
+        if strict and (not isinstance(exc, FileNotFoundError) or config_path.is_symlink()):
+            raise OSError("Cannot read .agenttalk/config.json. Check access and JSON. Nothing was removed.") from exc
         return {}
-    if not isinstance(raw, dict):
-        return {}
-    scratch = raw.get("scratch")
     if isinstance(scratch, str) and scratch:
         return {"root": scratch}
     if isinstance(scratch, dict):
         return scratch
+    if strict and scratch is not None:
+        raise OSError('scratch is invalid. Use a folder like "D:/work". Nothing was removed.')
     return {}
 
 

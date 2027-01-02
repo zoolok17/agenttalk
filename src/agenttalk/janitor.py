@@ -52,7 +52,7 @@ from pathlib import Path
 
 from . import store as store_mod
 from . import git_index_safety as index_safety
-from .scratch import _read_scratch_config, default_scratch_root, resolve_keep_days
+from .scratch import DEFAULT_KEEP_DAYS, _read_scratch_config, default_scratch_root
 
 DEFAULT_REPO_DIR_FAMILIES = [
     ".review-*", ".pytest-*", ".pytest_cache", ".subreview-*", ".gw-*",
@@ -130,7 +130,15 @@ class JanitorConfig:
     def load(cls, repo: Path, *, check_roots: bool = False) -> "JanitorConfig":
         # Keep links visible to the scan's checks; resolve() would hide them.
         repo = Path(repo).absolute()
-        cfg = _read_scratch_config(repo)
+        cfg = _read_scratch_config(repo, strict=check_roots)
+        lists = ("repo_dir_families", "repo_file_families", "tmp_families", "foreign", "default_branches")
+        for key, value in cfg.items() if check_roots else ():
+            if key in ("root", "tmp_root") and value is not None and not (isinstance(value, str) and value.strip()):
+                raise OSError(f'scratch.{key} is invalid. Use a folder like "D:/work". Nothing was removed.')
+            if key in ("keep_days", "tmp_keep_days") and value is not None and (type(value) is not int or value < 0):
+                raise OSError(f"scratch.{key} is invalid. Use a whole number like 3. Nothing was removed.")
+            if key not in (*lists, "root", "tmp_root", "keep_days", "tmp_keep_days") and not key.startswith("_"):
+                raise OSError(f'Unknown scratch.{store_mod.escape_controls(key)}. "root" works. Nothing was removed.')
         for key in ("root", "tmp_root"):
             if check_roots and isinstance(cfg.get(key), str) and cfg[key]:
                 _check_root(key, cfg[key])
@@ -138,7 +146,7 @@ class JanitorConfig:
         tmp_root = cfg.get("tmp_root")
         tmp_keep_days = cfg.get("tmp_keep_days")
         invalid = []
-        for key in ("repo_dir_families", "repo_file_families", "tmp_families", "foreign", "default_branches"):
+        for key in lists:
             names = cfg.get(key, [])
             if names is None and key != "tmp_families":
                 cfg.pop(key)
@@ -152,7 +160,7 @@ class JanitorConfig:
             repo=repo,
             scratch_root=Path(scratch_root).absolute()
             if isinstance(scratch_root, str) and scratch_root.strip() else default_scratch_root(repo.resolve()),
-            keep_days=resolve_keep_days(repo),
+            keep_days=days if isinstance(days := cfg.get("keep_days"), int) and days >= 0 else DEFAULT_KEEP_DAYS,
             tmp_keep_days=tmp_keep_days if isinstance(tmp_keep_days, int) and tmp_keep_days >= 0
             else DEFAULT_TMP_KEEP_DAYS,
             # Only the system's own temp folder is resolved (macOS reaches it through the `/var` link). A saved
