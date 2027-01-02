@@ -210,8 +210,8 @@ def test_identity_read_error_is_not_diagnosed_as_reset(store, waiting_send, monk
 
 @pytest.mark.parametrize("signed", [False, True])
 def test_healthy_payload_is_accepted_after_writing(store, monkeypatch, tmp_path, signed):
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "key"))
     if signed:
+        monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "key"))
         signing.init_key(store.project_id())
     for body in ("first payload", "second payload"):
         msg = store.send(sender="alpha", recipient="beta", body=body, sign=signed)

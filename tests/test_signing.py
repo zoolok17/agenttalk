@@ -398,13 +398,12 @@ def test_project_id_differs_between_unrelated_projects(tmp_path: Path) -> None:
 
 
 def test_signing_enforced_flips_on_when_key_file_appears(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, signing_home,
 ) -> None:
     """Regression for v0.6.0 iter-1 BLOCKER: enforcement must NOT
     depend on .agenttalk/config.json (which is attacker-writable).
     The trust anchor is the per-user key file's existence at the
     PATH-DERIVED project_id."""
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "k.key"))
     s = Store(tmp_path)
     s.init(["alpha", "beta"])
     assert s.signing_enforced() is False
@@ -549,25 +548,21 @@ def test_send_attaches_signature_when_key_exists(
     assert msg.meta["key_id"] == s.project_id()
 
 
-def test_send_with_key_present_but_unreadable_raises(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+def test_explicit_signing_refuses_a_missing_default_key(
+    tmp_path: Path, signing_home,
 ) -> None:
-    """The key path is set but the file is missing — refuse to send
-    rather than silently drop the signature."""
-    bad_path = tmp_path / "absent.key"
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(bad_path))
+    """An explicit request to sign still requires a key after the default file disappears."""
     s = Store(tmp_path)
     s.init(["alpha", "beta"])
-    signing.init_key(s.project_id())
+    bad_path = signing.init_key(s.project_id())
     bad_path.unlink()
     with pytest.raises(ValueError, match="cannot sign"):
         s.send(sender="alpha", recipient="beta", body="x", sign=True)
 
 
 def test_messages_for_skips_unsigned_when_key_exists(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, signing_home,
 ) -> None:
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "k.key"))
     s = Store(tmp_path)
     s.init(["alpha", "beta"])
     s.send(sender="alpha", recipient="beta", body="unsigned legacy msg")

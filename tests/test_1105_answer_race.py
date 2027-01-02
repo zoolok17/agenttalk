@@ -42,11 +42,9 @@ class World:
         self.kind, self.change, self.tmp = kind, change, tmp_path
         self.locked, self.listing_broken, self.warnings = set(), False, []
         self.busy, self.done, self.applied = False, False, False
-        self.key_file = tmp_path / "signing.key"
-        monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(self.key_file))
         self.store = _team(tmp_path / "project")
         if change == "signing_key_lost":
-            signing.init_key(self.store.project_id())
+            self.key_file = signing.init_key(self.store.project_id())
         opener_kind, stage, self.status = KINDS[kind]
         self.opener = self.store.send(
             sender="lead", recipient="alpha", kind=opener_kind, body="please",
@@ -219,7 +217,7 @@ def recorded():
 @pytest.mark.parametrize("change", CHANGES)
 @pytest.mark.parametrize("kind", KINDS)
 def test_a_change_while_an_answer_is_sent_ends_as_before(
-    tmp_path, monkeypatch, caplog, recorded, kind, change, point
+    tmp_path, monkeypatch, caplog, recorded, kind, change, point, signing_home
 ):
     name = f"{kind} | {change} | {point}"
     got = outcome(tmp_path, monkeypatch, caplog, kind, change, point)

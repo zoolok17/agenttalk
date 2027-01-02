@@ -1711,7 +1711,7 @@ _DL_SIGNED = pytest.mark.parametrize("signed", [False, True], ids=["unsigned", "
 
 
 def _requeue_store(tmp_path, monkeypatch, signed):
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "scratch.key"))
+    monkeypatch.delenv("AGENTTALK_HMAC_KEY_FILE", raising=False)
     root = tmp_path / "store"
     root.mkdir()
     s = Store(root)
@@ -1719,6 +1719,7 @@ def _requeue_store(tmp_path, monkeypatch, signed):
     s.set_role("lead", "lead")
     s.set_model_vendor("beta", "openai")
     if signed:
+        monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "scratch.key"))
         assert _run(["hmac-init"], root) == 0
     return s
 
@@ -1996,6 +1997,7 @@ def test_requeue_signing_upgrade_limit(tmp_path, monkeypatch, capsys, kind, upgr
     original = _send(s, "old", kind=kind, meta={"request_id": "tk-upgrade"})
     path = _dead_payload(s, original)
     if upgrade == "enabled":
+        monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "scratch.key"))
         assert _run(["hmac-init"], s.root) == 0
     else:
         (tmp_path / "scratch.key").write_text((b"different-test-key" * 4).hex(), encoding="utf-8")
@@ -2769,7 +2771,7 @@ def test_706_an_attempt_that_stopped_before_publishing_is_retried_and_the_record
     with pytest.raises(_Crash):
         _requeue(s, original)
     monkeypatch.undo()
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "scratch.key"))
+    monkeypatch.delenv("AGENTTALK_HMAC_KEY_FILE", raising=False)
     record = s._requeue_state_path("beta", original.id)
     claimed = json.loads(record.read_text(encoding="utf-8"))
     assert claimed["state"] == "claimed" and claimed["session_id"] == s.load_config()["session_id"]
@@ -3105,7 +3107,7 @@ def test_706_after_a_reset_a_pending_claim_is_still_refused_never_requeued(tmp_p
     with pytest.raises(_Crash):
         _requeue(s, original)
     monkeypatch.undo()
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "scratch.key"))
+    monkeypatch.delenv("AGENTTALK_HMAC_KEY_FILE", raising=False)
     s.reset(archive=archive)
     capsys.readouterr()
 
@@ -3135,7 +3137,7 @@ def test_706_a_kill_while_the_record_is_being_written_leaves_it_absent(tmp_path,
     with pytest.raises(_Crash):
         _requeue(s, original)
     monkeypatch.undo()
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "scratch.key"))
+    monkeypatch.delenv("AGENTTALK_HMAC_KEY_FILE", raising=False)
     assert not s._requeue_state_path("beta", original.id).exists() and not _706_published(s)
 
     assert _requeue(s, original) == 0
@@ -3176,7 +3178,7 @@ def test_706_a_record_that_cannot_be_written_safely_refuses_and_keeps_the_eviden
     assert not state.exists() and not list(state.parent.glob("*.tmp"))  # no record, no temporary file left
     assert path.read_bytes() == payload_before
     monkeypatch.undo()
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "scratch.key"))
+    monkeypatch.delenv("AGENTTALK_HMAC_KEY_FILE", raising=False)
     assert _requeue(s, original) == 0  # the way out for a host that cannot keep the record: where it can
     assert _706_follow_route(s, capsys, err, tmp_path, extra=("--force",)) == 0
 
@@ -3494,7 +3496,7 @@ def _725_unmarked_copy(tmp_path, monkeypatch, s):
     with pytest.raises(_Crash):
         _requeue(s, original)
     monkeypatch.undo()
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "scratch.key"))
+    monkeypatch.delenv("AGENTTALK_HMAC_KEY_FILE", raising=False)
     (copy,) = _706_published(s)
     assert json.loads(s._requeue_state_path("beta", original.id).read_text(encoding="utf-8"))["state"] == "claimed"
     return original, copy
@@ -3625,7 +3627,7 @@ def test_725_a_mark_that_cannot_be_written_leaves_the_published_copy_and_a_claim
     record = json.loads(s._requeue_state_path("beta", original.id).read_text(encoding="utf-8"))
     assert record["state"] == "claimed" and record["requeued_as"] == copy.id
     monkeypatch.undo()
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "scratch.key"))
+    monkeypatch.delenv("AGENTTALK_HMAC_KEY_FILE", raising=False)
     assert _requeue(s, original) == 2  # the copy is live, so the repeat is refused
 
 

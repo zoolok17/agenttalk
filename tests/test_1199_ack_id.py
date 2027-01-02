@@ -14,8 +14,7 @@ PAST = "20000101-000000-000000-abcd"
 
 
 @pytest.fixture
-def team(tmp_path, monkeypatch):
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "signing.key"))  # a signing key stays in the test
+def team(tmp_path, signing_home):
     store = Store(tmp_path)
     store.init(["alpha", "beta", "gamma"])
     return store

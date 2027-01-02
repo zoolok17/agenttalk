@@ -157,15 +157,15 @@ def test_a_closing_message_with_a_wrong_declared_sender_is_not_counted(tmp_path:
 
 
 def test_signing_on_rejects_an_unsigned_closing_message_and_signing_off_counts_the_declared_sender(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    key, no_key = tmp_path / "k.key", tmp_path / "absent.key"
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signing_home) -> None:
+    key = tmp_path / "k.key"
     monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(key))
     s = _store(tmp_path)
     signing.init_key(s.project_id())
     assert s.signing_enforced()
     _request(s, "R1", relay_to="builder")                     # request, result: signed
     result = _result(s, "R1")
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(no_key))        # signing OFF: one unsigned closing message
+    monkeypatch.delenv("AGENTTALK_HMAC_KEY_FILE")            # signing OFF: one unsigned closing message
     assert not s.signing_enforced()
     relay.publish_handoff(s, "lead", "builder", result_id=result, body="decision")
     assert _states(s) == {("builder", "R1"): relay.CLOSED_FORWARDED}          # signing off: policy counts it

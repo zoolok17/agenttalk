@@ -14994,11 +14994,10 @@ def cmd_hmac_init(args: argparse.Namespace) -> int:
     signature enforcement on both send and verify — there's no
     config flag to flip, AND no config-stored project_id, because
     anything in .agenttalk/config.json is attacker-writable.
-    To disable enforcement later, delete the key file.
     """
     store = _get_store(args)
     project_id = store.project_id()  # always returns a value (path-derived)
-    moved = 0 if store.signing_enforced() else dr.signed_elsewhere_unchecked(store)  # #1249
+    moved = 0 if _signing.resolve_key_path(project_id).exists() else dr.signed_elsewhere_unchecked(store)  # #1249
     try:
         # No --key-file flag: the override path must be set via
         # AGENTTALK_HMAC_KEY_FILE if you need to change locations,
@@ -15020,7 +15019,7 @@ def cmd_hmac_init(args: argparse.Namespace) -> int:
     print("  - Outbound messages from `agenttalk send` are signed automatically.")
     print("  - Inbound messages without a valid signature are silently skipped")
     print("    (visible in `agenttalk status` and `agenttalk doctor`).")
-    if not moved:
+    if not moved and not os.environ.get("AGENTTALK_HMAC_KEY_FILE"):
         print("To disable enforcement, delete the key file at the path above.")
     if moved:
         print()
@@ -24083,7 +24082,7 @@ def build_parser() -> argparse.ArgumentParser:
              "Stored outside .agenttalk/ (in the per-user config dir) so "
              "another local user with project-dir access cannot read it. "
              "Existence of the key automatically activates enforcement; "
-             "to disable, delete the key file.",
+             "a file named by AGENTTALK_HMAC_KEY_FILE is required until you remove the setting.",
     )
     ph.add_argument("--force", action="store_true",
                     help="Overwrite an existing key. Every message signed with "

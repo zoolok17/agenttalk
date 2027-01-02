@@ -199,6 +199,11 @@ def run(project_root: Path | None = None, *, settings_file: Path | None = None) 
         if esc_target is not None:  # additive: absent for solo/healthy rosters
             report.checks.append(esc_target)
         report.checks.append(_check_identity_registry(store))
+        try:
+            store.signing_enforced()  # Stop before judging any messages with the wrong signing setup.
+        except FileNotFoundError as exc:
+            report.checks.append(Check(name="hmac", status="error", details=str(exc)))
+            return report
         history = _read_history(store)
         try:
             report.checks.append(_check_store_hygiene(store, history))

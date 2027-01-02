@@ -446,6 +446,14 @@ def _clear_agenttalk_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var, raising=False)
 
 
+@pytest.fixture
+def signing_home(tmp_path, monkeypatch):
+    """Let signing switch on and off with the default key in a disposable profile."""
+    monkeypatch.delenv("AGENTTALK_HMAC_KEY_FILE", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "home"))
+
+
 @pytest.fixture(autouse=True)
 def _clear_git_repository_overrides() -> Iterator[None]:
     """#948: a run started from a Git hook inherits GIT_DIR and its relatives; agenttalk refuses Git work with them

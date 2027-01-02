@@ -231,12 +231,8 @@ def read_checkpoint_config(store: Store) -> dict:
 def _checkpoint_signing_key(store: Store) -> tuple[bool, str, bytes | None]:
     project_id = store.project_id()
     path = signing_mod.resolve_key_path(project_id)
-    try:
-        path.stat(follow_symlinks=False)
-    except FileNotFoundError:
+    if not store.signing_enforced():
         return False, project_id, None
-    except (OSError, ValueError):
-        return True, project_id, None
     raw = _read_regular_bytes(path, max_bytes=SIGNING_KEY_READ_LIMIT)
     if raw is None:
         return True, project_id, None
@@ -587,6 +583,8 @@ def build_checkpoint(
     caller: str | None = None,
 ) -> dict:
     validate_agent_name(agent)
+    if not session_scoped_context:
+        store.signing_enforced()  # A manual save must report a missing key before the best-effort read.
     hook_payload = hook_payload if isinstance(hook_payload, dict) else {}
     hook_trigger = hook_payload.get("trigger")
     if hook_trigger in {"auto", "manual"}:

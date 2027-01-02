@@ -4638,8 +4638,16 @@ class Store:
         """
         try:
             key_path = _signing.resolve_key_path(self.project_id())
+        except (OSError, ValueError):
+            return True
+        try:
             os.lstat(key_path)
         except FileNotFoundError:
+            if os.environ.get("AGENTTALK_HMAC_KEY_FILE"):
+                raise FileNotFoundError(
+                    f"No signing key file at {pc.line(str(key_path.absolute()))}. Correct the path, "
+                    "remove AGENTTALK_HMAC_KEY_FILE, or run `agenttalk hmac-init` to create a new key."
+                ) from None
             return False
         except (OSError, ValueError):
             return True

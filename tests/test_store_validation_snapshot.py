@@ -78,9 +78,8 @@ def test_snapshot_reports_sender_removed_from_roster(
 
 def test_snapshot_reports_unsigned_message_when_signing_becomes_enforced(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    signing_home,
 ) -> None:
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "signing.key"))
     store = Store(tmp_path)
     store.init(["alpha", "beta"])
     message = store.send(sender="alpha", recipient="beta", body="legacy unsigned")

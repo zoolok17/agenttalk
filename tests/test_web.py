@@ -3389,7 +3389,7 @@ def test_read_after_publication_is_never_missed(tmp_path: Path) -> None:
 
 
 def test_signing_enforcement_change_is_always_applied_fresh(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signing_home,
 ) -> None:
     """#246 (originally F1, now holds by construction under the recast):
     two concurrent calls, one whose own trust decision predates signing
@@ -3404,7 +3404,6 @@ def test_signing_enforcement_change_is_always_applied_fresh(
     every caller, so pausing only the scan would not freeze the held
     call's signing verdict at all.
     """
-    monkeypatch.setenv("AGENTTALK_HMAC_KEY_FILE", str(tmp_path / "k.key"))
     store = _make_store(tmp_path)
     store.send(sender="alpha", recipient="beta", body="unsigned-body")
     cfg = store.load_config()
