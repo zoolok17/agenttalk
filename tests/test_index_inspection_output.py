@@ -26,7 +26,7 @@ def test_guidance_shows_plain_checkout_and_literal_file_placeholder(monkeypatch,
 @pytest.mark.parametrize("apply", [False, True])
 def test_janitor_explains_dirty_only_when_report_has_dirty_lines(dirty, apply):
     cfg = SimpleNamespace(repo=Path("repo"), tmp_root=Path("tmp"), scratch_root=Path("scratch"),
-                          invalid_tmp_families=False)
+                          invalid_tmp_families=False, invalid_repo_families=[])
     paths = [Path("checkout")] if dirty else []
     report = janitor.JanitorReport([], paths, paths, [], [])
 

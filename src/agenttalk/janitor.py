@@ -124,6 +124,7 @@ class JanitorConfig:
     foreign: list[str]
     default_branches: list[str]
     invalid_tmp_families: bool = False
+    invalid_repo_families: list[str] = dataclasses.field(default_factory=list)
 
     @classmethod
     def load(cls, repo: Path, *, check_roots: bool = False) -> "JanitorConfig":
@@ -136,8 +137,17 @@ class JanitorConfig:
         scratch_root = cfg.get("root")
         tmp_root = cfg.get("tmp_root")
         tmp_keep_days = cfg.get("tmp_keep_days")
-        families = cfg.get("tmp_families", [])
-        valid = isinstance(families, list) and all(isinstance(p, str) and p.strip() for p in families)
+        invalid = []
+        for key in ("repo_dir_families", "repo_file_families", "tmp_families", "foreign", "default_branches"):
+            names = cfg.get(key, [])
+            if names is None and key != "tmp_families":
+                cfg.pop(key)
+            elif not isinstance(names, list) or not all(isinstance(p, str) and p.strip() for p in names):
+                if key in ("foreign", "default_branches"):
+                    example = '["other-project"]' if key == "foreign" else '["master", "main"]'
+                    raise OSError(f"scratch.{key} is invalid. Use a list like {example}. Nothing was removed.")
+                invalid.append(key)
+                cfg[key] = []
         return cls(
             repo=repo,
             scratch_root=Path(scratch_root).absolute()
@@ -148,9 +158,10 @@ class JanitorConfig:
             # Only the system's own temp folder is resolved (macOS reaches it through the `/var` link). A saved
             # setting stays as written, so a link in it is still refused.
             tmp_root=Path(tmp_root).absolute() if tmp_root else Path(tempfile.gettempdir()).resolve(),
-            repo_dir_families=list(cfg.get("repo_dir_families") or DEFAULT_REPO_DIR_FAMILIES),
-            repo_file_families=list(cfg.get("repo_file_families") or DEFAULT_REPO_FILE_FAMILIES),
-            tmp_families=families if valid else [], invalid_tmp_families=not valid,
+            repo_dir_families=list(cfg.get("repo_dir_families", DEFAULT_REPO_DIR_FAMILIES)),
+            repo_file_families=list(cfg.get("repo_file_families", DEFAULT_REPO_FILE_FAMILIES)),
+            tmp_families=cfg.get("tmp_families", []), invalid_tmp_families="tmp_families" in invalid,
+            invalid_repo_families=[key for key in invalid if key.startswith("repo_")],
             foreign=list(cfg.get("foreign") or []),
             default_branches=list(cfg.get("default_branches") or ["master", "main"]),
         )
@@ -197,7 +208,7 @@ class JanitorReport:
 
 
 def _is_excluded_name(name: str) -> bool:
-    if name in _ALWAYS_EXCLUDED_NAMES:
+    if name.casefold() == ".git" or name in _ALWAYS_EXCLUDED_NAMES:
         return True
     return any(name.startswith(p) for p in _ALWAYS_EXCLUDED_PREFIXES)
 
@@ -963,6 +974,8 @@ def format_report(report: JanitorReport, cfg: JanitorConfig, *, apply: bool) -> 
         lines.extend(protected)
     for f in report.foreign_kept:
         lines.append(f"  FOREIGN (kept) {f}")
+    for key in cfg.invalid_repo_families:
+        lines.append(f'Cleanup skips scratch.{key} because it is invalid — use a list like ["my-project-*"].')
     if cfg.invalid_tmp_families or report.tmp_kept:
         why = "invalid" if cfg.invalid_tmp_families else "missing or empty"
         lines.append(f'Shared temporary items are kept because scratch.tmp_families is {why} '
