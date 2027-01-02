@@ -583,7 +583,9 @@ runs; don't skip it.
 
 ### Let Codex call agenttalk
 
-If `~/.codex/config.toml` exists, save a copy first: this command replaces earlier settings for the project.
+If `~/.codex/config.toml` exists, save a copy first, for example with
+`Copy-Item "$HOME\.codex\config.toml" "$HOME\.codex\config.toml.bak"`: the command below replaces earlier settings for
+the project. Copying the saved file back also undoes every later change in it.
 
 ```powershell
 agenttalk codex-config --enable

@@ -918,8 +918,8 @@ agenttalk lane check --id docs-manual
 agenttalk lane deliver --id docs-manual --from codex-dev
 ```
 
-If delivery says `cleanup pending` because of a new file, move it outside the lane before retrying and deliver it in a new
-lane.
+If delivery says `cleanup pending` because of a new file, move it outside the lane, run `lane deliver` again, and deliver
+the file in a new lane.
 
 Release-class lanes require the provisioned worktree. `--no-worktree` is only
 valid with `--advisory` plus a recorded reason; that audit record does not prove

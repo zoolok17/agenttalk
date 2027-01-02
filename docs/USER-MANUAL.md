@@ -1121,7 +1121,7 @@ again, and deliver it in a new lane. If you committed after delivering (`worktre
 5. Run `lane deliver` again.
 6. Once the first delivery is merged, create a new lane from the updated branch. Run
    `git -C <new-workspace> cherry-pick keep-work` there (one saved commit). Stop on any error; otherwise check the lane and
-   deliver it.
+   deliver it. Then put the work you saved in step 1 back where you need it.
 
 Deliver:
 
