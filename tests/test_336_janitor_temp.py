@@ -204,7 +204,7 @@ def test_older_kept_items_cannot_hide_a_removal_in_the_preview(project, capsys, 
     assert (target / "sentinel").read_bytes() == b"safe"
 
 
-def test_preview_counts_missing_names_separately(project, capsys):
+def test_the_limit_is_for_kept_temporary_items_only(project, capsys):
     repo, temp = project
     _configure(repo)
     for n in range(17):
@@ -214,8 +214,8 @@ def test_preview_counts_missing_names_separately(project, capsys):
     for n in range(16):
         (repo / f".review-{n}").mkdir()
     preview = _run(repo, capsys)
-    assert preview.count(str(repo / ".review-")) == 15
-    assert preview.index("1 more marked for removal") < preview.index("  KEPT ")
+    assert preview.count(str(repo / ".review-")) == 16 and "more marked for removal" not in preview
+    assert preview.rindex(str(repo / ".review-")) < preview.index("  KEPT ")
     assert "2 more kept in the temporary folder" in preview
 
 

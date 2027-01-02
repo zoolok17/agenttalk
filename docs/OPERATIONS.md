@@ -2078,18 +2078,20 @@ background “free space” job.
    temporary directories, stale scratch task trees and dirty registered worktrees, each with why it is listed.
    The standard leftover names (case matters) are, for folders, `.review-*`, `.pytest-*`, `.pytest_cache`,
    `.subreview-*`, `.gw-*`, `.codex-tmp-*`, `.codex-review-tmp` and `.tmp_pytest*`; for files, `.review-*.tar`,
-   `.review-*.zip` and `.coverage`; for links, both. **A listed file or
-   folder that is not a checkout is deleted without a copy**, so move your own things with such names first.
+   `.review-*.zip` and `.coverage`; for links, both. **Before a registered checkout is removed, the changes
+   that Git can see are saved as a commit. Ignored files in it, and every other file or folder marked for removal,
+   are deleted without a copy**, so move your own things first.
    To change the names, set `repo_dir_families` or `repo_file_families` in the `scratch` object of
-   `.agenttalk/config.json`; your list replaces the standard one, so repeat the names that you want to keep using.
+   `.agenttalk/config.json`; your list replaces the standard one, so repeat the names that you want to keep using. An empty list takes nothing
+   by name.
    By default nothing in the temporary folder is removed; set `scratch.tmp_families` to allow it.
    Scratch age uses the newest nested file, not just the directory timestamp.
    Read `FAILED to list` and keep/refusal reasons too: incomplete discovery is not
    proof that nothing remains. A shared scratch root can include other seats' work.
-3. Review every candidate and the roots shown. The report names up to 15 candidates for removal,
-   oldest first. "And N more marked for removal" means that
-   `--apply` looks at those too, although their names are missing here. A later check can still keep any of them.
-   The 15 places do not limit what is kept: the report says why it keeps a working folder, but a folder that
+3. Review every candidate and the roots shown. The report names every item marked for removal,
+   oldest first. A later check can still keep any of them. When Git cannot list the checkouts, the items are shown
+   as not checked and `--apply` removes nothing.
+   The report says why it keeps a working folder, but a folder that
    holds several checkouts can appear as one line. Old items kept in the temporary folder have up to 15
    places of their own, and entries marked foreign are listed separately.
    An old lane folder outside

@@ -102,8 +102,46 @@ def test_the_closing_line_says_what_is_deleted_without_a_copy(tmp_path):
     text = _preview(_config(tmp_path))
 
     assert text.splitlines()[-1] == (
-        "re-run with --apply to delete and prune. Changes in a checkout are saved as a commit first; "
-        "any other file or folder listed is deleted without a copy.")
+        "re-run with --apply to delete and prune. Before a registered checkout is removed, the changes that Git can "
+        "see are saved as a commit. Ignored files in it, and every other file or folder marked for removal above, are "
+        "deleted without a copy.")
+
+
+def test_every_item_marked_for_removal_is_named(tmp_path):
+    cfg = _config(tmp_path)
+    owned = [_old(cfg.repo / f".review-{number:02}") for number in range(17)]
+
+    text = _preview(cfg)
+
+    assert "candidates: 17 " in text and "more marked" not in text, text
+    assert all(_line(text, path) for path in owned), text
+
+
+def test_without_gits_list_nothing_is_offered_for_removal(tmp_path):
+    cfg = _config(tmp_path)
+    owned = _old(cfg.repo / ".review-owned")
+    report = janitor.build_report(cfg, listing=(None, "broken"))
+    text = janitor.format_report(report, cfg, apply=False)
+
+    assert "candidates: 0 " in text and _line(text, owned).startswith("  NOT CHECKED (kept) "), text
+    assert "re-run with --apply to delete" not in text, text
+    assert text.splitlines()[-1] == (
+        "`--apply` would remove nothing: Git's registered checkouts were not listed, so no item above was checked.")
+
+
+def test_a_link_is_called_a_link(tmp_path):
+    cfg = _config(tmp_path)
+    for reason, why in (("worktrees-dir", "a link under .worktrees/"),
+                        ("scratch-stale", "an old link in the scratch root")):
+        candidate = janitor.Candidate(path=cfg.repo / "x", mtime=0, reason=reason, link=True)
+        assert janitor._why_listed(candidate, cfg) == why
+
+
+def test_a_zip_that_both_lists_name_is_named_by_the_file_list(tmp_path):
+    cfg = _config(tmp_path)
+    archive = _old(cfg.repo / ".review-mine.zip", folder=False)
+
+    assert _line(_preview(cfg), archive).endswith("(leftover name .review-*.zip)")
 
 
 @pytest.mark.parametrize("apply", [False, True], ids=["preview", "apply"])

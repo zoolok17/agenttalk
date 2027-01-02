@@ -947,9 +947,9 @@ def _could_not_check(exc: Exception) -> str:
 def _why_listed(c: Candidate, cfg: JanitorConfig) -> str:
     """Why the preview lists `c` for removal, in plain words."""
     if c.reason == "worktrees-dir":
-        return "a folder under .worktrees/"
+        return f"a {'link' if c.link else 'folder'} under .worktrees/"
     if c.reason == "scratch-stale":
-        return "an old task folder in the scratch root"
+        return f"an old {'link' if c.link else 'task folder'} in the scratch root"
     names = [cfg.repo_dir_families, cfg.repo_file_families]
     if c.reason == "repo-file":  # a file was matched by the file names, which `.review-*` of the folders overlaps
         names.reverse()
@@ -969,10 +969,11 @@ def format_report(report: JanitorReport, cfg: JanitorConfig, *, apply: bool) -> 
         registered_text, dirty_text = str(len(report.registered_worktrees)), str(len(report.dirty_worktrees))
     held = {*report.in_use, *report.failed_candidates}
     removals = [c for c in sorted(report.candidates, key=lambda c: c.mtime) if c.path not in held]
+    listed = report.registered_worktrees is not None  # without the list, --apply removes nothing
     lines = [
         f"agenttalk janitor  repo={cfg.repo}  tmp={cfg.tmp_root}  "
         f"scratch={cfg.scratch_root}  mode={'APPLY' if apply else 'REPORT'}",
-        f"candidates: {len(removals)}   registered worktrees: {registered_text}",
+        f"candidates: {len(removals) if listed else 0}   registered worktrees: {registered_text}",
         f"dirty registered worktrees: {dirty_text}",
     ]
     if report.registered_worktrees is None and report.registered_unknown != NOT_CHECKED:
@@ -1002,12 +1003,9 @@ def format_report(report: JanitorReport, cfg: JanitorConfig, *, apply: bool) -> 
     if not apply:
         protected = [line for c in sorted(report.candidates, key=lambda c: c.mtime) if c.path in held
                      for line in kept(c)]
-        for c in removals[:15]:
+        for c in removals:
             when = datetime.datetime.fromtimestamp(c.mtime).strftime("%Y-%m-%d")
-            lines.append(f"  {when} {c.path}  ({_why_listed(c, cfg)})")
-        if len(removals) > 15:
-            action = "marked for removal" if report.registered_worktrees is not None else "kept without checking"
-            lines.append(f"  ... and {len(removals) - 15} more {action}")
+            lines.append(f"  {'' if listed else 'NOT CHECKED (kept) '}{when} {c.path}  ({_why_listed(c, cfg)})")
         lines.extend(protected)
     for f in report.foreign_kept:
         lines.append(f"  FOREIGN (kept) {f}")
@@ -1022,8 +1020,10 @@ def format_report(report: JanitorReport, cfg: JanitorConfig, *, apply: bool) -> 
     lines += [f"  KEPT {w}: {why}" for w, why in report.check_failures.items() if w not in shown]  # apply: all
     lines.append(f"could not check: {len(report.check_failures)}")
     if not apply:
-        lines.append("re-run with --apply to delete and prune. Changes in a checkout are saved as a commit first; "
-                     "any other file or folder listed is deleted without a copy.")
+        lines.append("re-run with --apply to delete and prune. Before a registered checkout is removed, the changes "
+                     "that Git can see are saved as a commit. Ignored files in it, and every other file or folder "
+                     "marked for removal above, are deleted without a copy." if listed else "`--apply` would remove "
+                     "nothing: Git's registered checkouts were not listed, so no item above was checked.")
     return "\n".join(store_mod.report_line(line) for line in lines)
 
 

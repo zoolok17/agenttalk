@@ -225,10 +225,10 @@ Look first. This command removes nothing:
 agenttalk janitor                          # report only (default)
 ```
 
-The preview names up to 15 candidates for removal,
-oldest first. "And N more marked for removal" means that
-`--apply` looks at those too, although their names are missing here. A later check can still keep any of them.
-The 15 places do not limit what is kept: the report says why it keeps a working folder, but a folder that
+The preview names every item marked for removal,
+oldest first. A later check can still keep any of them. When Git cannot list the checkouts, the items are shown
+as not checked and `--apply` removes nothing.
+The report says why it keeps a working folder, but a folder that
 holds several checkouts can appear as one line. Old items kept in the temporary folder have up to 15
 places of their own, and entries marked foreign are listed separately.
 It keeps a leftover working folder under `.worktrees/` that holds agenttalk data
@@ -259,10 +259,10 @@ agenttalk janitor --apply --keep-days 7    # override the scratch-root staleness
 
 **Shared temporary files are shown and kept by default.** Starting in 0.113.0,
 old files, folders and links matching built-in names such as `pytest-of-*` or
-`surefire*` appear as `KEPT`. The preview lists up to 15 removal candidates
+`surefire*` appear as `KEPT`. The preview lists every removal candidate
 first, then up to 15 kept temporary items, oldest first in each group.
-It reports missing names separately as “N more marked for removal” and
-“N more kept in the temporary folder”. The limit does not hide why a working folder is kept.
+It reports the rest of the kept ones as “N more kept in the temporary folder”.
+The limit does not hide why a working folder is kept.
 Kept temporary items do not count toward removals or prompt
 `agenttalk doctor` to suggest cleanup. Other cleanup rules still apply.
 
@@ -298,7 +298,7 @@ ones it checked (a folder that held none is compared too, so a checkout register
 report keeps it). From then to the end of that folder's delete it holds the lock that every lane
 writer takes, and makes its last read of the records, with a claim on any lane that names a
 checkout only now. A lane command run during a large delete therefore waits for it (it gives up
-after 10 seconds). The 15 places do not limit these lines, but a folder that holds several checkouts can appear as one line. Each `REFUSED (kept)` line for a checkout in use ends with what to do next: leave it until what uses it has finished (or the record that names it is retired), then run the sweep again. The list of checkouts compared at the delete is read as bytes with NUL boundaries, so non-ASCII names are handled; a list that cannot be read reliably keeps the candidate as FAILED (not checked). When Git cannot list the registered checkouts at the delete, a candidate that is not a link is kept and reported as FAILED (a failed listing is never read as "none registered"). Such candidates are listed under their own heading, which says not to remove them by hand: a folder whose checkout status could not be established may hold a live checkout. When the report's own list could not be had, nothing is removed, links included (see below). Limits: a record is evidence that something may be using the checkout, not
+after 10 seconds). No limit applies to these lines, but a folder that holds several checkouts can appear as one line. Each `REFUSED (kept)` line for a checkout in use ends with what to do next: leave it until what uses it has finished (or the record that names it is retired), then run the sweep again. The list of checkouts compared at the delete is read as bytes with NUL boundaries, so non-ASCII names are handled; a list that cannot be read reliably keeps the candidate as FAILED (not checked). When Git cannot list the registered checkouts at the delete, a candidate that is not a link is kept and reported as FAILED (a failed listing is never read as "none registered"). Such candidates are listed under their own heading, which says not to remove them by hand: a folder whose checkout status could not be established may hold a live checkout. When the report's own list could not be had, nothing is removed, links included (see below). Limits: a record is evidence that something may be using the checkout, not
 proof that a process is; a checkout registered in the instant after the last comparison is not
 seen; `janitor --release` takes its lock only when a lane named the checkout at the first look,
 so a lane record written after its last read is not seen there (follow-up); a checkout that Git does not list is not looked up; and a folder that

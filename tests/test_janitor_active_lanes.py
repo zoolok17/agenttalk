@@ -460,15 +460,15 @@ def test_a_repository_without_a_store_is_swept_without_making_one(estate):
     assert not (repo / ".agenttalk").exists()
 
 
-def test_the_preview_lists_every_kept_checkout_even_past_the_display_limit(estate):
-    """Only the oldest 15 candidates are listed, but a checkout that is in use must never hide in `and N more`."""
+def test_the_preview_lists_every_candidate_and_every_kept_checkout(estate):
+    """Every candidate is named, and a checkout that is in use is named as kept."""
     repo, wt, cfg = estate
     old = 1_000_000_000
     for number in range(16):
         folder = repo / ".worktrees" / f"plain-{number:02d}"
         folder.mkdir(parents=True)
         os.utime(folder, (old + number, old + number))
-    busy = checkout(repo, "busy")  # the newest candidate: outside the 15 that are listed
+    busy = checkout(repo, "busy")  # the newest candidate
     _write_record(repo, "active-lane", busy)
 
     report = janitor.build_report(cfg)
@@ -476,7 +476,7 @@ def test_the_preview_lists_every_kept_checkout_even_past_the_display_limit(estat
 
     assert len(report.candidates) == 17
     assert f"KEPT {busy}" in preview, preview
-    assert "and 1 more" in preview, preview  # 17 candidates: 15 listed by age, the kept one named, one left over
+    assert preview.count("plain-") == 16 and "more marked for removal" not in preview, preview
 
 
 @pytest.mark.parametrize("failure", [(1, "", "git list failed"), (None, "", "git is not resolvable")])
