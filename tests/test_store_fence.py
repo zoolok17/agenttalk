@@ -3067,6 +3067,28 @@ def _install_guard(monkeypatch: pytest.MonkeyPatch, fence: Path) -> _OutsideGuar
     return guard
 
 
+@pytest.mark.parametrize("history", [None, "backup", ".", "reentry"])
+def test_cleanup_checks_for_git_history_up_to_and_including_the_fence(fenced, monkeypatch, history):
+    from agenttalk import janitor
+
+    fence, _, _ = fenced
+    root = fence / "backup/work"
+    root.mkdir(parents=True)
+    if history == "reentry":
+        root = fence / ".." / fence.name / "backup/work"
+    elif history:
+        (fence / history / "HEAD").touch()
+        (fence / history / "objects").mkdir()
+    guard = _install_guard(monkeypatch, fence)
+
+    if history in ("backup", "."):
+        with pytest.raises(ValueError, match="Git history"):
+            janitor._check_root("root", str(root))
+    else:
+        janitor._check_root("root", str(root))
+    assert guard.outside == [], guard.outside
+
+
 def _guard_value(kind: str, tmp_path: Path, fence: Path) -> str:
     """An absolute path a record can name: a folder beside the fence, a network path (UNC), or a link inside the fence
     that leads to a folder outside it."""

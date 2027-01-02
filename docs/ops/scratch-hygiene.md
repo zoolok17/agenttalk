@@ -258,6 +258,9 @@ It keeps a leftover working folder under `.worktrees/` that holds agenttalk data
 a folder that Git no longer lists. When looking for old tasks, it skips
 a folder directly under the shared scratch root if the folder itself is named `.git` or `.agenttalk` or
 contains either name at its top level. A `.env` file alone does not protect the project there.
+The janitor keeps the whole task folder if it holds Git history anywhere inside, so move or delete it by hand.
+When you set `AGENTTALK_STORE_FENCE`, the janitor checks for Git history from the cleanup folder
+up to and including the fence folder.
 Only working folders Git still lists get the chance to save changes as a commit. An old lane folder in
 another place can still be deleted with its data ([#1380](https://github.com/zoolok17/agenttalk/issues/1380)).
 Do not use `--apply` while anything it could remove might contain work or messages you need.

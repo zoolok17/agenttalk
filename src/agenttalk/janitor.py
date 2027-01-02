@@ -99,9 +99,14 @@ def _check_root(key: str, value: str) -> None:
     store_mod.check_folder_fence(path)
     try:
         present = _exists(path)
-        parts = path.parts + path.resolve(strict=present).parts
-        if any(part.casefold() in {".git", ".agenttalk", ".worktrees"} for part in parts):
+        paths = (path, path.resolve(strict=present))
+        fence = store_mod._fence()
+        if any(part.casefold() in {".git", ".agenttalk", ".worktrees"} for root in paths for part in root.parts):
             reason = "the path includes .git, .agenttalk or .worktrees"
+        elif any(_git_history([p / "HEAD", p / "objects"]) for root in paths for p in (root, *root.parents)
+                 if fence is None or (store_mod._inside(Path(os.path.abspath(p)), fence)
+                                      and store_mod._inside(p.resolve(), fence))):
+            reason = "this folder is, or lies inside, a Git history"
         elif present and any(name.casefold() in {".git", ".agenttalk"} for name in os.listdir(path)):
             reason = "this is a project folder containing .git or .agenttalk"
         else:
@@ -138,7 +143,8 @@ class JanitorConfig:
             if key in ("keep_days", "tmp_keep_days") and value is not None and (type(value) is not int or value < 0):
                 raise OSError(f"scratch.{key} is invalid. Use a whole number like 3. Nothing was removed.")
             if key not in (*lists, "root", "tmp_root", "keep_days", "tmp_keep_days") and not key.startswith("_"):
-                raise OSError(f'Unknown scratch.{store_mod.escape_controls(key)}. "root" works. Nothing was removed.')
+                raise OSError(f"Unknown scratch.{store_mod.escape_controls(key)}. "
+                              "Check the spelling, or start a comment name with _. Nothing was removed.")
         for key in ("root", "tmp_root"):
             if check_roots and isinstance(cfg.get(key), str) and cfg[key]:
                 _check_root(key, cfg[key])
@@ -382,8 +388,13 @@ def get_registered_worktrees(repo: Path) -> list[Path]:
 
 
 def _git_history(entries: list[Path]) -> bool:
-    kinds = {"head": stat.S_ISREG, "objects": stat.S_ISDIR, "refs": stat.S_ISDIR}
-    return all(any(p.name.casefold() == k and test(p.lstat().st_mode) for p in entries) for k, test in kinds.items())
+    kinds = {"head": lambda mode: stat.S_ISREG(mode) or stat.S_ISLNK(mode), "objects": stat.S_ISDIR}
+    try:
+        return all(any(p.name.casefold() == k and ok(p.lstat().st_mode) for p in entries) for k, ok in kinds.items())
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError:
+        return True
 
 
 def _find_git_entries(root: Path) -> tuple[list[Path], bool]:
@@ -601,7 +612,7 @@ def find_candidates(
         if not is_link_like(path) and path.is_dir():
             git_entries, unlistable = _find_git_entries(path)
             if any(g.name != ".git" for g in git_entries):
-                access_errors.append((path, "This folder holds Git history. Cleanup kept the whole folder."))
+                access_errors.append((path, "This folder may hold Git history. Cleanup kept the whole folder."))
                 return
             if not discovery_ok:
                 if git_entries or unlistable:

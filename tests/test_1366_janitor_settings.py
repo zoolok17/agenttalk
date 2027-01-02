@@ -78,6 +78,67 @@ def test_link(repo, capsys, where):
         link.rmdir() if os.name == "nt" else link.unlink()
 
 
+@pytest.mark.parametrize("key", ["root", "tmp_root"])
+@pytest.mark.parametrize("layout", ["bare", "separate", "objects", "link", "link-in", "link-out"])
+def test_cleanup_root_in_git_history_stops_before_removal(repo, capsys, key, layout):
+    history = repo.parent / "backup.git"
+    if layout == "separate":
+        source = repo.parent / "source"
+        _init_repo(source)
+        _git(source, "init", "-q", "--separate-git-dir", str(history))
+    else:
+        _git(repo, "clone", "--bare", "--no-hardlinks", str(repo), str(history))
+    root = history / "objects" if layout == "objects" else history
+    if layout.startswith("link"):
+        root = repo.parent / "alias"
+        target = history / "objects" if layout == "link-in" else history
+        if layout == "link-out":
+            root, target = history / "alias", repo.parent / "ordinary"
+            target.mkdir()
+        _directory_link(root, target)
+    try:
+        results = _run(repo, capsys, tmp_families=["*"], **{key: str(root)})
+        _refused(repo, results, key, str(root), "git history")
+        _git(history, "show", "HEAD:tracked.txt")
+    finally:
+        if layout.startswith("link"):
+            root.rmdir() if os.name == "nt" else root.unlink()
+
+
+@pytest.mark.parametrize("deny_listing", [False, True])
+def test_ordinary_root_needs_no_parent_listing(repo, capsys, monkeypatch, deny_listing):
+    root = repo.parent / "parent/work"
+    stale = root / "seat/old"
+    stale.mkdir(parents=True)
+    original = os.listdir
+
+    def listdir(path):
+        if deny_listing and str(path) == str(root.parent):
+            raise PermissionError("cannot list parent")
+        return original(path)
+
+    monkeypatch.setattr(os, "listdir", listdir)
+    results = _run(repo, capsys, root=str(root))
+    assert all(code == 0 for code, _, _ in results) and not stale.exists(), results
+
+
+def test_file_as_root_reports_a_folder_error(repo, capsys, monkeypatch):
+    root = repo.parent / "file"
+    root.touch()
+    if os.name == "nt":  # Windows reports a missing path where POSIX reports a file in the way.
+        original = Path.lstat
+
+        def lstat(path):
+            if path == root / "HEAD":
+                raise NotADirectoryError()
+            return original(path)
+
+        monkeypatch.setattr(Path, "lstat", lstat)
+    results = _run(repo, capsys, root=str(root))
+    _refused(repo, results, "root", str(root), "could not check the folder")
+    assert all("git history" not in err.lower() for _, _, err in results)
+
+
 def test_failed_inspection_stops_before_listing(repo, capsys, monkeypatch):
     closed = repo.parent / "closed"
     closed.mkdir()

@@ -1,6 +1,8 @@
 """#1435. Git history can live outside a folder named .git."""
 
 import os
+import stat
+from pathlib import Path
 
 import pytest
 
@@ -70,6 +72,43 @@ def test_bare_repository_without_suffix_is_never_a_registered_pointer(tmp_path, 
     assert janitor._tree_contains_git_entry(history)
     for code, out, err in results:
         assert code == 1 and "Git history" in out and not err, results
+
+
+@pytest.mark.parametrize("case", ["missing-refs", "linked-head", "denied-HEAD", "denied-objects"])
+def test_possible_history_kept_beside_old_task(tmp_path, capsys, monkeypatch, case):
+    project = tmp_path.resolve() / "project"
+    _init_repo(project)
+    (project / ".agenttalk").mkdir()
+    seat = project.parent / "work/seat"
+    stale = seat / "old"
+    stale.mkdir(parents=True)
+    history = seat / "task/backup"
+    _git(project, "clone", "--bare", "--no-hardlinks", str(project), str(history))
+    if case == "missing-refs":
+        (history / "refs").rename(project.parent / "saved-refs")
+    if case == "linked-head" and os.name != "nt":
+        head = history / "HEAD"
+        head.symlink_to(head.rename(history / "saved-head"))
+    elif case != "missing-refs":
+        marker = history / ("HEAD" if case == "linked-head" else case.removeprefix("denied-"))
+        original = Path.lstat
+
+        def lstat(path):
+            if path != marker:
+                return original(path)
+            if case == "linked-head":  # Windows can require special permission to make file links.
+                return os.stat_result((stat.S_IFLNK, *original(path)[1:]))
+            raise PermissionError("cannot inspect")
+
+        monkeypatch.setattr(Path, "lstat", lstat)
+    notes = history.parent / "notes"
+    notes.write_bytes(b"keep")
+    _backdate_tree(seat, 30)
+    results = _run(project, capsys, keep_days=3)
+    assert notes.is_file() and (history / "objects").is_dir() and not stale.exists(), results
+    for code, out, err in results:
+        assert code == 1 and not err, results
+        assert f"[scratch] {Path('seat/task')}: This folder may hold Git history." in out, out
 
 
 @pytest.mark.parametrize("marker", ["HEAD", "refs", "files", "link"])

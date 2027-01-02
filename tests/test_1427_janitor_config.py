@@ -53,7 +53,7 @@ SETTINGS = {
     (dict.fromkeys(SETTINGS), None, None, "tmp_families"),
     (SETTINGS, None, None, None),
     ({"_" + key: False for key in SETTINGS}, None, None, None),
-    *[({key + "x": None}, "scratch." + key + "x", '"root"', None) for key in SETTINGS],
+    *[({key + "x": None}, "scratch." + key + "x", "Check the spelling", None) for key in SETTINGS],
     *[({key: value}, "scratch." + key, '"D:/work"', None)
       for key in ("root", "tmp_root") for value in (False, 1, [], "", "  ")],
     *[({key: value}, "scratch." + key, "3", None)
@@ -63,8 +63,8 @@ SETTINGS = {
     *[(value, "scratch", '"D:/work"', None) for value in ([], False, 0, "", " ")],
     ("work", None, None, None),
     (None, None, None, None),
-    ({"tmp_rot": "temp"}, "scratch.tmp_rot", '"root"', None),
-    ({"bad\nname": 1}, r"scratch.bad\x0aname", '"root"', None),
+    ({"tmp_rot": "temp"}, "scratch.tmp_rot", "start a comment name with _", None),
+    ({"bad\nname": 1}, r"scratch.bad\x0aname", "Check the spelling", None),
 ])
 def test_scratch_settings(project, capsys, settings, error, example, warning):
     config = project / ".agenttalk/config.json"
