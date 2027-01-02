@@ -729,8 +729,12 @@ Your human applies any permission setting, or any increase, themselves.
 
 **On Windows, when the team has a Codex seat,** your human also runs this once, in their own window, with the Python's
 full path: `& '<python path>' -I -m agenttalk --root '<team>' supervise --select-pwsh`. Without it, a Codex seat that
-hangs is not stopped. The same command also repairs a choice that is damaged, or whose PowerShell is gone: it searches
-again. Only if it finds no PowerShell 7, add `--pwsh '<full path of pwsh.exe>'`.
+hangs is not stopped. The same command also tries to repair a saved choice that no longer works: it searches again.
+Use it when a check gives one of these reasons: no PowerShell host is selected; the selection is unreadable, malformed
+or invalid; the selected host is inaccessible, its identity changed, it changed during the check, or its revalidation
+failed. Leave out the old path that such a reason may print. If automatic selection fails to find a usable copy in
+Program Files, add `--pwsh '<full path of your working pwsh.exe>'`. A copy on PATH alone can be reported as found but
+still needs that option.
 
 Then they run the start script:
 
@@ -762,9 +766,9 @@ also grows with failures and exits. Expected `doctor` warnings for a new team ar
 `heartbeat.<lead>`, `codex_config` (the wizard leaves Codex's settings alone), and these two:
 `scratch_hygiene` because the team folder is not a Git repository, and `operator_facing` while you, the liaison,
 have no fresh heartbeat and no `wait` running. Say what they leave unchecked; any other `scratch_hygiene` or `operator_facing` result is a
-real finding. For `FAIL powershell_host`, read the reason beside it. If it says that no host is selected, or that
-the choice is malformed, invalid, inaccessible or changed, your human runs the W9 command, without the old path that the
-reason may print. Then run `doctor` again and read any warning.
+real finding. For `FAIL powershell_host`, read the reason beside it. If it is one of the reasons listed at W9, your
+human runs the command there. Then run `doctor` again and read any warning. If the reason is `selection changed before
+task query`, only run `doctor` again.
 
 ### W11. Stopping one seat
 
@@ -1742,8 +1746,8 @@ expected until the points below are dealt with:
   set up here, a continuous Codex wrapper has run here, or doctor could not check the files or the
   markers (an unreadable file or marker is an error, not `N/A`). This brief leaves the supervisor out, so
   a `FAIL` that names only the supervisor can wait. When the team has a Codex agent on Windows,
-  read the reason beside `ERROR` or `FAIL`. Only if no host is selected, your human runs the W9 command. For a damaged
-  choice, follow the printed repair advice. Then repeat the check that failed and read any warning.
+  read the reason beside `ERROR` or `FAIL`. If it is one of the reasons listed at W9, your human runs the command there.
+  Then repeat the check that failed and read any warning.
 - `FAIL codex_skills` (`7/7 missing`): Codex's skill files are not installed. If Codex is
   not used on this computer, it is harmless. Installing the skills (step 2b) clears it.
 - `warn escalation_target` and `warn task_kind_availability`: they appear because no seat
@@ -2187,9 +2191,8 @@ start_seat reviewer  codex  "$TEAM/seats/reviewer"  --effort high -- "$CODEX_BIN
 2. Wait about ten seconds, then:
    `agenttalk --root '<team>' status`. Each started seat should show
    `waiting health=idle_waiting` with `last_seen` a few seconds ago. With a Codex seat on Windows, `status` may also
-   print `powershell: ERROR`. Read the reason on its `warning:` line. If it says that no host is selected, or that the
-   choice is malformed, invalid, inaccessible or changed, your human runs the W9 command, without the old path that the
-   reason may print (PowerShell 7 may be installed already). Then run `status` again and read any warning.
+   print `powershell: ERROR`. Read the reason on its `warning:` line. If it is one of the reasons listed at W9, your
+   human runs the command there (PowerShell 7 may be installed already). Then run `status` again and read any warning.
 3. First take anything already waiting for you (step 6's `drain`): a seat you started
    after an earlier failure may already have written to you, and `wait` would return that
    instead. Then send each seat one cheap message to prove it replies (this uses a little
@@ -3163,8 +3166,8 @@ works from a fresh shell; and your human knows how to start, stop and restart.
   counts), and doctor could read all of them; a file or marker it cannot read is an error. The host is
   used by the supervisor and by the hang watchdog of a continuous Codex wrapper. Before you use the
   supervisor, or when the team has a Codex agent on Windows, read the reason beside `ERROR` or `FAIL`.
-  If it says that no host is selected, or that the choice is malformed, invalid, inaccessible or changed, your human runs
-  the W9 command, without the old path that the reason may print. Then repeat the check that failed and read any warning.
+  If it is one of the reasons listed at W9, your human runs the command there. Then repeat the check that failed and
+  read any warning.
 - **Fixed after 0.101.1:** the Linux and macOS start problem with a linked environment (step 2a)
   is fixed in 0.102.0, so with that release or a newer one the `--copies` workaround is not needed.
 

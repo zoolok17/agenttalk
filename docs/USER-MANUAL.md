@@ -152,7 +152,9 @@ agenttalk --root D:\Projects\example sync --for claude
 ```
 
 `agenttalk init --force` overwrites project config, not messages, cursors, or
-heartbeats. If it cannot look at the settings file or folder, it stops and
+heartbeats. It does not ask first: the team becomes exactly the names after `--agents`, and roles, groups and the
+liaison are gone. Messages from or to an agent you left out cannot be read until `agenttalk roster add <name>` brings it
+back. To add somebody, use `roster add` instead. If it cannot look at the settings file or folder, it stops and
 changes nothing, also with `--force`; check your rights to the path it names. Use `agenttalk reset` only when you intentionally want to clear
 active bus state.
 
