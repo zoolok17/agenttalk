@@ -14997,7 +14997,6 @@ def cmd_hmac_init(args: argparse.Namespace) -> int:
     """
     store = _get_store(args)
     project_id = store.project_id()  # always returns a value (path-derived)
-    moved = 0 if _signing.resolve_key_path(project_id).exists() else dr.signed_elsewhere_unchecked(store)  # #1249
     try:
         # No --key-file flag: the override path must be set via
         # AGENTTALK_HMAC_KEY_FILE if you need to change locations,
@@ -15019,6 +15018,12 @@ def cmd_hmac_init(args: argparse.Namespace) -> int:
     print("  - Outbound messages from `agenttalk send` are signed automatically.")
     print("  - Inbound messages without a valid signature are silently skipped")
     print("    (visible in `agenttalk status` and `agenttalk doctor`).")
+    reasons = []
+    with contextlib.suppress(OSError, ValueError, RecursionError):
+        reasons = [reason for _, reason in store.list_invalid_messages()]
+    moved = dr.signed_elsewhere(reasons)
+    if n := reasons.count("signature mismatch"):
+        print(f"New key hides {n} signed message(s). Wrong path? Then delete the new file and correct the setting.")
     if not moved and not os.environ.get("AGENTTALK_HMAC_KEY_FILE"):
         print("To disable enforcement, delete the key file at the path above.")
     if moved:
@@ -18487,6 +18492,13 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
         sys.stderr.write(f"{parsed_wrap.message}\n")
         return 2
     argv = list(parsed_wrap.child_argv)
+    mode = ("lead-loop" if parsed_wrap.lead_loop else "wrapper-one-shot" if parsed_wrap.one_shot else
+            "wrapper-loop" if parsed_wrap.loop else "wrapper")
+    try:
+        store.signing_enforced()
+    except FileNotFoundError as exc:
+        return _handle_launch_config_blocked(store, agent, args.cli, mode=mode, min_interval=args.min_interval,
+                                             summary=str(exc), lifecycle_log=lifecycle_log)
     try:
         store.finish_stopped_reset()
     except OSError as exc:
@@ -18636,11 +18648,6 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
                     reasons.append("readiness_unavailable")
                 safe_reasons = ",".join(dict.fromkeys(reasons))
                 summary = f"ovh-qwen gateway is not ready ({safe_reasons})"
-                mode = (
-                    "lead-loop" if lead_loop else
-                    "wrapper-one-shot" if args.one_shot else
-                    "wrapper-loop"
-                )
                 return _handle_launch_config_blocked(
                     store,
                     agent,
@@ -18670,8 +18677,6 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
     try:
         runtime_mode = wrapper_run.select_runtime_mode(child_env["AGENTTALK_PY"], Path(launch_cwd), child_env)
     except (OSError, ValueError) as exc:
-        mode = ("lead-loop" if lead_loop else "wrapper-one-shot" if args.one_shot else
-                "wrapper-loop" if getattr(args, "loop", False) else "wrapper")
         return _handle_launch_config_blocked(
             store, agent, args.cli, mode=mode, min_interval=args.min_interval, summary=str(exc),
             lifecycle_log=lifecycle_log)
@@ -18681,12 +18686,6 @@ def _cmd_wrap_with_logging(args: argparse.Namespace) -> int:
     launch = wrapper_run.preflight_launch_runtime(
         argv, args.cli, launch_cwd, child_env)
     if launch.blocked:
-        mode = (
-            "lead-loop" if lead_loop else
-            "wrapper-one-shot" if args.one_shot else
-            "wrapper-loop" if getattr(args, "loop", False) else
-            "wrapper"
-        )
         return _handle_launch_config_blocked(
             store, agent, args.cli, mode=mode, min_interval=args.min_interval,
             summary=launch.blocked, lifecycle_log=lifecycle_log)

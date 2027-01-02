@@ -4646,7 +4646,8 @@ class Store:
             if os.environ.get("AGENTTALK_HMAC_KEY_FILE"):
                 raise FileNotFoundError(
                     f"No signing key file at {pc.line(str(key_path.absolute()))}. Correct the path, "
-                    "remove AGENTTALK_HMAC_KEY_FILE, or run `agenttalk hmac-init` to create a new key."
+                    "or remove AGENTTALK_HMAC_KEY_FILE to use the default location. `agenttalk hmac-init` makes "
+                    "a NEW key. With it you cannot read messages signed with the old key."
                 ) from None
             return False
         except (OSError, ValueError):

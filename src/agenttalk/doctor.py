@@ -202,7 +202,7 @@ def run(project_root: Path | None = None, *, settings_file: Path | None = None) 
         try:
             store.signing_enforced()  # Stop before judging any messages with the wrong signing setup.
         except FileNotFoundError as exc:
-            report.checks.append(Check(name="hmac", status="error", details=str(exc)))
+            report.checks.append(Check("hmac", "error", str(exc), "Other checks skipped. After repair, rerun doctor."))
             return report
         history = _read_history(store)
         try:

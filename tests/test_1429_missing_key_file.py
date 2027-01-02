@@ -111,3 +111,85 @@ def test_default_file_remains_optional_until_created(team, monkeypatch, setting)
     late = team.send(sender="alpha", recipient="beta", body="after")
     assert late.meta["signature"]
     assert [m.id for m in team.messages_for("beta")] == [late.id]
+
+
+def test_missing_key_explains_safe_choices_before_creating_a_key(team, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv(SETTING, str(tmp_path / "wrong.kye"))
+    assert run(team, "status") == 2
+    err = capsys.readouterr().err
+    assert err.index("Correct the path") < err.index("remove " + SETTING) < err.index("hmac-init")
+    assert "default" in err and "NEW key" in err and "signed with the old key" in err and "cannot" in err
+
+
+@pytest.mark.parametrize("flags", [(), ("--force",)])
+def test_new_key_counts_only_mismatched_signatures_and_explains_recovery(team, tmp_path, monkeypatch, capsys, flags):
+    team.send(sender="alpha", recipient="beta", body="unsigned")
+    monkeypatch.setenv(SETTING, str(tmp_path / "team.key"))
+    original = signing.init_key(team.project_id())
+    signed = [team.send(sender="alpha", recipient="beta", body=text) for text in ("first", "second")]
+    typo = original.with_suffix(".kye")
+    monkeypatch.setenv(SETTING, str(typo))
+    assert run(team, "hmac-init", *flags) == 0
+    out = capsys.readouterr().out
+    assert "2 signed message(s)" in out and "delete the new file" in out and "correct the setting" in out
+    assert "moved or copied" not in out
+    assert not team.messages_for("beta")
+    typo.unlink()
+    monkeypatch.setenv(SETTING, str(original))
+    assert [m.id for m in team.messages_for("beta")] == [m.id for m in signed]
+
+
+def test_doctor_stops_before_history_and_explains_how_to_finish(team, tmp_path, monkeypatch, capsys):
+    from agenttalk import doctor
+
+    monkeypatch.setenv(SETTING, str(tmp_path / "missing.key"))
+    monkeypatch.setattr(doctor, "_read_history", lambda store: pytest.fail("read history without a key"))
+    assert run(team, "doctor", "--json") == 2
+    last = json.loads(capsys.readouterr().out)["checks"][-1]
+    assert last["name"] == "hmac" and last["status"] == "error"
+    assert "checks" in last["fix"] and "rerun doctor" in last["fix"]
+
+
+@pytest.fixture
+def launch(team, monkeypatch):
+    from agenttalk.wrapper import run as wrapper
+
+    monkeypatch.setattr(wrapper, "preflight_launch_runtime",
+                        lambda argv, *_: wrapper.LaunchPreflightResult(list(argv)))
+
+    def start(stand_in):
+        monkeypatch.setattr(cli, "_wrap_loop_mode", stand_in)
+        return run(team, "wrap", "--for", "beta", "--cli", "codex", "--loop", "--", "stand-in", "exec")
+
+    return start
+
+
+def test_launch_holds_before_reading_and_clears_after_repair(team, tmp_path, monkeypatch, launch, capsys):
+    missing = tmp_path / "team.kye"
+    monkeypatch.setenv(SETTING, str(missing))
+    assert launch(lambda *_a, **_kw: pytest.fail("entered loop without a key")) == 1
+    hold = team.read_config_blocked_hold("beta")
+    assert str(missing) in hold["summary"] and SETTING in hold["summary"]
+    assert hold["summary"] in capsys.readouterr().err
+    monkeypatch.setenv(SETTING, str(tmp_path / "team.key"))
+    signing.init_key(team.project_id())
+    assert launch(lambda *_a, **_kw: 0) == 0
+    assert team.read_config_blocked_hold("beta") is None
+
+
+def test_key_lost_during_delivery_holds_on_next_start(team, tmp_path, monkeypatch, launch):
+    from agenttalk.wrapper import recv_api
+
+    monkeypatch.setenv(SETTING, str(tmp_path / "team.key"))
+    key = signing.init_key(team.project_id())
+    team.send(sender="alpha", recipient="beta", body="still waiting")
+
+    def lose_key(store, agent, **kwargs):
+        key.unlink()
+        recv_api.next_record(store, agent)
+        pytest.fail("read succeeded without a key")
+
+    assert launch(lose_key) == 2
+    assert team.cursor("beta") == ""
+    assert launch(lambda *_a, **_kw: pytest.fail("restarted without a key")) == 1
+    assert str(key) in team.read_config_blocked_hold("beta")["summary"]
